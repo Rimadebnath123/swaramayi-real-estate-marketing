@@ -105,22 +105,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         });
         if (setUsers) setUsers(updatedUsers);
 
-        // 3. Store only clean logged-in user metadata (never store large base64 images or full user directory in localStorage)
-        try {
-          const { avatar, profileImage, ...cleanUser } = updatedUser;
-          localStorage.setItem('swaramayi_logged_in_user', JSON.stringify(cleanUser));
-        } catch (err) {}
-
-        // 4. Directly save and persist profileImage to MongoDB database!
+        // 3. Persist profileImage & user update directly to MongoDB (no localStorage)
         if (syncAllToMongoDB) {
           syncAllToMongoDB({ users: updatedUsers });
         } else {
           try {
             const apiUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-              ? 'http://localhost:5000/api/v1/crm/sync'
+              ? `http://${window.location.hostname}:5000/api/v1/crm/sync`
               : '/api/v1/crm/sync';
             fetch(apiUrl, {
               method: 'POST',
+              credentials: 'include',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ users: updatedUsers })
             });
@@ -153,21 +148,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     });
     if (setUsers) setUsers(updatedUsers);
 
-    try {
-      const { avatar, profileImage, ...cleanUser } = updatedUser;
-      localStorage.setItem('swaramayi_logged_in_user', JSON.stringify(cleanUser));
-    } catch (err) {}
-
-    // Remove from MongoDB database
+    // Remove from MongoDB database (no localStorage)
     if (syncAllToMongoDB) {
       syncAllToMongoDB({ users: updatedUsers });
     } else {
       try {
         const apiUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-          ? 'http://localhost:5000/api/v1/crm/sync'
+          ? `http://${window.location.hostname}:5000/api/v1/crm/sync`
           : '/api/v1/crm/sync';
         fetch(apiUrl, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ users: updatedUsers })
         });
@@ -312,22 +303,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     );
     if (setUsers) setUsers(updatedUsers);
 
-    // Persist clean logged-in user metadata (never store large profile images or full user directory in localStorage)
-    try {
-      const { avatar, profileImage, ...cleanUser } = updatedUser;
-      localStorage.setItem('swaramayi_logged_in_user', JSON.stringify(cleanUser));
-    } catch (err) {}
-
-    // Sync to MongoDB database
+    // Sync directly to MongoDB database (no localStorage)
     if (syncAllToMongoDB) {
       syncAllToMongoDB({ users: updatedUsers });
     } else {
       try {
         const apiUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-          ? 'http://localhost:5000/api/v1/crm/sync'
+          ? `http://${window.location.hostname}:5000/api/v1/crm/sync`
           : '/api/v1/crm/sync';
         await fetch(apiUrl, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ users: updatedUsers })
         });
@@ -449,15 +435,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const fetchLiveAuditLogs = async () => {
     setAuditLoading(true);
     try {
-      const token = localStorage.getItem('swaramayi_token') || localStorage.getItem('token') || localStorage.getItem('authToken') || '';
       const apiUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-        ? 'http://localhost:5000/api/v1/security/audit-logs'
+        ? `http://${window.location.hostname}:5000/api/v1/security/audit-logs`
         : '/api/v1/security/audit-logs';
 
       const res = await fetch(apiUrl, {
+        credentials: 'include',
         headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          'Content-Type': 'application/json'
         }
       });
 

@@ -19,6 +19,8 @@ interface RoleManagementViewProps {
   setActiveRoleSubTab: (val: string) => void;
   customRoles: any[];
   setCustomRoles?: React.Dispatch<React.SetStateAction<any[]>>;
+  rolePermissions?: any[];
+  setRolePermissions?: React.Dispatch<React.SetStateAction<any[]>>;
   currentRole: string;
   setCurrentRole: (val: string) => void;
   userRoleScopeSearchQuery?: string;
@@ -68,6 +70,8 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
   setActiveRoleSubTab,
   customRoles = [],
   setCustomRoles,
+  rolePermissions: _rolePermissions,
+  setRolePermissions: _setRolePermissions,
   currentRole,
   setCurrentRole,
   userRoleScopeSearchQuery,
@@ -197,9 +201,9 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
     const loadRealDatabaseRecords = async () => {
       try {
         const apiUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-          ? 'http://localhost:5000/api/v1/crm/sync'
+          ? `http://${window.location.hostname}:5000/api/v1/crm/sync`
           : '/api/v1/crm/sync';
-        const res = await fetch(apiUrl);
+        const res = await fetch(apiUrl, { credentials: 'include' });
         if (res.ok) {
           const json = await res.json();
           if (json.status === 'SUCCESS' && json.data && isMounted) {
@@ -247,26 +251,9 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
   const [internalFilterCategory, setInternalFilterCategory] = React.useState('ALL');
   const [localApprovals, setLocalApprovals] = React.useState<any[]>([]);
 
-  // Website Files State & CRUD Management
-  const [websiteFiles, setWebsiteFiles] = React.useState<any[]>(() => {
-    try {
-      const stored = localStorage.getItem('swaramayi_website_files_cache');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {}
-    return [
-      {
-        id: 'FILE-001',
-        title: 'Swarnamayi Corporate Portfolio & Services 2026',
-        category: 'Corporate Profile',
-        description: 'Complete overview of Swarnamayi Real Estate Marketing, verified project portfolios, property advisory protocols, and client track record across Kolkata.',
-        fileSize: 'PDF • 4.2 MB',
-        filePath: 'https://raw.githubusercontent.com/mozilla/pdf.js/ba2edeae/examples/learning/helloworld.pdf'
-      }
-    ];
-  });
+  // Website Files State & CRUD Management (Live from MongoDB via API, no localStorage cache)
+  const [websiteFiles, setWebsiteFiles] = React.useState<any[]>([]);
+  const [websiteFilesLoading, setWebsiteFilesLoading] = React.useState<boolean>(true);
   const [fileSearchQuery, setFileSearchQuery] = React.useState('');
   const [fileCategoryFilter, setFileCategoryFilter] = React.useState('ALL');
 
@@ -283,21 +270,23 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
   });
 
   const fetchWebsiteFiles = React.useCallback(async () => {
+    setWebsiteFilesLoading(true);
     try {
       const apiUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-        ? 'http://localhost:5000/api/v1/public/files'
+        ? `http://${window.location.hostname}:5000/api/v1/public/files`
         : '/api/v1/public/files';
-      const res = await fetch(apiUrl);
+      const res = await fetch(apiUrl, { credentials: 'include' });
       if (res.ok) {
         const json = await res.json();
         const list = json.data || [];
-        if (Array.isArray(list) && list.length > 0) {
+        if (Array.isArray(list)) {
           setWebsiteFiles(list);
-          try { localStorage.setItem('swaramayi_website_files_cache', JSON.stringify(list)); } catch (e) {}
         }
       }
     } catch (err) {
       console.warn('Could not fetch website files:', err);
+    } finally {
+      setWebsiteFilesLoading(false);
     }
   }, []);
 
@@ -340,13 +329,14 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
     try {
       const isEdit = Boolean(editingFile && editingFile.id);
       const baseUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-        ? 'http://localhost:5000/api/v1/public/files'
+        ? `http://${window.location.hostname}:5000/api/v1/public/files`
         : '/api/v1/public/files';
       const endpoint = isEdit ? `${baseUrl}/${editingFile.id}` : baseUrl;
       const method = isEdit ? 'PUT' : 'POST';
 
       const res = await fetch(endpoint, {
         method,
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(fileForm)
       });
@@ -355,17 +345,9 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
         const json = await res.json();
         const savedFile = json.data;
         if (isEdit) {
-          setWebsiteFiles(prev => {
-            const next = prev.map(f => f.id === editingFile.id ? (savedFile || { ...f, ...fileForm }) : f);
-            try { localStorage.setItem('swaramayi_website_files_cache', JSON.stringify(next)); } catch (e) {}
-            return next;
-          });
+          setWebsiteFiles(prev => prev.map(f => f.id === editingFile.id ? (savedFile || { ...f, ...fileForm }) : f));
         } else {
-          setWebsiteFiles(prev => {
-            const next = [savedFile || { ...fileForm, id: `FILE-${Date.now()}` }, ...prev];
-            try { localStorage.setItem('swaramayi_website_files_cache', JSON.stringify(next)); } catch (e) {}
-            return next;
-          });
+          setWebsiteFiles(prev => [savedFile || { ...fileForm, id: `FILE-${Date.now()}` }, ...prev]);
         }
         setShowFileModal(false);
         fetchWebsiteFiles();
@@ -397,14 +379,10 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
 
     try {
       const baseUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-        ? 'http://localhost:5000/api/v1/public/files'
+        ? `http://${window.location.hostname}:5000/api/v1/public/files`
         : '/api/v1/public/files';
-      await fetch(`${baseUrl}/${file.id}`, { method: 'DELETE' });
-      setWebsiteFiles(prev => {
-        const next = prev.filter(f => f.id !== file.id);
-        try { localStorage.setItem('swaramayi_website_files_cache', JSON.stringify(next)); } catch (e) {}
-        return next;
-      });
+      await fetch(`${baseUrl}/${file.id}`, { method: 'DELETE', credentials: 'include' });
+      setWebsiteFiles(prev => prev.filter(f => f.id !== file.id));
     } catch (err) {
       setWebsiteFiles(prev => prev.filter(f => f.id !== file.id));
     }
@@ -608,10 +586,11 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
       // Direct MongoDB User Update API call
       try {
         const baseHost = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-          ? 'http://localhost:5000'
+          ? `http://${window.location.hostname}:5000`
           : '';
         fetch(`${baseHost}/api/v1/security/users/${encodeURIComponent(editingUser.id)}`, {
           method: 'PUT',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             username: nameTrim,
@@ -635,10 +614,11 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
       } else {
         try {
           const apiUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-            ? 'http://localhost:5000/api/v1/crm/sync'
+            ? `http://${window.location.hostname}:5000/api/v1/crm/sync`
             : '/api/v1/crm/sync';
           fetch(apiUrl, {
             method: 'POST',
+            credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ users: updatedUsers })
           }).catch(() => {});
@@ -672,10 +652,11 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
       // Direct MongoDB User Creation API call
       try {
         const baseHost = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-          ? 'http://localhost:5000'
+          ? `http://${window.location.hostname}:5000`
           : '';
         fetch(`${baseHost}/api/v1/security/users`, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(newU)
         }).catch(() => {});
@@ -686,10 +667,11 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
       } else {
         try {
           const apiUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-            ? 'http://localhost:5000/api/v1/crm/sync'
+            ? `http://${window.location.hostname}:5000/api/v1/crm/sync`
             : '/api/v1/crm/sync';
           fetch(apiUrl, {
             method: 'POST',
+            credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ users: updatedUsers })
           }).catch(() => {});
@@ -723,10 +705,11 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
       // Direct MongoDB User Permanent Deletion API call
       try {
         const baseHost = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-          ? 'http://localhost:5000'
+          ? `http://${window.location.hostname}:5000`
           : '';
         fetch(`${baseHost}/api/v1/security/users/${encodeURIComponent(userId)}`, {
-          method: 'DELETE'
+          method: 'DELETE',
+          credentials: 'include'
         }).catch(() => {});
       } catch (e) {}
 
@@ -1024,15 +1007,14 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
     const u = targetUser || securityAuditModal?.user;
     setAuditLoading(true);
     try {
-      const token = localStorage.getItem('swaramayi_token') || localStorage.getItem('token') || localStorage.getItem('authToken') || '';
       const apiUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-        ? 'http://localhost:5000/api/v1/security/audit-logs'
+        ? `http://${window.location.hostname}:5000/api/v1/security/audit-logs`
         : '/api/v1/security/audit-logs';
 
       const res = await fetch(apiUrl, {
+        credentials: 'include',
         headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          'Content-Type': 'application/json'
         }
       });
 
@@ -1133,31 +1115,6 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
     tokenHijack: true,
     afterHoursLockdown: true
   });
-
-  // Persistent property assignments mapping stored in localStorage
-  const [assignedPropsMap, setAssignedPropsMap] = React.useState<{ [advisorId: string]: any[] }>(() => {
-    try {
-      const stored = localStorage.getItem('swaramayi_assigned_advisor_props_v2');
-      if (stored) {
-        return JSON.parse(stored);
-      }
-    } catch (e) {
-      console.error(e);
-    }
-    return {};
-  });
-
-  const updateAdvisorProperties = (advisorId: string, updatedList: any[]) => {
-    setAssignedPropsMap(prev => {
-      const nextMap = { ...prev, [advisorId]: updatedList };
-      try {
-        localStorage.setItem('swaramayi_assigned_advisor_props_v2', JSON.stringify(nextMap));
-      } catch (e) {
-        console.error(e);
-      }
-      return nextMap;
-    });
-  };
 
   const defaultUsersList = React.useMemo(() => [
     { id: 'USR-01', username: 'Avishek Das (Super Admin)', full_name: 'Avishek Das', email: 'avishek@swaramayi.info', mobile: '+91 98490 00001', role: 'SUPER_ADMIN', branch_name: 'Head Office (Kolkata)', department: 'Executive Board', team_name: 'Corporate Leadership Squad', manager_name: 'Self', is_active: true, user_status: 'ACTIVE', created_at: '2026-01-01' }
@@ -1279,21 +1236,8 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
 
     const currentLeads = Array.isArray(leadsList) && leadsList.length > 0 ? leadsList : [];
 
-    let currentVisits = Array.isArray(scheduledVisits) && scheduledVisits.length > 0 ? scheduledVisits : [];
-    if (currentVisits.length === 0) {
-      try {
-        const stored = localStorage.getItem('scheduledVisits');
-        if (stored) currentVisits = JSON.parse(stored);
-      } catch (e) { console.error(e); }
-    }
-
-    let currentBookings = Array.isArray(bookings) && bookings.length > 0 ? bookings : [];
-    if (currentBookings.length === 0) {
-      try {
-        const stored = localStorage.getItem('bookings');
-        if (stored) currentBookings = JSON.parse(stored);
-      } catch (e) { console.error(e); }
-    }
+    const currentVisits = Array.isArray(scheduledVisits) && scheduledVisits.length > 0 ? scheduledVisits : [];
+    const currentBookings = Array.isArray(bookings) && bookings.length > 0 ? bookings : [];
 
     // 1. Pending Customers
     const pendingCustomersCount = currentCustList.filter(c => isRecordAssignedToUser(c) && c.status !== 'CLOSED' && c.customer_status !== 'CLOSED').length;
@@ -1379,7 +1323,6 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
         return v;
       });
       if (setScheduledVisits) setScheduledVisits(updatedVisits);
-      try { localStorage.setItem('scheduledVisits', JSON.stringify(updatedVisits)); } catch (e) { console.error(e); }
 
       // 4. Reassign Bookings
       let updatedBookings = (bookings || []).map((b: any) => {
@@ -1389,9 +1332,13 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
         return b;
       });
       if (setBookings) setBookings(updatedBookings);
-      try { localStorage.setItem('bookings', JSON.stringify(updatedBookings)); } catch (e) { console.error(e); }
 
-      if (syncAllToMongoDB) syncAllToMongoDB();
+      if (syncAllToMongoDB) syncAllToMongoDB({
+        customers: updatedCusts,
+        leads: updatedLeads,
+        site_visits: updatedVisits,
+        bookings: updatedBookings
+      });
 
       setCompletedHandovers(prev => [...prev, currentExitingUser.id]);
       setHandoverLogs(prev => ({
@@ -1422,7 +1369,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
       const uId = u.id || `USR-0${idx + 2}`;
       const uNameLower = String(u.full_name || u.username || '').toLowerCase();
 
-      let advisorProps = assignedPropsMap[uId];
+      let advisorProps = Array.isArray(u.assigned_properties) ? u.assigned_properties : [];
       if (!advisorProps || advisorProps.length === 0) {
         // Look up properties explicitly assigned to this employee in properties prop
         const matchedProps = (properties || []).filter((p: any) => {
@@ -1523,7 +1470,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
         status: u.is_active !== false ? 'ACTIVE' : 'INACTIVE'
       };
     });
-  }, [safeUsers, properties, customers, assignedPropsMap]);
+  }, [safeUsers, properties, customers]);
 
   const [showAssignPropertyModal, setShowAssignPropertyModal] = React.useState(false);
   const [propertySearchFilter, setPropertySearchFilter] = React.useState('');
@@ -1556,8 +1503,6 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
     };
 
     const nextPropsList = [...existingProps.filter((p: any) => p.code !== propCode), newPropObj];
-
-    updateAdvisorProperties(assignForm.advisorId, nextPropsList);
 
     // 1. Update user record in users state & persistence
     let updatedUsers = (users || []).map((u: any) => {
@@ -1608,8 +1553,6 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
       const currentAdvisor = propertyAdvisorsList.find(a => a.id === advisorId) || safeUsers.find((u: any) => u.id === advisorId);
       const existingProps = currentAdvisor?.assigned_properties || [];
       const updatedProps = existingProps.filter((p: any) => p.code !== propCode);
-
-      updateAdvisorProperties(advisorId, updatedProps);
 
       // 1. Update user record
       let updatedUsers = (users || []).map((u: any) => {
@@ -1666,10 +1609,8 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
       if (setCustomRoles) {
         setCustomRoles(defaultPristineRoles);
       }
-      try {
-        localStorage.setItem('swaramayi_custom_roles_v4', JSON.stringify(defaultPristineRoles));
-      } catch (e) {
-        console.error(e);
+      if (syncAllToMongoDB) {
+        syncAllToMongoDB({ custom_roles: defaultPristineRoles });
       }
       alert('✅ Enterprise Roles & Scopes reset to original defaults!');
     }
@@ -1765,25 +1706,17 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
     }
     const finalKey = (editRoleForm.key || '').trim().toUpperCase().replace(/\s+/g, '_') || `ROLE_${cleanName.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
     const updatedForm = { ...editRoleForm, key: finalKey, name: cleanName };
+    const existing = (customRoles && customRoles.length > 0) ? customRoles : defaultPristineRoles;
+    const targetKey = editingRole.isNew ? null : editingRole.key;
+    const nextRoles = (targetKey && existing.some(r => r.key === targetKey))
+      ? existing.map(r => r.key === targetKey ? { ...r, ...updatedForm } : r)
+      : [...existing, updatedForm];
     if (setCustomRoles) {
-      setCustomRoles(prev => {
-        const targetKey = editingRole.isNew ? null : editingRole.key;
-        const exists = targetKey ? prev.some(r => r.key === targetKey) : false;
-        if (exists) {
-          return prev.map(r => r.key === targetKey ? { ...r, ...updatedForm } : r);
-        } else {
-          return [...prev, updatedForm];
-        }
-      });
+      setCustomRoles(nextRoles);
     }
-    try {
-      const existing = (customRoles && customRoles.length > 0) ? customRoles : defaultPristineRoles;
-      const targetKey = editingRole.isNew ? null : editingRole.key;
-      const nextRoles = (targetKey && existing.some(r => r.key === targetKey))
-        ? existing.map(r => r.key === targetKey ? { ...r, ...updatedForm } : r)
-        : [...existing, updatedForm];
-      localStorage.setItem('swaramayi_custom_roles_v4', JSON.stringify(nextRoles));
-    } catch (e) {}
+    if (syncAllToMongoDB) {
+      syncAllToMongoDB({ custom_roles: nextRoles });
+    }
     alert(`✅ Custom Enterprise Role "${cleanName}" saved successfully!`);
     setEditingRole(null);
   };
@@ -1794,8 +1727,12 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
       return;
     }
     if (window.confirm(`Are you sure you want to delete role "${roleName}"?`)) {
+      const nextRoles = (customRoles || []).filter(r => r.key !== roleKey);
       if (setCustomRoles) {
-        setCustomRoles(prev => prev.filter(r => r.key !== roleKey));
+        setCustomRoles(nextRoles);
+      }
+      if (syncAllToMongoDB) {
+        syncAllToMongoDB({ custom_roles: nextRoles });
       }
       alert(`🗑️ Role "${roleName}" deleted successfully.`);
     }

@@ -2,14 +2,7 @@ import axios from 'axios';
 
 const API = axios.create({
   baseURL: import.meta.env.VITE_API_URL || '/api/v1/public',
-});
-
-API.interceptors.request.use((config) => {
-  const token = localStorage.getItem('swarnamayi_token');
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  return config;
+  withCredentials: true,
 });
 
 API.interceptors.response.use(

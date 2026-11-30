@@ -1,6 +1,7 @@
 import React from 'react';
 import * as XLSX from 'xlsx';
 import { extractAllIdentifiers, isItemInRecycledSet } from '../App';
+import { previewNextCode, reserveNextCodeFromBackend, reserveNextCodesFromBackend } from '../utils/sequenceService';
 import { Upload, Building2, Share2, ArrowRightLeft, Compass, Navigation, Camera, Video, Search, X, Download, Trash2, ChevronDown, ChevronLeft, ChevronRight, Check, MapPin, CheckCircle2, AlertTriangle, FileSpreadsheet, FileText, RefreshCw, Eye, EyeOff } from 'lucide-react';
 
 export const parseSqftValue = (val: any): number => {
@@ -44,7 +45,7 @@ interface ProjectManagementViewProps {
   devProjectAltMobile?: string;
   setDevProjectAltMobile?: (val: string) => void;
   verifiedDevProjectsList: any[];
-  setVerifiedDevProjectsList: (val: any[]) => void;
+  setVerifiedDevProjectsList: React.Dispatch<React.SetStateAction<any[]>>;
   devProjectOtpVerified: boolean;
   setDevProjectOtpVerified: (val: boolean) => void;
   devProjectOtpSent: boolean;
@@ -88,6 +89,12 @@ interface ProjectManagementViewProps {
   onBulkRecycleProperties?: (selectedKeys: string[]) => void;
   recycledItems?: any[];
   setRecycledItems?: React.Dispatch<React.SetStateAction<any[]>>;
+  parkingStockConfig?: any;
+  setParkingStockConfig?: React.Dispatch<React.SetStateAction<any>>;
+  projectParkingStockMap?: Record<string, any>;
+  setProjectParkingStockMap?: React.Dispatch<React.SetStateAction<Record<string, any>>>;
+  bankDetails?: any[];
+  setBankDetails?: React.Dispatch<React.SetStateAction<any[]>>;
 }
 
 export const normalizeTotalFloors = (val: any): string => {
@@ -242,6 +249,10 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   onBulkRecycleProperties,
   recycledItems = [],
   setRecycledItems,
+  parkingStockConfig: propParkingStockConfig,
+  setParkingStockConfig: propSetParkingStockConfig,
+  projectParkingStockMap: propProjectParkingStockMap,
+  setProjectParkingStockMap: propSetProjectParkingStockMap,
 }) => {
   const roleUpper = (currentRole || '').toUpperCase().replace(/_/g, ' ');
   const isStrictSuperAdmin = !currentRole || roleUpper.includes('SUPER') || roleUpper.includes('OWNER') || roleUpper.includes('ADMIN');
@@ -1094,8 +1105,8 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
 
       const title = rawObj.title ? String(rawObj.title).trim() : (matchedProj?.title || (rawProjId ? `Unit at ${rawProjId}` : `Unit at ${rawObj.locality || 'Master Inventory'}`));
       const developer = rawObj.developer ? String(rawObj.developer).trim() : (matchedProj?.developer || 'Swaramayi Developer');
-      const locality = rawObj.locality ? String(rawObj.locality).trim() : (matchedProj?.locality || 'Greater Kolkata');
-      const fullAddress = rawObj.full_address ? String(rawObj.full_address).trim() : (matchedProj?.full_address || matchedProj?.address || locality);
+      const locality = rawObj.locality ? String(rawObj.locality).replace(/,\s*Greater Kolkata\b/gi, '').replace(/^Greater Kolkata$/gi, '').trim() : (matchedProj?.locality || '');
+      const fullAddress = rawObj.full_address ? String(rawObj.full_address).replace(/,\s*Greater Kolkata\b/gi, '').trim() : (matchedProj?.full_address || matchedProj?.address || locality);
       const config = rawObj.configuration ? String(rawObj.configuration).trim() : '2 BHK';
       const propType = rawObj.property_type ? String(rawObj.property_type).trim() : 'Flat / Apartment';
       const status = rawObj.status ? String(rawObj.status).trim().toUpperCase() : 'AVAILABLE';
@@ -1255,11 +1266,12 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
 
       // Direct, robust network sync to backend + MongoDB Atlas with response validation
       const backendUrl = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-        ? 'http://localhost:5000/api/v1/crm/sync'
+        ? `http://${window.location.hostname}:5000/api/v1/crm/sync`
         : '/api/v1/crm/sync';
 
       const syncResponse = await fetch(backendUrl, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ properties: updatedProps })
       });
@@ -1376,14 +1388,10 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     });
 
     const maxDevSeq = allNums.length > 0 ? Math.max(0, ...allNums) : 0;
-    const yr = new Date().getFullYear();
-    const nextNum = maxDevSeq + 1 + offset;
-
-    return `SRM-DEV-${yr}-${String(nextNum).padStart(6, '0')}`;
+    return previewNextCode('dev', maxDevSeq, offset);
   };
 
   const getNextSequentialProjectId = (offset: number = 0, currentDevs: any[] = developerMasterList, currentProps: any[] = properties) => {
-    const yr = new Date().getFullYear();
     const allNums: number[] = [];
     const extractProjSeq = (item: any) => {
       if (!item) return;
@@ -1415,9 +1423,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     });
 
     const maxSeq = allNums.length > 0 ? Math.max(0, ...allNums) : 0;
-    const nextNum = maxSeq + 1 + offset;
-
-    return `SRM-PROJ-${yr}-${String(nextNum).padStart(6, '0')}`;
+    return previewNextCode('project', maxSeq, offset);
   };
 
   const handleDownloadDeveloperExcelTemplate = () => {
@@ -1641,16 +1647,18 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       const projTitle = rawObj.title ? String(rawObj.title).trim() : `Master Project ${i + 1}`;
 
       // Assign sequential Developer ID for every row unless explicitly provided
-      let assignedDevId = rawObj.developer_id ? String(rawObj.developer_id).trim() : '';
-      if (!assignedDevId || assignedDevId.toUpperCase() === 'AUTO') {
-        assignedDevId = getNextSequentialDeveloperId(i, developerMasterList);
-      }
+      const rawDevId = rawObj.developer_id ? String(rawObj.developer_id).trim() : '';
+      const isAutoDevId = !rawDevId || rawDevId.toUpperCase() === 'AUTO';
+      const assignedDevId = isAutoDevId
+        ? getNextSequentialDeveloperId(i, developerMasterList)
+        : rawDevId;
 
       // Assign sequential Project ID for every row unless explicitly provided
-      let assignedProjId = rawObj.project_id ? String(rawObj.project_id).trim() : '';
-      if (!assignedProjId || assignedProjId.toUpperCase() === 'AUTO') {
-        assignedProjId = getNextSequentialProjectId(i, developerMasterList, properties);
-      }
+      const rawProjId = rawObj.project_id ? String(rawObj.project_id).trim() : '';
+      const isAutoProjId = !rawProjId || rawProjId.toUpperCase() === 'AUTO';
+      const assignedProjId = isAutoProjId
+        ? getNextSequentialProjectId(i, developerMasterList, properties)
+        : rawProjId;
 
       const primaryMobile = rawObj.developer_mobile ? String(rawObj.developer_mobile).trim() : '';
       const altMobile = rawObj.developer_alt_mobile ? String(rawObj.developer_alt_mobile).trim() : '';
@@ -1712,7 +1720,9 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
         total_open_parking_capacity: openCap,
         open_parking_rate: openRate,
         key_custody: keyCustody,
-        architectural_description: archDesc
+        architectural_description: archDesc,
+        _autoDevId: isAutoDevId,
+        _autoProjId: isAutoProjId
       };
 
       parsedList.push(parsedItem);
@@ -1799,11 +1809,26 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       const verifiedListToAdd: any[] = [];
       const idsToUnrecycle = new Set<string>();
 
+      const autoDevRows = parsedBulkDevelopers.filter(item => item._autoDevId);
+      const autoProjRows = parsedBulkDevelopers.filter(item => item._autoProjId);
+      const reservedDevIds = autoDevRows.length > 0
+        ? await reserveNextCodesFromBackend('dev', autoDevRows.length)
+        : [];
+      const reservedProjIds = autoProjRows.length > 0
+        ? await reserveNextCodesFromBackend('project', autoProjRows.length)
+        : [];
+      let devReserveIdx = 0;
+      let projReserveIdx = 0;
+
       parsedBulkDevelopers.forEach(item => {
         const devName = (item.developer || 'Builder').trim();
         const projTitle = (item.title || 'Project').trim();
-        const assignedProjCode = item.project_id;
-        const assignedDevId = item.developer_id;
+        const assignedProjCode = item._autoProjId && reservedProjIds[projReserveIdx]
+          ? reservedProjIds[projReserveIdx++]
+          : item.project_id;
+        const assignedDevId = item._autoDevId && reservedDevIds[devReserveIdx]
+          ? reservedDevIds[devReserveIdx++]
+          : item.developer_id;
 
         if (devName) {
           idsToUnrecycle.add(devName.toLowerCase());
@@ -1948,31 +1973,6 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
         setRecycledItems(updatedRecycled);
       }
 
-      // Update persistent sequence watermarks to the new peak sequence
-      try {
-        let maxD = 0;
-        updatedDevs.forEach((d: any) => {
-          const m = String(d.id || '').match(/SRM-DEV-(?:20\d{2}-)?(\d+)/i) || String(d.id || '').match(/DEV-(\d+)/i);
-          if (m && m[1]) {
-            const v = parseInt(m[1], 10);
-            if (!isNaN(v) && v > maxD && v < 50000) maxD = v;
-          }
-        });
-        localStorage.setItem('swaramayi_max_dev_seq', String(maxD));
-
-        let maxP = 0;
-        updatedDevs.forEach((d: any) => {
-          (d.projects || []).forEach((p: any) => {
-            const m = String(p.project_id || p.code || p.id || '').match(/SRM-PROJ-(?:20\d{2}-)?(\d+)/i);
-            if (m && m[1]) {
-              const v = parseInt(m[1], 10);
-              if (!isNaN(v) && v > maxP && v < 50000) maxP = v;
-            }
-          });
-        });
-        localStorage.setItem('swaramayi_max_project_seq', String(maxP));
-      } catch (e) {}
-
       setDeveloperMasterList(updatedDevs);
       if (setDevelopers) {
         setDevelopers(updatedDevs);
@@ -2108,7 +2108,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   };
 
   // Helper to automatically create or update a Project-Wise Developer Agreement when a Developer/Project is added or OTP is verified
-  const createOrUpdateDevAgreement = (
+  const createOrUpdateDevAgreement = async (
     devName: string,
     projectName: string,
     devContact?: string,
@@ -2126,39 +2126,47 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     // CRITICAL: Agreements must ONLY be created after developer OTP verification!
     if (!isOtpVerified) {
       if (setAgreements) {
-        setAgreements((prevAgreements: any[]) => {
-          const currentList = Array.isArray(prevAgreements) ? prevAgreements : (agreements || []);
-          const filtered = currentList.filter((a: any) =>
-            !(
-              (a.party_name?.toLowerCase() === cleanDev.toLowerCase() && a.project_name?.toLowerCase() === cleanProj.toLowerCase()) ||
-              a.title?.toLowerCase().includes(`${cleanProj.toLowerCase()} (${cleanDev.toLowerCase()})`)
-            )
-          );
-          if (filtered.length !== currentList.length) {
-            if (triggerSync && syncAllToMongoDB) syncAllToMongoDB({ agreements: filtered });
-            return filtered;
-          }
-          return currentList;
-        });
+        const currentList = Array.isArray(agreements) ? agreements : [];
+        const filtered = currentList.filter((a: any) =>
+          !(
+            (a.party_name?.toLowerCase() === cleanDev.toLowerCase() && a.project_name?.toLowerCase() === cleanProj.toLowerCase()) ||
+            a.title?.toLowerCase().includes(`${cleanProj.toLowerCase()} (${cleanDev.toLowerCase()})`)
+          )
+        );
+        if (filtered.length !== currentList.length) {
+          setAgreements(filtered);
+          if (triggerSync && syncAllToMongoDB) syncAllToMongoDB({ agreements: filtered });
+        }
       }
       return;
     }
 
+    const currentList = Array.isArray(agreements) ? agreements : [];
+    const existing = currentList.find((a: any) =>
+      (a.party_name?.toLowerCase() === cleanDev.toLowerCase() && a.project_name?.toLowerCase() === cleanProj.toLowerCase()) ||
+      a.title?.toLowerCase().includes(`${cleanProj.toLowerCase()} (${cleanDev.toLowerCase()})`)
+    );
+
+    if (existing) {
+      const expectedStatus = isOtpVerified ? 'EXECUTED_SIGNED' : existing.signed_status;
+      const expectedOtp = isOtpVerified || Boolean(existing.otp_verified);
+      if (existing.signed_status === expectedStatus && existing.otp_verified === expectedOtp && (!otpHash || existing.signature_hash === otpHash)) {
+        return;
+      }
+    }
+
     const newId = `AGR-DEV-${Date.now().toString().slice(-6)}`;
-    let agreementCode = '';
-    if (generateNextAgreementCode) {
-      agreementCode = generateNextAgreementCode(true);
-    } else {
-      const currentAgrList = Array.isArray(agreements) ? agreements : [];
+    let agreementCode = existing?.agreement_code || '';
+    if (!existing) {
       let maxAgrSeq = 0;
-      currentAgrList.forEach((a: any) => {
+      currentList.forEach((a: any) => {
         const m = (a.agreement_code || '').match(/SRM-AGR-DEV-\d+-(\d+)/i);
         if (m) {
           const val = parseInt(m[1], 10);
           if (!isNaN(val) && val < 10000 && val > maxAgrSeq) maxAgrSeq = val;
         }
       });
-      agreementCode = `SRM-AGR-DEV-2026-${String(maxAgrSeq + 1).padStart(6, '0')}`;
+      agreementCode = await reserveNextCodeFromBackend('dev_agr', maxAgrSeq);
     }
     const fullTitle = `Channel Partner Agreement — ${cleanProj} (${cleanDev})`;
 
@@ -2183,50 +2191,36 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     };
 
     if (setAgreements) {
-      setAgreements((prevAgreements: any[]) => {
-        const currentList = Array.isArray(prevAgreements) ? prevAgreements : (agreements || []);
-        const existing = currentList.find((a: any) =>
+      let updatedAgreementsSnapshot: any[] = [];
+      setAgreements((prevList: any[]) => {
+        const list = Array.isArray(prevList) ? prevList : [];
+        const hasMatch = list.some((a: any) =>
           (a.party_name?.toLowerCase() === cleanDev.toLowerCase() && a.project_name?.toLowerCase() === cleanProj.toLowerCase()) ||
           a.title?.toLowerCase().includes(`${cleanProj.toLowerCase()} (${cleanDev.toLowerCase()})`)
         );
-
-        if (existing) {
-          const expectedStatus = isOtpVerified ? 'EXECUTED_SIGNED' : existing.signed_status;
-          const expectedOtp = isOtpVerified || Boolean(existing.otp_verified);
-          if (existing.signed_status === expectedStatus && existing.otp_verified === expectedOtp && (!otpHash || existing.signature_hash === otpHash)) {
-            // Already up to date - no state modification or remote sync needed
-            return currentList;
-          }
-        }
-
-        let nextAgreements: any[];
-        if (existing) {
-          nextAgreements = currentList.map((a: any) => {
-            if (
-              (a.party_name?.toLowerCase() === cleanDev.toLowerCase() && a.project_name?.toLowerCase() === cleanProj.toLowerCase()) ||
-              a.title?.toLowerCase().includes(`${cleanProj.toLowerCase()} (${cleanDev.toLowerCase()})`)
-            ) {
-              return {
-                ...a,
-                signed_status: isOtpVerified ? 'EXECUTED_SIGNED' : a.signed_status,
-                signature_hash: otpHash || a.signature_hash,
-                signed_at: isOtpVerified ? new Date().toLocaleString() : a.signed_at,
-                otp_verified: isOtpVerified || a.otp_verified
-              };
-            }
-            return a;
-          });
-        } else {
-          nextAgreements = [newAgreement, ...currentList];
-        }
-
-
-        if (triggerSync && syncAllToMongoDB) {
-          syncAllToMongoDB({ agreements: nextAgreements });
-        }
-
+        const nextAgreements: any[] = hasMatch
+          ? list.map((a: any) => {
+              if (
+                (a.party_name?.toLowerCase() === cleanDev.toLowerCase() && a.project_name?.toLowerCase() === cleanProj.toLowerCase()) ||
+                a.title?.toLowerCase().includes(`${cleanProj.toLowerCase()} (${cleanDev.toLowerCase()})`)
+              ) {
+                return {
+                  ...a,
+                  signed_status: isOtpVerified ? 'EXECUTED_SIGNED' : a.signed_status,
+                  signature_hash: otpHash || a.signature_hash,
+                  signed_at: isOtpVerified ? new Date().toLocaleString() : a.signed_at,
+                  otp_verified: isOtpVerified || a.otp_verified
+                };
+              }
+              return a;
+            })
+          : [newAgreement, ...list];
+        updatedAgreementsSnapshot = nextAgreements;
         return nextAgreements;
       });
+      if (triggerSync && syncAllToMongoDB && updatedAgreementsSnapshot.length > 0) {
+        syncAllToMongoDB({ agreements: updatedAgreementsSnapshot });
+      }
     }
   };
 
@@ -2515,12 +2509,6 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
 
     setDeveloperMasterList(cleanedDevs);
     if (setDevelopers) setDevelopers(cleanedDevs);
-    try {
-      localStorage.setItem('swaramayi_max_dev_seq', String(cleanedDevs.length));
-      localStorage.setItem('swaramayi_max_project_seq', String(globalProjSeq));
-    } catch (e) {
-      console.error(e);
-    }
 
     // Also update any matching properties
     if (setProperties && Array.isArray(properties) && properties.length > 0) {
@@ -2607,6 +2595,10 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   const [newDevAltMobileInput, setNewDevAltMobileInput] = React.useState<string>('');
   const [newDevEmailInput, setNewDevEmailInput] = React.useState<string>('');
   const [newDevProjectTitleInput, setNewDevProjectTitleInput] = React.useState<string>('');
+  const [newDevProjectLocalityInput, setNewDevProjectLocalityInput] = React.useState<string>('');
+  const [newDevProjectAddressInput, setNewDevProjectAddressInput] = React.useState<string>('');
+  const [newDevProjectLatInput, setNewDevProjectLatInput] = React.useState<string>('');
+  const [newDevProjectLngInput, setNewDevProjectLngInput] = React.useState<string>('');
   const [viewPropertyModal, setViewPropertyModal] = React.useState<any | null>(null);
   const [resolvedModalAddress, setResolvedModalAddress] = React.useState<string>('');
   const [isResolvingModalAddress, setIsResolvingModalAddress] = React.useState<boolean>(false);
@@ -3312,42 +3304,23 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     setActiveProjectSubTab('add_project_developer');
     if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [resolveProjectDetailsById, setNewPropertyForm, setDevProjectMobile, setDevProjectAltMobile, setDevProjectOtpVerified, setDevProjectOtpSent, setDevProjectOtpInput, setActiveProjectSubTab]);
-  const [projectUnitsList, setProjectUnitsList] = React.useState<any[]>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_project_units_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {}
-    return propertyUnits && propertyUnits.length > 0 ? propertyUnits : [];
-  });
-
-  React.useEffect(() => {
-    try {
-      localStorage.setItem('swaramayi_project_units_v1', JSON.stringify(projectUnitsList));
-    } catch (e) {}
-  }, [projectUnitsList]);
-
-
+  const [localProjectUnitsList, setLocalProjectUnitsList] = React.useState<any[]>([]);
+  const projectUnitsList = (Array.isArray(propertyUnits) && propertyUnits.length > 0) ? propertyUnits : localProjectUnitsList;
+  const setProjectUnitsList = setPropertyUnits || setLocalProjectUnitsList;
 
   // PROPERTY ADDITION MODE STATE ('single' = Standalone Property)
   const [propertyAddMode, setPropertyAddMode] = React.useState<'single' | 'multiple'>('single');
 
-  // PARKING STOCK MANAGEMENT STATE (PERSISTED IN LOCALSTORAGE)
-  const [parkingStockConfig, setParkingStockConfig] = React.useState<any>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_parking_stock_v1');
-      if (saved) return JSON.parse(saved);
-    } catch (e) {}
-    return {
-      'Covered Single': { total: 24, price: 300000, label: '🚗 Covered Single Car Slot' },
-      'Covered Tandem': { total: 10, price: 500000, label: '🚗🚗 Covered Tandem (2 Slots)' },
-      'EV Charging': { total: 6, price: 450000, label: '⚡ EV Fast Charging Slot' },
-      'Open Surface': { total: 15, price: 150000, label: '🅿️ Open / Surface Parking' },
-      'Mechanical Stacker': { total: 8, price: 200000, label: '🏗️ Mechanical Stacker Slot' }
-    };
+  // PARKING STOCK MANAGEMENT STATE (Live from MongoDB Atlas, no localStorage)
+  const [localParkingStockConfig, setLocalParkingStockConfig] = React.useState<any>({
+    'Covered Single': { total: 24, price: 300000, label: '🚗 Covered Single Car Slot' },
+    'Covered Tandem': { total: 10, price: 500000, label: '🚗🚗 Covered Tandem (2 Slots)' },
+    'EV Charging': { total: 6, price: 450000, label: '⚡ EV Fast Charging Slot' },
+    'Open Surface': { total: 15, price: 150000, label: '🅿️ Open / Surface Parking' },
+    'Mechanical Stacker': { total: 8, price: 200000, label: '🏗️ Mechanical Stacker Slot' }
   });
+  const parkingStockConfig = propParkingStockConfig || localParkingStockConfig;
+  const setParkingStockConfig = propSetParkingStockConfig || setLocalParkingStockConfig;
 
   const [showStep2ParkingConfigModal, setShowStep2ParkingConfigModal] = React.useState<boolean>(false);
 
@@ -3379,15 +3352,8 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       }
     });
 
-    const nextNum = maxNum + 1 + offset;
-    return `SRM-PROP-${year}-${String(nextNum).padStart(6, '0')}`;
+    return previewNextCode('property', maxNum, offset);
   }, [properties, projectUnitsList]);
-
-  React.useEffect(() => {
-    try {
-      localStorage.setItem('swaramayi_parking_stock_v1', JSON.stringify(parkingStockConfig));
-    } catch (e) {}
-  }, [parkingStockConfig]);
 
   // LIVE VIDEO RECORDING & MEDIA CAPTURE STATE
   const [isRecordingVideo, setIsRecordingVideo] = React.useState<boolean>(false);
@@ -3455,23 +3421,17 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     }
   };
 
-  // PROJECT PARKING STOCK MAP & PERSISTENCE WITH PRICING
-  const [projectParkingStockMap, setProjectParkingStockMap] = React.useState<Record<string, {
+  // PROJECT PARKING STOCK MAP (Live from MongoDB Atlas, no localStorage)
+  const [localProjectParkingStockMap, setLocalProjectParkingStockMap] = React.useState<Record<string, {
     totalCovered: number;
     priceCovered: number | string;
     totalEv: number;
     priceEv: number | string;
     totalOpen: number;
     priceOpen: number | string;
-  }>>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_project_parking_stock_v1');
-      if (saved) return JSON.parse(saved);
-    } catch (e) {
-      console.error(e);
-    }
-    return {};
-  });
+  }>>({});
+  const projectParkingStockMap = propProjectParkingStockMap || localProjectParkingStockMap;
+  const setProjectParkingStockMap = propSetProjectParkingStockMap || setLocalProjectParkingStockMap;
 
   const [showManageParkingModal, setShowManageParkingModal] = React.useState<boolean>(false);
   const [parkingModalProjectName, setParkingModalProjectName] = React.useState<string>('');
@@ -3483,14 +3443,6 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     totalOpen: 6,
     priceOpen: 150000
   });
-
-  React.useEffect(() => {
-    try {
-      localStorage.setItem('swaramayi_project_parking_stock_v1', JSON.stringify(projectParkingStockMap));
-    } catch (e) {
-      console.error(e);
-    }
-  }, [projectParkingStockMap]);
 
   const [propCodeSearchQuery, setPropCodeSearchQuery] = React.useState<string>('');
   const [selectedPropCode, setSelectedPropCode] = React.useState<string>('');
@@ -3594,14 +3546,44 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     if (setDevProjectAltMobile) setDevProjectAltMobile(secondaryMob);
   };
 
-  const handleSaveProjectMaster = React.useCallback(() => {
+  const handleSaveProjectMaster = React.useCallback(async () => {
     if (!newPropertyForm.developer || !newPropertyForm.title) {
       return alert('Please enter Developer/Builder Name & Project Title!');
     }
     const isEditingMode = Boolean(editingProjectMaster);
-    const assignedProjCode = newPropertyForm.project_id || editingProjectMaster?.project_id || generateNextProjectId();
+    const assignedProjCode = newPropertyForm.project_id || editingProjectMaster?.project_id || await reserveNextCodeFromBackend('project');
     const assignedPropCode = generateDynamicPropertyCode();
     const resolvedAltMobile = devProjectAltMobile || newPropertyForm.developer_alt_mobile || '';
+
+    const cleanAddr = (v: any) =>
+      String(v || '')
+        .replace(/,\s*Greater Kolkata\b/gi, '')
+        .replace(/^Greater Kolkata,\s*/gi, '')
+        .replace(/^Greater Kolkata$/gi, '')
+        .trim();
+    const isGenericAddr = (v: any) => {
+      const low = cleanAddr(v).toLowerCase();
+      return !low || ['greater kolkata', 'kolkata', 'n/a', 'na', 'locality hub'].includes(low);
+    };
+
+    let projLocality = cleanAddr(newPropertyForm.locality || '');
+    let projFullAddress = cleanAddr(newPropertyForm.full_address || '');
+    const projLat = String(newPropertyForm.latitude || '').trim();
+    const projLng = String(newPropertyForm.longitude || '').trim();
+
+    if (projLat && projLng && detectLocalityFromCoords && (isGenericAddr(projLocality) || isGenericAddr(projFullAddress))) {
+      try {
+        const gpsRes = await detectLocalityFromCoords(projLat, projLng);
+        const gpsFull = cleanAddr(gpsRes?.fullAddress || '');
+        const gpsLoc = cleanAddr(gpsRes?.locality || '');
+        if (isGenericAddr(projFullAddress) && gpsFull) projFullAddress = gpsFull;
+        if (isGenericAddr(projLocality)) {
+          projLocality = (!isGenericAddr(gpsLoc) ? gpsLoc.split(',')[0].trim() : '') || (gpsFull ? gpsFull.split(',')[0].trim() : '') || projLocality;
+        }
+      } catch (_e) {}
+    }
+    if (!projFullAddress && projLocality) projFullAddress = projLocality;
+    if (!projLocality && projFullAddress) projLocality = projFullAddress.split(',')[0].trim();
 
     // SAVE MASTER PROJECT RECORD INTO DEVELOPER VAULT LIST
     const newProjEntry = {
@@ -3613,12 +3595,13 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       developer_alt_mobile: resolvedAltMobile,
       altMobile: resolvedAltMobile,
       developer_email: newPropertyForm.developer_email || '',
-      locality: newPropertyForm.locality || '',
-      full_address: newPropertyForm.full_address || newPropertyForm.locality || '',
-      lat: newPropertyForm.latitude || '',
-      lng: newPropertyForm.longitude || '',
-      latitude: newPropertyForm.latitude || '',
-      longitude: newPropertyForm.longitude || '',
+      locality: projLocality,
+      full_address: projFullAddress,
+      address: projFullAddress,
+      lat: projLat,
+      lng: projLng,
+      latitude: projLat,
+      longitude: projLng,
       rera_id: newPropertyForm.rera_id || '',
       hera_no: newPropertyForm.hera_no || '',
       total_floors: newPropertyForm.total_floors || 'G+4 Floors (5 Storey)',
@@ -3685,7 +3668,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       devObj.projects = projList;
       updatedDevs[existingDevIdx] = devObj;
     } else {
-      const generatedDevId = targetDevId || getNextSequentialDeveloperId(0, updatedDevs);
+      const generatedDevId = targetDevId || await reserveNextCodeFromBackend('dev');
       const newDevObj = {
         id: generatedDevId,
         name: newPropertyForm.developer,
@@ -3705,30 +3688,6 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       };
       return getSeq(a) - getSeq(b);
     });
-
-    try {
-      let maxDevVal = 0;
-      updatedDevs.forEach((d: any) => {
-        const m = String(d.id || '').match(/SRM-DEV-(?:20\d{2}-)?(\d+)/i) || String(d.id || '').match(/DEV-(\d+)/i);
-        if (m && m[1]) {
-          const v = parseInt(m[1], 10);
-          if (!isNaN(v) && v > maxDevVal && v < 50000) maxDevVal = v;
-        }
-      });
-      localStorage.setItem('swaramayi_max_dev_seq', String(maxDevVal));
-
-      let maxProjVal = 0;
-      updatedDevs.forEach((d: any) => {
-        (d.projects || []).forEach((p: any) => {
-          const m = String(p.project_id || p.code || p.id || '').match(/SRM-PROJ-(?:20\d{2}-)?(\d+)/i);
-          if (m && m[1]) {
-            const v = parseInt(m[1], 10);
-            if (!isNaN(v) && v > maxProjVal && v < 50000) maxProjVal = v;
-          }
-        });
-      });
-      localStorage.setItem('swaramayi_max_project_seq', String(maxProjVal));
-    } catch (e) {}
 
     setDeveloperMasterList(updatedDevs);
     if (setDevelopers) {
@@ -3751,10 +3710,11 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
           developer_alt_mobile: resolvedAltMobile,
           developer_email: newPropertyForm.developer_email || '',
           title: newPropertyForm.title,
-          locality: newPropertyForm.locality || prop.locality || '',
-          full_address: newPropertyForm.full_address || newPropertyForm.locality || prop.full_address || '',
-          latitude: newPropertyForm.latitude || '',
-          longitude: newPropertyForm.longitude || '',
+          locality: projLocality || cleanAddr(prop.locality) || '',
+          full_address: projFullAddress || cleanAddr(prop.full_address) || projLocality || '',
+          address: projFullAddress || cleanAddr(prop.address || prop.full_address) || projLocality || '',
+          latitude: projLat || prop.latitude || '',
+          longitude: projLng || prop.longitude || '',
           rera_id: newPropertyForm.rera_id || '',
           hera_no: newPropertyForm.hera_no || '',
           total_floors: newPropertyForm.total_floors || prop.total_floors || 'G+4 Floors (5 Storey)',
@@ -3815,7 +3775,8 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       property_code: assignedPropCode,
       developer: newPropertyForm.developer,
       title: newPropertyForm.title,
-      locality: newPropertyForm.locality,
+      locality: projLocality || newPropertyForm.locality,
+      full_address: projFullAddress || newPropertyForm.full_address,
       latitude: newPropertyForm.latitude,
       longitude: newPropertyForm.longitude,
       total_floors: newPropertyForm.total_floors || 'G+4 Floors (5 Storey)',
@@ -3839,7 +3800,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
 
     alert(`🎉 MASTER PROJECT CREATED & REGISTERED IN VAULT!\n\n• Master Project Code / ID: ${assignedProjCode}\n• Project Title: ${newPropertyForm.title}\n• Developer: ${newPropertyForm.developer}\n• Locality Hub: ${newPropertyForm.locality}\n• Total Floors: ${newPropertyForm.total_floors || 'G+4 Floors (5 Storey)'}\n• Towers: ${newPropertyForm.number_of_towers || 'N/A'}\n\n👉 Now creating individual property unit under Project Code ${assignedProjCode}!`);
     setActiveProjectSubTab('add_property_master');
-  }, [newPropertyForm, developerMasterList, properties, devProjectMobile, devProjectAltMobile, devProjectOtpVerified, editingProjectMaster, editProjectReturnToVault, setDevelopers, setProperties, syncAllToMongoDB, generateNextProjectId, generateDynamicPropertyCode]);
+  }, [newPropertyForm, developerMasterList, properties, devProjectMobile, devProjectAltMobile, devProjectOtpVerified, editingProjectMaster, editProjectReturnToVault, setDevelopers, setProperties, syncAllToMongoDB, generateNextProjectId, generateDynamicPropertyCode, detectLocalityFromCoords]);
 
   const filteredDevs = developerMasterList.filter(dev => {
     if (!devSearchQuery.trim()) return true;
@@ -4268,7 +4229,8 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       status: p.status || 'AVAILABLE',
       key_custody: (p.key_custody && p.key_custody !== 'Builder Site Office') ? p.key_custody : (p.keys_custody && p.keys_custody !== 'Builder Site Office') ? p.keys_custody : (matchedMaster?.key_custody && matchedMaster?.key_custody !== 'Builder Site Office') ? matchedMaster.key_custody : '',
       keys_custody: (p.key_custody && p.key_custody !== 'Builder Site Office') ? p.key_custody : (p.keys_custody && p.keys_custody !== 'Builder Site Office') ? p.keys_custody : (matchedMaster?.key_custody && matchedMaster?.key_custody !== 'Builder Site Office') ? matchedMaster.key_custody : '',
-      description: (p.description && !p.description.toLowerCase().includes('pool facing vastu east')) ? p.description : (p.architectural_description && !p.architectural_description.toLowerCase().includes('pool facing vastu east')) ? p.architectural_description : (matchedMaster?.description && !matchedMaster?.description.toLowerCase().includes('pool facing vastu east')) ? matchedMaster.description : '',
+      description: (p.description && !p.description.toLowerCase().includes('pool facing vastu east')) ? p.description : (p.architectural_description && !p.architectural_description.toLowerCase().includes('pool facing vastu east')) ? p.architectural_description : (matchedMaster?.description && !matchedMaster?.description.toLowerCase().includes('pool facing vastu east')) ? matchedMaster.description : (matchedMaster?.architectural_description && !matchedMaster?.architectural_description.toLowerCase().includes('pool facing vastu east')) ? matchedMaster.architectural_description : '',
+      architectural_description: (p.description && !p.description.toLowerCase().includes('pool facing vastu east')) ? p.description : (p.architectural_description && !p.architectural_description.toLowerCase().includes('pool facing vastu east')) ? p.architectural_description : (matchedMaster?.description && !matchedMaster?.description.toLowerCase().includes('pool facing vastu east')) ? matchedMaster.description : (matchedMaster?.architectural_description && !matchedMaster?.architectural_description.toLowerCase().includes('pool facing vastu east')) ? matchedMaster.architectural_description : '',
       site_person_name: (p.site_person_name && p.site_person_name !== 'Avishek Das (Super Admin)') ? p.site_person_name : '',
       site_person_contact: p.site_person_contact || ''
     };
@@ -4322,12 +4284,15 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       ? (editingProperty.id || editingProperty.property_code)
       : `PROP-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
-    // Resolve dynamic sequential codes and fallback titles
+    // Resolve dynamic sequential codes atomically on save
+    const previewPropCode = generateDynamicPropertyCode();
     const codeToUse = isEditing
-      ? (editingProperty.property_code || newPropertyForm.property_code || generateDynamicPropertyCode())
-      : (newPropertyForm.property_code || generateDynamicPropertyCode());
+      ? (editingProperty.property_code || newPropertyForm.property_code || await reserveNextCodeFromBackend('property'))
+      : ((newPropertyForm.property_code && newPropertyForm.property_code !== previewPropCode)
+          ? newPropertyForm.property_code
+          : await reserveNextCodeFromBackend('property'));
 
-    const projToUse = newPropertyForm.project_id || generateNextProjectId();
+    const projToUse = newPropertyForm.project_id || await reserveNextCodeFromBackend('project');
     const titleToUse = newPropertyForm.title || (newPropertyForm.locality ? `Property Unit at ${newPropertyForm.locality}` : 'Master Property Unit');
     const devToUse = newPropertyForm.developer || 'Swaramayi Developer';
     const resolvedMobile = devProjectMobile || newPropertyForm.developer_mobile || '9883395102';
@@ -4395,7 +4360,8 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       unit_videos: Array.isArray(newPropertyForm.unit_videos) ? newPropertyForm.unit_videos : [],
       project_posting_id: newPropertyForm.project_posting_id || '',
       key_custody: newPropertyForm.key_custody || '',
-      description: newPropertyForm.description || '',
+      description: newPropertyForm.description || newPropertyForm.architectural_description || '',
+      architectural_description: newPropertyForm.architectural_description || newPropertyForm.description || '',
       site_person_name: newPropertyForm.site_person_name || '',
       site_person_contact: newPropertyForm.site_person_contact || '',
       created_at: isEditing && editingProperty.created_at ? editingProperty.created_at : new Date().toISOString(),
@@ -4424,10 +4390,11 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
 
       // 2. Direct Network Sync to backend + MongoDB Atlas with response validation
       const backendUrl = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-        ? 'http://localhost:5000/api/v1/crm/sync'
+        ? `http://${window.location.hostname}:5000/api/v1/crm/sync`
         : '/api/v1/crm/sync';
       const syncRes = await fetch(backendUrl, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ properties: updatedProps })
       });
@@ -7010,6 +6977,69 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                 </div>
               </div>
 
+              {/* SECTION 4: 👤 SITE PERSON CONTACT & ARCHITECTURAL HIGHLIGHTS */}
+              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <h4 style={{ fontSize: '0.95rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '8px', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
+                  4. 👤 SITE PERSON CONTACT & ARCHITECTURAL HIGHLIGHTS
+                </h4>
+
+                <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, 1fr)', gap: '14px' }}>
+                  <div>
+                    <label style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '6px' }}>
+                      Site Incharge Person Name
+                    </label>
+                    <input
+                      type="text"
+                      value={(newPropertyForm.site_person_name && newPropertyForm.site_person_name !== 'Avishek Das (Super Admin)') ? newPropertyForm.site_person_name : ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNewPropertyForm((prev: any) => ({ ...prev, site_person_name: val }));
+                      }}
+                      placeholder="e.g. Site Incharge / Supervisor Name"
+                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '10px 14px', borderRadius: '8px', fontSize: '0.9rem' }}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '6px' }}>
+                      Site Person Contact Phone
+                    </label>
+                    <input
+                      type="tel"
+                      value={newPropertyForm.site_person_contact || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNewPropertyForm((prev: any) => ({ ...prev, site_person_contact: val }));
+                      }}
+                      placeholder="e.g. +91 98765 43210"
+                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: '#22c55e', fontWeight: '800', padding: '10px 14px', borderRadius: '8px', fontSize: '0.9rem' }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '6px' }}>
+                    Property Highlights & Notes
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={(() => {
+                      const desc = newPropertyForm.description || newPropertyForm.architectural_description || '';
+                      return desc.toLowerCase().includes('pool facing vastu east') ? '' : desc;
+                    })()}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewPropertyForm((prev: any) => ({
+                        ...prev,
+                        description: val,
+                        architectural_description: val
+                      }));
+                    }}
+                    placeholder="e.g. Modern RCC frame structure, corner unit with cross ventilation, Vastu compliant, terrace garden access..."
+                    style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '10px 14px', borderRadius: '8px', fontSize: '0.9rem', resize: 'vertical' }}
+                  />
+                </div>
+              </div>
 
             </>
           )}
@@ -8115,14 +8145,77 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                   placeholder="Initial Project Title *" 
                   style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '9px 12px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '700' }} 
                 />
+                <input 
+                  type="text" 
+                  value={newDevProjectLocalityInput} 
+                  onChange={(e) => setNewDevProjectLocalityInput(e.target.value)} 
+                  placeholder="Project Locality (e.g. Madhyamgram)" 
+                  style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '9px 12px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '700' }} 
+                />
+                <input 
+                  type="text" 
+                  value={newDevProjectAddressInput} 
+                  onChange={(e) => setNewDevProjectAddressInput(e.target.value)} 
+                  placeholder="Project Full Physical Address" 
+                  style={{ width: '100%', gridColumn: windowWidth <= 640 ? 'span 1' : 'span 2', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '9px 12px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '700' }} 
+                />
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  <input 
+                    type="text" 
+                    value={newDevProjectLatInput} 
+                    onChange={(e) => setNewDevProjectLatInput(e.target.value)} 
+                    placeholder="Lat (e.g. 22.689639)" 
+                    style={{ width: '50%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '9px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '700' }} 
+                  />
+                  <input 
+                    type="text" 
+                    value={newDevProjectLngInput} 
+                    onChange={(e) => setNewDevProjectLngInput(e.target.value)} 
+                    placeholder="Lng (e.g. 88.449663)" 
+                    style={{ width: '50%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '9px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '700' }} 
+                  />
+                </div>
+                {detectLocalityFromCoords && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const lat = newDevProjectLatInput.trim();
+                      const lng = newDevProjectLngInput.trim();
+                      if (!lat || !lng) return alert('Enter Latitude and Longitude first to auto-detect address.');
+                      const res = await detectLocalityFromCoords(lat, lng);
+                      const cleanedFull = String(res?.fullAddress || '').replace(/,\s*Greater Kolkata\b/gi, '').trim();
+                      const cleanedLoc = String(res?.locality || '').replace(/,\s*Greater Kolkata\b/gi, '').split(',')[0].trim();
+                      if (cleanedFull) setNewDevProjectAddressInput(cleanedFull);
+                      if (cleanedLoc) setNewDevProjectLocalityInput(cleanedLoc);
+                    }}
+                    style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '9px 12px', borderRadius: '6px', fontWeight: '800', fontSize: '0.78rem', cursor: 'pointer' }}
+                  >
+                    📍 Auto-Fill Address from GPS
+                  </button>
+                )}
                 <button 
                   type="button" 
-                  onClick={() => {
+                  onClick={async () => {
                     if (!newDevNameInput || !newDevMobileInput) return alert('Please enter Developer Name & Primary Mobile Phone');
-                    const generatedDevId = getNextSequentialDeveloperId(0, developerMasterList);
+                    const generatedDevId = await reserveNextCodeFromBackend('dev');
                     const generatedProjId = newDevProjectTitleInput 
-                      ? getNextSequentialProjectId(0, developerMasterList, properties) 
+                      ? await reserveNextCodeFromBackend('project')
                       : '';
+
+                    let projLoc = newDevProjectLocalityInput.replace(/,\s*Greater Kolkata\b/gi, '').replace(/^Greater Kolkata$/gi, '').trim();
+                    let projFull = newDevProjectAddressInput.replace(/,\s*Greater Kolkata\b/gi, '').replace(/^Greater Kolkata$/gi, '').trim();
+                    const projLat = newDevProjectLatInput.trim();
+                    const projLng = newDevProjectLngInput.trim();
+                    if (projLat && projLng && detectLocalityFromCoords && (!projLoc || !projFull)) {
+                      try {
+                        const res = await detectLocalityFromCoords(projLat, projLng);
+                        const gpsFull = String(res?.fullAddress || '').replace(/,\s*Greater Kolkata\b/gi, '').trim();
+                        if (!projFull && gpsFull) projFull = gpsFull;
+                        if (!projLoc && gpsFull) projLoc = gpsFull.split(',')[0].trim();
+                      } catch (_e) {}
+                    }
+                    if (!projFull && projLoc) projFull = projLoc;
+                    if (!projLoc && projFull) projLoc = projFull.split(',')[0].trim();
 
                     const newProjEntry = newDevProjectTitleInput ? {
                       id: generatedProjId,
@@ -8134,7 +8227,13 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                       developer_mobile: newDevMobileInput,
                       developer_alt_mobile: newDevAltMobileInput || '',
                       developer_email: newDevEmailInput || '',
-                      locality: '',
+                      locality: projLoc,
+                      full_address: projFull,
+                      address: projFull,
+                      lat: projLat,
+                      lng: projLng,
+                      latitude: projLat,
+                      longitude: projLng,
                       total_floors: '',
                       number_of_towers: '',
                       otp_verified: false,
@@ -8191,22 +8290,16 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                       setRecycledItems(updatedRecycled);
                     }
 
-                    // Update sequence watermarks in localStorage
-                    try {
-                      const devSeqMatch = generatedDevId.match(/SRM-DEV-(?:20\d{2}-)?(\d+)/i);
-                      if (devSeqMatch) localStorage.setItem('swaramayi_max_dev_seq', String(parseInt(devSeqMatch[1], 10)));
-                      if (generatedProjId) {
-                        const projSeqMatch = generatedProjId.match(/SRM-PROJ-(?:20\d{2}-)?(\d+)/i);
-                        if (projSeqMatch) localStorage.setItem('swaramayi_max_project_seq', String(parseInt(projSeqMatch[1], 10)));
-                      }
-                    } catch (e) {}
-
                     // NOTE: Agreement is NOT created here. It will only be created after explicit developer OTP verification.
                     setNewDevNameInput('');
                     setNewDevMobileInput('');
                     setNewDevAltMobileInput('');
                     setNewDevEmailInput('');
                     setNewDevProjectTitleInput('');
+                    setNewDevProjectLocalityInput('');
+                    setNewDevProjectAddressInput('');
+                    setNewDevProjectLatInput('');
+                    setNewDevProjectLngInput('');
                     if (syncAllToMongoDB) {
                       syncAllToMongoDB({ developers: nextDevList, recycled_items: updatedRecycled });
                     }
@@ -9029,36 +9122,9 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
         const modalAvailEv = Math.max(0, totalEvCap - modalAllocEv);
         const modalAvailOpen = Math.max(0, totalOpenCap - modalAllocOpen);
 
-        // 🏢 PROJECT NAME WISE BUILDING ELEVATION PHOTOS
-        const buildingPhotosList: string[] = Array.from(new Set([
-          ...(Array.isArray(viewPropertyModal.building_photos) && viewPropertyModal.building_photos.length > 0 ? viewPropertyModal.building_photos : []),
-          ...(viewPropertyModal.building_photo ? [viewPropertyModal.building_photo] : []),
-          ...(matchedMaster?.building_photos || []),
-          ...modalProjProps.flatMap((p: any) => Array.isArray(p.building_photos) ? p.building_photos : (p.building_photo ? [p.building_photo] : []))
-        ])).filter(Boolean);
-
-        // 📸 PROPERTY CODE WISE UNIT INTERIOR & FLOOR PLAN PHOTOS
-        const unitPhotosList: string[] = Array.from(new Set([
-          ...(Array.isArray(viewPropertyModal.unit_photos) && viewPropertyModal.unit_photos.length > 0 ? viewPropertyModal.unit_photos : []),
-          ...(viewPropertyModal.unit_photo ? [viewPropertyModal.unit_photo] : [])
-        ])).filter(Boolean);
-
         // 📹 PROPERTY CODE WISE UNIT WALKTHROUGH VIDEOS
         const unitVideosModalList: string[] = Array.from(new Set([
           ...(Array.isArray(viewPropertyModal.unit_videos) && viewPropertyModal.unit_videos.length > 0 ? viewPropertyModal.unit_videos : [])
-        ])).filter(Boolean);
-
-        // 📐 PROPERTY LAYOUT & MASTER SITE PLAN DIAGRAMS
-        const layoutPhotosList: string[] = Array.from(new Set([
-          ...(Array.isArray(viewPropertyModal.layout_photos) && viewPropertyModal.layout_photos.length > 0 ? viewPropertyModal.layout_photos : []),
-          ...(viewPropertyModal.layout_photo ? [viewPropertyModal.layout_photo] : []),
-          ...(matchedMaster?.layout_photos || [])
-        ])).filter(Boolean);
-
-        // 🗺️ ARCHITECTURAL UNIT FLOOR PLAN DIAGRAMS
-        const floorPlanPhotosList: string[] = Array.from(new Set([
-          ...(Array.isArray(viewPropertyModal.floor_plan_photos) && viewPropertyModal.floor_plan_photos.length > 0 ? viewPropertyModal.floor_plan_photos : []),
-          ...(viewPropertyModal.floor_plan_photo ? [viewPropertyModal.floor_plan_photo] : [])
         ])).filter(Boolean);
 
         const superBuiltupDisp = viewPropertyModal.super_builtup_area 
@@ -9660,214 +9726,30 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                   );
                 })()}
 
-                {/* SECTION 5: 🏢 UPLOADED BUILDING & EXTERIOR ELEVATION GALLERY (PROJECT NAME WISE) */}
-                <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #eab308', borderRadius: '14px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                    <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: '#eab308', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
-                      🏢 UPLOADED BUILDING & EXTERIOR ELEVATION GALLERY (PROJECT NAME WISE: {viewPropertyModal.title}) ({buildingPhotosList.length} Photos Listed)
-                    </h4>
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                      {buildingPhotosList.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            buildingPhotosList.forEach((url, idx) => {
-                              downloadImage(url, `${(viewPropertyModal.title || 'project').replace(/\s+/g, '_')}_exterior_${idx + 1}.jpg`);
-                            });
-                          }}
-                          style={{ background: '#eab308', color: '#000000', border: 'none', padding: '4px 10px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '900', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                        >
-                          <Download size={13} /> 📥 Download All Building Photos
-                        </button>
-                      )}
-                      <span style={{ fontSize: '0.72rem', background: 'rgba(234, 179, 8, 0.2)', color: '#eab308', padding: '2px 8px', borderRadius: '4px', fontWeight: '800' }}>
-                        📌 Shared Across Project ({viewPropertyModal.title})
-                      </span>
-                    </div>
-                  </div>
-
-                  {buildingPhotosList.length > 0 ? (
-                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: '10px' }}>
-                      {buildingPhotosList.map((url, idx) => (
-                        <div key={idx} style={{ position: 'relative', borderRadius: '10px', overflow: 'hidden', border: '1.5px solid #0284c7', background: '#000000', cursor: 'pointer', height: '110px' }} onClick={() => window.open(url, '_blank')}>
-                          <img src={url} alt={`Building Photo ${idx + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                          <span style={{ position: 'absolute', bottom: '4px', left: '4px', background: 'rgba(15, 23, 42, 0.85)', color: '#ffffff', fontSize: '0.65rem', padding: '2px 6px', borderRadius: '4px', fontWeight: '800' }}>
-                            {idx === 0 ? '⭐ Primary Exterior Cover' : idx === 1 ? '🏢 Building Elevation' : `Exterior #${idx + 1}`}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              downloadImage(url, `${(viewPropertyModal.title || 'project').replace(/\s+/g, '_')}_exterior_${idx + 1}.jpg`);
-                            }}
-                            title="Download Image"
-                            style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(234, 179, 8, 0.95)', color: '#000000', border: 'none', padding: '3px 7px', borderRadius: '5px', fontSize: '0.68rem', fontWeight: '900', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '3px', boxShadow: '0 2px 6px rgba(0,0,0,0.5)' }}
-                          >
-                            <Download size={11} /> Download
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px dashed #eab308', borderRadius: '8px', padding: '16px', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.82rem', textAlign: 'center', fontWeight: '700' }}>
-                      📷 No building exterior photos uploaded for this project yet.
-                    </div>
-                  )}
-                </div>
-
-                {/* SECTION 6: 📸 UNIT INTERIOR, ROOM LAYOUT & FLOOR PLAN PHOTOS & WALKTHROUGH VIDEOS (PROPERTY CODE WISE) */}
-                <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #38bdf8', borderRadius: '14px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                    <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: '#38bdf8', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
-                      📸 UNIT INTERIOR & FLOOR PLAN PHOTOS (PROPERTY CODE WISE: {viewPropertyModal.property_code}) ({unitPhotosList.length} Photos Listed)
-                    </h4>
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                      {unitPhotosList.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            unitPhotosList.forEach((url, idx) => {
-                              downloadImage(url, `${(viewPropertyModal.property_code || 'unit').replace(/\s+/g, '_')}_photo_${idx + 1}.jpg`);
-                            });
-                          }}
-                          style={{ background: '#38bdf8', color: '#0f172a', border: 'none', padding: '4px 10px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '900', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                        >
-                          <Download size={13} /> 📥 Download All Unit Photos
-                        </button>
-                      )}
-                      <span style={{ fontSize: '0.72rem', background: 'rgba(56, 189, 248, 0.2)', color: '#38bdf8', padding: '2px 8px', borderRadius: '4px', fontWeight: '800' }}>
-                        🔑 Scoped to Property Code ({viewPropertyModal.property_code})
-                      </span>
-                    </div>
-                  </div>
-
-                  {unitPhotosList.length > 0 ? (
-                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: '10px' }}>
-                      {unitPhotosList.map((url, idx) => (
-                        <div key={idx} style={{ position: 'relative', borderRadius: '10px', overflow: 'hidden', border: '1.5px solid #38bdf8', background: '#000000', cursor: 'pointer', height: '110px' }} onClick={() => window.open(url, '_blank')}>
-                          <img src={url} alt={`Unit Interior Photo ${idx + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                          <span style={{ position: 'absolute', bottom: '4px', left: '4px', background: 'rgba(15, 23, 42, 0.85)', color: '#ffffff', fontSize: '0.65rem', padding: '2px 6px', borderRadius: '4px', fontWeight: '800' }}>
-                            {idx === 0 ? '🛋️ Living Room Layout' : idx === 1 ? '🛏️ Bedroom Interior' : idx === 2 ? '🍳 Kitchen View' : `Floor Plan #${idx + 1}`}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              downloadImage(url, `${(viewPropertyModal.property_code || 'unit').replace(/\s+/g, '_')}_photo_${idx + 1}.jpg`);
-                            }}
-                            title="Download Image"
-                            style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(56, 189, 248, 0.95)', color: '#0f172a', border: 'none', padding: '3px 7px', borderRadius: '5px', fontSize: '0.68rem', fontWeight: '900', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '3px', boxShadow: '0 2px 6px rgba(0,0,0,0.5)' }}
-                          >
-                            <Download size={11} /> Download
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px dashed #38bdf8', borderRadius: '8px', padding: '16px', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.82rem', textAlign: 'center', fontWeight: '700' }}>
-                      📸 No unit interior photos uploaded for this property code yet.
-                    </div>
-                  )}
-
-                  {/* 🎬 UNIT WALKTHROUGH VIDEO GALLERY IN INSPECTION VAULT */}
-                  {unitVideosModalList.length > 0 && (
-                    <div style={{ borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <h4 style={{ fontSize: '0.86rem', fontWeight: '900', color: '#a855f7', display: 'flex', alignItems: 'center', gap: '6px', margin: 0 }}>
-                          <Video size={16} color="#a855f7" /> 🎬 UNIT WALKTHROUGH VIDEO GALLERY ({unitVideosModalList.length} Video{unitVideosModalList.length > 1 ? 's' : ''})
-                        </h4>
-                        <span style={{ fontSize: '0.72rem', background: 'rgba(168, 85, 247, 0.2)', color: '#a855f7', padding: '2px 8px', borderRadius: '4px', fontWeight: '800' }}>
-                          Full HD Playback Enabled
-                        </span>
-                      </div>
-
-                      <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, 1fr)', gap: '12px' }}>
-                        {unitVideosModalList.map((videoUrl, idx) => (
-                          <div key={idx} style={{ background: '#000000', border: '1.5px solid #a855f7', borderRadius: '12px', padding: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                            <video controls src={videoUrl} style={{ width: '100%', height: '160px', borderRadius: '8px', objectFit: 'cover' }} />
-                            <span style={{ color: '#a855f7', fontSize: '0.72rem', fontWeight: '900' }}>
-                              🎥 Recorded Unit Walkthrough #{idx + 1}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* SECTION 7: 📐 PROPERTY LAYOUT & ARCHITECTURAL FLOOR PLAN GALLERY */}
-                <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1.5px solid #a855f7', borderRadius: '14px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                    <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: '#a855f7', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
-                      📐 PROPERTY LAYOUT & ARCHITECTURAL FLOOR PLAN GALLERY ({layoutPhotosList.length + floorPlanPhotosList.length} Diagrams Listed)
-                    </h4>
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                      {(layoutPhotosList.length + floorPlanPhotosList.length > 0) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            [...layoutPhotosList, ...floorPlanPhotosList].forEach((url, idx) => {
-                              downloadImage(url, `${(viewPropertyModal.property_code || 'layout').replace(/\s+/g, '_')}_diagram_${idx + 1}.jpg`);
-                            });
-                          }}
-                          style={{ background: '#a855f7', color: '#ffffff', border: 'none', padding: '4px 10px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '900', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                        >
-                          <Download size={13} /> 📥 Download All Layout & Floor Plans
-                        </button>
-                      )}
+                {/* 🎬 UNIT WALKTHROUGH VIDEO GALLERY IN INSPECTION VAULT */}
+                {unitVideosModalList.length > 0 && (
+                  <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #a855f7', borderRadius: '14px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <h4 style={{ fontSize: '0.86rem', fontWeight: '900', color: '#a855f7', display: 'flex', alignItems: 'center', gap: '6px', margin: 0 }}>
+                        <Video size={16} color="#a855f7" /> 🎬 UNIT WALKTHROUGH VIDEO GALLERY ({unitVideosModalList.length} Video{unitVideosModalList.length > 1 ? 's' : ''})
+                      </h4>
                       <span style={{ fontSize: '0.72rem', background: 'rgba(168, 85, 247, 0.2)', color: '#a855f7', padding: '2px 8px', borderRadius: '4px', fontWeight: '800' }}>
-                        📐 Master Site & Unit Floor Plan Diagrams
+                        Full HD Playback Enabled
                       </span>
                     </div>
-                  </div>
 
-                  {(layoutPhotosList.length + floorPlanPhotosList.length > 0) ? (
-                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: '10px' }}>
-                      {layoutPhotosList.map((url, idx) => (
-                        <div key={`layout_${idx}`} style={{ position: 'relative', borderRadius: '10px', overflow: 'hidden', border: '1.5px solid #a855f7', background: '#000000', cursor: 'pointer', height: '120px' }}>
-                          <img src={url} alt={`Property Layout ${idx + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} onClick={() => window.open(url, '_blank')} />
-                          <span style={{ position: 'absolute', bottom: '4px', left: '4px', background: 'rgba(15, 23, 42, 0.85)', color: '#a855f7', fontSize: '0.65rem', padding: '2px 6px', borderRadius: '4px', fontWeight: '800' }}>
-                            📐 Property Layout #{idx + 1}
+                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, 1fr)', gap: '12px' }}>
+                      {unitVideosModalList.map((videoUrl, idx) => (
+                        <div key={idx} style={{ background: '#000000', border: '1.5px solid #a855f7', borderRadius: '12px', padding: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                          <video controls src={videoUrl} style={{ width: '100%', height: '160px', borderRadius: '8px', objectFit: 'cover' }} />
+                          <span style={{ color: '#a855f7', fontSize: '0.72rem', fontWeight: '900' }}>
+                            🎥 Recorded Unit Walkthrough #{idx + 1}
                           </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              downloadImage(url, `${(viewPropertyModal.title || 'layout').replace(/\s+/g, '_')}_master_layout_${idx + 1}.jpg`);
-                            }}
-                            title="Download Layout Image"
-                            style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(168, 85, 247, 0.95)', color: '#ffffff', border: 'none', padding: '3px 7px', borderRadius: '5px', fontSize: '0.68rem', fontWeight: '900', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '3px', boxShadow: '0 2px 6px rgba(0,0,0,0.5)' }}
-                          >
-                            <Download size={11} /> Download
-                          </button>
-                        </div>
-                      ))}
-                      {floorPlanPhotosList.map((url, idx) => (
-                        <div key={`floor_${idx}`} style={{ position: 'relative', borderRadius: '10px', overflow: 'hidden', border: '1.5px solid #38bdf8', background: '#000000', cursor: 'pointer', height: '120px' }}>
-                          <img src={url} alt={`Floor Plan ${idx + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} onClick={() => window.open(url, '_blank')} />
-                          <span style={{ position: 'absolute', bottom: '4px', left: '4px', background: 'rgba(15, 23, 42, 0.85)', color: '#38bdf8', fontSize: '0.65rem', padding: '2px 6px', borderRadius: '4px', fontWeight: '800' }}>
-                            🗺️ Floor Plan #{idx + 1}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              downloadImage(url, `${(viewPropertyModal.property_code || 'floorplan').replace(/\s+/g, '_')}_floor_plan_${idx + 1}.jpg`);
-                            }}
-                            title="Download Floor Plan Image"
-                            style={{ position: 'absolute', top: '4px', right: '4px', background: 'rgba(56, 189, 248, 0.95)', color: '#0f172a', border: 'none', padding: '3px 7px', borderRadius: '5px', fontSize: '0.68rem', fontWeight: '900', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '3px', boxShadow: '0 2px 6px rgba(0,0,0,0.5)' }}
-                          >
-                            <Download size={11} /> Download
-                          </button>
                         </div>
                       ))}
                     </div>
-                  ) : (
-                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px dashed #a855f7', borderRadius: '8px', padding: '16px', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.82rem', textAlign: 'center', fontWeight: '700' }}>
-                      📐 No layout or architectural floor plan diagrams uploaded for this property yet.
-                    </div>
-                  )}
-                </div>
+                  </div>
+                )}
 
                 {/* SECTION 6: 👤 SITE CONTACT PERSON & PROPERTY HIGHLIGHTS */}
                 <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #cbd5e1', borderRadius: '14px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -10004,7 +9886,12 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '14px' }}>
               <button 
-                onClick={() => setShowStep2ParkingConfigModal(false)}
+                onClick={() => {
+                  if (syncAllToMongoDB) {
+                    syncAllToMongoDB({ parking_stock_config: parkingStockConfig });
+                  }
+                  setShowStep2ParkingConfigModal(false);
+                }}
                 style={{ background: 'linear-gradient(135deg, #22c55e 0%, #16a34a 100%)', color: '#ffffff', border: 'none', padding: '10px 24px', borderRadius: '8px', fontWeight: '900', fontSize: '0.88rem', cursor: 'pointer', boxShadow: '0 4px 14px rgba(34, 197, 94, 0.4)' }}
               >
                 💾 SAVE PARKING CONFIGURATION

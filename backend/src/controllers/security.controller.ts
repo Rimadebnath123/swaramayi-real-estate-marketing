@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { dbStore, loadData, saveData, logAudit, generateID, UserRecord } from '../db/database.js';
 import { AuthRequest } from '../middleware/auth.js';
 import mongoose from 'mongoose';
-import { UserModel, syncToMongoDB } from '../db/mongoPersistence.js';
+import { UserModel, UserSessionModel, syncToMongoDB } from '../db/mongoPersistence.js';
 
 // 1. Emergency System Lockdown Toggle
 export async function toggleLockdown(req: AuthRequest, res: Response) {
@@ -375,6 +375,23 @@ export async function respondApprovalRequest(req: AuthRequest, res: Response) {
 // 7. Active Sessions & Security Risk Alerts
 export async function getActiveSessions(req: AuthRequest, res: Response) {
   loadData();
+  if (mongoose.connection.readyState === 1) {
+    try {
+      const mongoSessions = await UserSessionModel.find({
+        revoked: { $ne: true },
+        expires_at: { $gt: new Date() }
+      })
+        .sort({ last_active: -1 })
+        .limit(100)
+        .lean();
+      if (Array.isArray(mongoSessions) && mongoSessions.length > 0) {
+        return res.json({
+          status: 'SUCCESS',
+          sessions: mongoSessions
+        });
+      }
+    } catch {}
+  }
   return res.json({
     status: 'SUCCESS',
     sessions: dbStore.data.active_sessions
@@ -385,12 +402,36 @@ export async function revokeSession(req: AuthRequest, res: Response) {
   const { id } = req.params;
 
   loadData();
-  const session = dbStore.data.active_sessions.find(s => s.id === id);
+  const session = dbStore.data.active_sessions.find(s => s.id === id || s.session_id === id);
   if (session) {
     session.status = 'REVOKED';
+    session.revoked = true;
     saveData();
-    logAudit(req.user?.id || null, 'REVOKE_SESSION', 'SECURITY', `Revoked active session ${id} for ${session.username}`, req.ip);
-    return res.json({ status: 'SUCCESS', message: `Session ${id} for ${session.username} revoked.` });
+  }
+
+  let updatedMongo = false;
+  if (mongoose.connection.readyState === 1) {
+    try {
+      const result = await UserSessionModel.updateOne(
+        { $or: [{ id }, { session_id: id }] },
+        { $set: { revoked: true, status: 'REVOKED' } }
+      );
+      updatedMongo = (result.matchedCount || 0) > 0;
+    } catch {}
+  }
+
+  if (session || updatedMongo) {
+    logAudit(
+      req.user?.id || null,
+      'REVOKE_SESSION',
+      'SECURITY',
+      `Revoked active session ${id}${session?.username ? ` for ${session.username}` : ''}`,
+      req.ip
+    );
+    return res.json({
+      status: 'SUCCESS',
+      message: `Session ${id}${session?.username ? ` for ${session.username}` : ''} revoked.`
+    });
   }
 
   return res.status(404).json({ status: 'ERROR', message: 'Session not found.' });

@@ -2,6 +2,7 @@ import { Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { dbStore, loadData, saveData, logAudit, generateID, PropertyRecord } from '../db/database.js';
 import { AuthRequest } from '../middleware/auth.js';
+import { resolveAndPersistLocationAsync } from '../utils/locationResolver.js';
 
 // 1. Get Property Directory & Radius Search
 export async function getProperties(req: AuthRequest, res: Response) {
@@ -83,9 +84,9 @@ export async function createProperty(req: AuthRequest, res: Response) {
     final_estimated_price: finalEstimatedPrice,
     property_status: 'Active',
     availability_status: 'AVAILABLE',
-    location_address: location_address || `${locality || 'Barasat'}, ${city || 'Kolkata'}`,
+    location_address: location_address || '',
     city: city || 'Kolkata',
-    locality: locality || 'Barasat',
+    locality: locality || '',
     latitude: Number(latitude) || 22.722361,
     longitude: Number(longitude) || 88.493403,
     gps_accuracy_meters: 5,
@@ -99,6 +100,16 @@ export async function createProperty(req: AuthRequest, res: Response) {
     updated_at: new Date().toISOString(),
     is_deleted: false
   };
+
+  const resolvedProperty: any = await resolveAndPersistLocationAsync({
+    ...newProperty,
+    full_address: location_address || ''
+  });
+  newProperty.locality = resolvedProperty.locality;
+  newProperty.location_address = resolvedProperty.full_address || `${resolvedProperty.locality}, ${resolvedProperty.city}`;
+  newProperty.city = resolvedProperty.city || 'Kolkata';
+  (newProperty as any).full_address = resolvedProperty.full_address;
+  (newProperty as any).address = resolvedProperty.address || resolvedProperty.full_address;
 
   dbStore.data.properties.unshift(newProperty);
 

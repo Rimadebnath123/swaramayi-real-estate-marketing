@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { resolvePropertyLocation, isGenericLocation } from '../utils/locationResolver.js';
 
 // Flexible options schema for all collections
 const options = { timestamps: true, strict: false };
@@ -8,8 +9,8 @@ export const UserSchema = new mongoose.Schema({ id: { type: String, unique: true
 export const PropertySchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
 export const CustomerSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
 export const LeadSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
-export const BookingSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
-export const InvoiceSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
+export const BookingSchema = new mongoose.Schema({ id: { type: String, unique: true, sparse: true } }, options);
+export const InvoiceSchema = new mongoose.Schema({ id: { type: String, unique: true, sparse: true } }, options);
 export const AgreementSchema = new mongoose.Schema({ id: { type: String, unique: true, sparse: true } }, options);
 export const SiteVisitSchema = new mongoose.Schema({ id: { type: String, unique: true, sparse: true } }, options);
 export const BrokerageSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
@@ -27,6 +28,42 @@ export const RatingInviteSchema = new mongoose.Schema({ id: { type: String, uniq
 export const RecycleBinSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
 export const FileSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
 export const AgencyBankDetailSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
+export const CostSheetShareSchema = new mongoose.Schema({ id: { type: String, unique: true, sparse: true } }, options);
+export const PropertyUnitSchema = new mongoose.Schema({ id: { type: String, unique: true, sparse: true } }, options);
+export const ParkingStockSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
+export const RolePermissionSchema = new mongoose.Schema({ role_key: { type: String, unique: true, sparse: true } }, options);
+export const CustomRoleSchema = new mongoose.Schema({ key: { type: String, unique: true, sparse: true } }, options);
+export const NotificationSchema = new mongoose.Schema({ id: { type: String, unique: true, sparse: true } }, options);
+export const UserSessionSchema = new mongoose.Schema({
+  session_id: { type: String, required: true, unique: true },
+  id: { type: String, index: true },
+  user_id: { type: String, required: true, index: true },
+  username: { type: String },
+  email: { type: String },
+  role: { type: String },
+  current_role: { type: String },
+  ip_address: { type: String },
+  device_info: { type: String },
+  login_time: { type: Date, default: Date.now },
+  last_active: { type: Date, default: Date.now },
+  revoked: { type: Boolean, default: false },
+  status: { type: String, enum: ['ACTIVE', 'REVOKED'], default: 'ACTIVE' },
+  expires_at: { type: Date, required: true }
+}, { timestamps: true, strict: false });
+UserSessionSchema.index({ expires_at: 1 }, { expireAfterSeconds: 0 });
+export const VerifiedDevProjectSchema = new mongoose.Schema({
+  key: { type: String, unique: true, sparse: true }
+}, options);
+export const WebsiteFavoriteSchema = new mongoose.Schema({
+  visitor_id: { type: String, required: true, unique: true },
+  favorites: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  updated_at: { type: Date, default: Date.now }
+}, { timestamps: true, strict: false });
+WebsiteFavoriteSchema.index({ updated_at: 1 }, { expireAfterSeconds: 180 * 24 * 60 * 60 });
+export const CounterSchema = new mongoose.Schema({
+  _id: { type: String, required: true },
+  seq: { type: Number, default: 0 }
+}, { timestamps: true });
 
 export const UserModel = mongoose.models.User || mongoose.model('User', UserSchema);
 export const PropertyModel = mongoose.models.Property || mongoose.model('Property', PropertySchema);
@@ -50,6 +87,308 @@ export const RatingInviteModel = mongoose.models.RatingInvite || mongoose.model(
 export const RecycleBinModel = mongoose.models.RecycleBin || mongoose.model('RecycleBin', RecycleBinSchema);
 export const FileModel = mongoose.models.File || mongoose.model('File', FileSchema);
 export const AgencyBankDetailModel = mongoose.models.AgencyBankDetail || mongoose.model('AgencyBankDetail', AgencyBankDetailSchema, 'agency_bank_details');
+export const CostSheetShareModel = mongoose.models.CostSheetShare || mongoose.model('CostSheetShare', CostSheetShareSchema);
+export const PropertyUnitModel = mongoose.models.PropertyUnit || mongoose.model('PropertyUnit', PropertyUnitSchema);
+export const ParkingStockModel = mongoose.models.ParkingStock || mongoose.model('ParkingStock', ParkingStockSchema);
+export const RolePermissionModel = mongoose.models.RolePermission || mongoose.model('RolePermission', RolePermissionSchema);
+export const CustomRoleModel = mongoose.models.CustomRole || mongoose.model('CustomRole', CustomRoleSchema);
+export const NotificationModel = mongoose.models.Notification || mongoose.model('Notification', NotificationSchema);
+export const UserSessionModel = mongoose.models.UserSession || mongoose.model('UserSession', UserSessionSchema, 'user_sessions');
+export const VerifiedDevProjectModel = mongoose.models.VerifiedDevProject || mongoose.model('VerifiedDevProject', VerifiedDevProjectSchema, 'verified_dev_projects');
+export const WebsiteFavoriteModel = mongoose.models.WebsiteFavorite || mongoose.model('WebsiteFavorite', WebsiteFavoriteSchema, 'website_favorites');
+export const CounterModel = mongoose.models.Counter || mongoose.model('Counter', CounterSchema, 'counters');
+
+export type SequenceType =
+  | 'customer'
+  | 'matching'
+  | 'visit'
+  | 'invoice'
+  | 'dev_invoice'
+  | 'agr'
+  | 'dev_agr'
+  | 'property'
+  | 'dev'
+  | 'project'
+  | 'booking'
+  | 'pva'
+  | 'costsheet';
+
+const SEQUENCE_PREFIX_MAP: Record<SequenceType, string> = {
+  customer: 'SRM-CUS',
+  matching: 'SRM-MAT',
+  visit: 'SRM-VS',
+  invoice: 'SRM-INV',
+  dev_invoice: 'SRM-DEV-INV',
+  agr: 'SRM-AGR',
+  dev_agr: 'SRM-AGR-DEV',
+  property: 'SRM-PROP',
+  dev: 'SRM-DEV',
+  project: 'SRM-PROJ',
+  booking: 'SRM-BKG',
+  pva: 'SRM-PVA',
+  costsheet: 'SRM-CS',
+};
+
+export const VALID_SEQUENCE_TYPES = Object.keys(SEQUENCE_PREFIX_MAP) as SequenceType[];
+
+export function formatSequenceCode(type: SequenceType, seq: number, year: number = new Date().getFullYear()): string {
+  return `${SEQUENCE_PREFIX_MAP[type]}-${year}-${String(seq).padStart(6, '0')}`;
+}
+
+function parseSeqNumber(raw: any, regex: RegExp, maxCap = 100000, ignoreVals: number[] = []): number {
+  if (!raw) return 0;
+  const match = String(raw).trim().match(regex);
+  if (!match || !match[1]) return 0;
+  const num = parseInt(match[1], 10);
+  if (isNaN(num) || num <= 0 || num >= maxCap || ignoreVals.includes(num)) return 0;
+  return num;
+}
+
+export function computeMaxSequencesFromData(data: any): Partial<Record<SequenceType, number>> {
+  const maxes: Partial<Record<SequenceType, number>> = {};
+  if (!data || typeof data !== 'object') return maxes;
+
+  const bump = (type: SequenceType, val: number) => {
+    if (val > (maxes[type] || 0)) maxes[type] = val;
+  };
+
+  const recycled = Array.isArray(data.recycled_items) ? data.recycled_items : [];
+  const checkRecycled = (item: any, type: SequenceType, regex: RegExp, fields: string[], maxCap = 100000, ignoreVals: number[] = []) => {
+    for (const f of fields) {
+      bump(type, parseSeqNumber(item?.[f], regex, maxCap, ignoreVals));
+      bump(type, parseSeqNumber(item?.originalData?.[f], regex, maxCap, ignoreVals));
+    }
+  };
+
+  // Customer
+  const cusRegex = /(?:SRM-CUS-(?:20\d{2}-)?|CUS-)(\d+)/i;
+  for (const c of (Array.isArray(data.customers) ? data.customers : [])) {
+    bump('customer', parseSeqNumber(c?.customer_number || c?.customerNumber || c?.customerId, cusRegex, 10000));
+  }
+  for (const r of recycled) {
+    const cat = String(r?.category || r?.type || '').toLowerCase();
+    if (!cat || cat.includes('customer')) {
+      checkRecycled(r, 'customer', cusRegex, ['id', 'customer_number', 'customerNumber', 'customerId'], 10000);
+    }
+  }
+
+  // Matching
+  const matRegex = /(?:SRM-MAT-(?:20\d{2}-)?|MAT-)(\d+)/i;
+  for (const m of (Array.isArray(data.matching_requests) ? data.matching_requests : [])) {
+    bump('matching', parseSeqNumber(m?.matchingId || m?.requestId || m?.id, matRegex, 10000));
+  }
+  for (const r of recycled) {
+    const cat = String(r?.category || r?.type || '').toLowerCase();
+    if (!cat || cat.includes('match') || cat.includes('customer')) {
+      checkRecycled(r, 'matching', matRegex, ['id', 'requestId', 'matchingId', 'matchId'], 10000);
+    }
+  }
+
+  // Visit
+  const vsRegex = /(?:SRM-VS-(?:20\d{2}-)?|VS-)(\d+)/i;
+  for (const v of (Array.isArray(data.site_visits) ? data.site_visits : [])) {
+    bump('visit', parseSeqNumber(v?.visitPlanId || v?.visitScheduleId || v?.visitId || v?.id, vsRegex, 100000, [87, 88, 89, 90]));
+  }
+  for (const r of recycled) {
+    checkRecycled(r, 'visit', vsRegex, ['id', 'visitId', 'visitScheduleId', 'visitPlanId'], 100000, [87, 88, 89, 90]);
+  }
+
+  // Invoices (customer & developer)
+  const custInvRegex = /(?:SRM-INV-(?:20\d{2}-)?|^INV-)(\d+)/i;
+  const devInvRegex = /(?:SRM-DEV-INV-(?:20\d{2}-)?|^DEV-INV-)(\d+)/i;
+  for (const inv of (Array.isArray(data.invoices) ? data.invoices : [])) {
+    const numStr = String(inv?.invoice_number || inv?.invoiceNumber || inv?.id || '');
+    if (numStr.toUpperCase().includes('DEV')) {
+      bump('dev_invoice', parseSeqNumber(numStr, devInvRegex, 100000, [88, 188]));
+    } else {
+      bump('invoice', parseSeqNumber(numStr, custInvRegex, 100000, [88, 188]));
+    }
+  }
+  for (const b of (Array.isArray(data.bookings) ? data.bookings : [])) {
+    if (b?.customer_invoice_number) bump('invoice', parseSeqNumber(b.customer_invoice_number, custInvRegex, 100000, [88, 188]));
+    if (b?.developer_invoice_number) bump('dev_invoice', parseSeqNumber(b.developer_invoice_number, devInvRegex, 100000, [88, 188]));
+  }
+  for (const r of recycled) {
+    const cat = String(r?.category || '').toLowerCase();
+    if (!cat || cat.includes('bill') || cat.includes('inv')) {
+      const n1 = String(r?.invoice_number || r?.originalData?.invoice_number || r?.id || '');
+      if (n1.toUpperCase().includes('DEV')) {
+        bump('dev_invoice', parseSeqNumber(n1, devInvRegex, 100000, [88, 188]));
+      } else {
+        bump('invoice', parseSeqNumber(n1, custInvRegex, 100000, [88, 188]));
+      }
+    }
+  }
+
+  // Agreements (standard & developer)
+  const devAgrRegex = /(?:SRM-AGR-DEV-(?:20\d{2}-)?|^AGR-DEV-)(\d+)/i;
+  const agrRegex = /(?:SRM-AGR-(?:20\d{2}-)?|^AGR-)(\d+)/i;
+  for (const a of (Array.isArray(data.agreements) ? data.agreements : [])) {
+    const code = String(a?.agreement_code || a?.agreementCode || a?.id || '');
+    if (code.toUpperCase().includes('DEV')) {
+      bump('dev_agr', parseSeqNumber(code, devAgrRegex, 100000, [595101]));
+    } else {
+      bump('agr', parseSeqNumber(code, agrRegex, 100000, [595101]));
+    }
+  }
+  for (const r of recycled) {
+    const cat = String(r?.category || '').toLowerCase();
+    if (!cat || cat.includes('agr')) {
+      const code = String(r?.originalData?.agreement_code || r?.agreement_code || r?.id || '');
+      if (code.toUpperCase().includes('DEV')) {
+        bump('dev_agr', parseSeqNumber(code, devAgrRegex, 100000, [595101]));
+      } else {
+        bump('agr', parseSeqNumber(code, agrRegex, 100000, [595101]));
+      }
+    }
+  }
+
+  // Properties
+  const propRegex = /(?:SRM-PROP-(?:20\d{2}-)?|^PROP-)(\d+)/i;
+  for (const p of (Array.isArray(data.properties) ? data.properties : [])) {
+    bump('property', parseSeqNumber(p?.property_code || p?.code || p?.propertyCode || p?.id, propRegex, 100000));
+  }
+  for (const r of recycled) {
+    const cat = String(r?.category || '').toLowerCase();
+    if (!cat || cat.includes('prop')) {
+      checkRecycled(r, 'property', propRegex, ['id', 'property_code', 'code', 'propertyCode'], 100000);
+    }
+  }
+
+  // Developers & Projects
+  const devRegex = /(?:SRM-DEV-(?:20\d{2}-)?|DEV-)(\d+)/i;
+  const projRegex = /(?:SRM-PROJ-(?:20\d{2}-)?|PROJ-)(\d+)/i;
+  for (const d of (Array.isArray(data.developers) ? data.developers : [])) {
+    bump('dev', parseSeqNumber(d?.id, devRegex, 50000));
+    for (const proj of (Array.isArray(d?.projects) ? d.projects : [])) {
+      bump('project', parseSeqNumber(proj?.project_id || proj?.code || proj?.id, projRegex, 50000, [88]));
+    }
+  }
+  for (const p of (Array.isArray(data.properties) ? data.properties : [])) {
+    bump('project', parseSeqNumber(p?.project_id || p?.code, projRegex, 50000, [88]));
+  }
+  for (const r of recycled) {
+    checkRecycled(r, 'dev', devRegex, ['id'], 50000);
+    checkRecycled(r, 'project', projRegex, ['id', 'code', 'project_id'], 50000, [88]);
+    if (Array.isArray(r?.originalData?.projects)) {
+      for (const rp of r.originalData.projects) {
+        bump('project', parseSeqNumber(rp?.project_id || rp?.code || rp?.id, projRegex, 50000, [88]));
+      }
+    }
+  }
+
+  // Bookings, PVA, Cost Sheets
+  const bkgRegex = /(?:SRM-BKG-(?:20\d{2}-)?|^BKG-)(\d+)/i;
+  for (const b of (Array.isArray(data.bookings) ? data.bookings : [])) {
+    bump('booking', parseSeqNumber(b?.booking_code || b?.bookingCode || b?.id, bkgRegex, 100000, [87, 188]));
+  }
+  const pvaRegex = /(?:SRM-PVA-(?:20\d{2}-)?|^PVA-)(\d+)/i;
+  for (const p of (Array.isArray(data.pva_agreements) ? data.pva_agreements : [])) {
+    bump('pva', parseSeqNumber(p?.projectVisitAgreementId || p?.pvaId || p?.agreement_code || p?.id, pvaRegex, 100000));
+  }
+  const csRegex = /(?:SRM-CS-(?:20\d{2}-)?|^CS-)(\d+)/i;
+  for (const cs of (Array.isArray(data.cost_sheets) ? data.cost_sheets : [])) {
+    bump('costsheet', parseSeqNumber(cs?.costSheetId || cs?.id, csRegex, 100000));
+  }
+
+  return maxes;
+}
+
+export async function syncCountersFromData(data: any): Promise<void> {
+  if (mongoose.connection.readyState !== 1) return;
+  const maxes = computeMaxSequencesFromData(data);
+  const ops = (Object.entries(maxes) as [SequenceType, number][])
+    .filter(([, val]) => typeof val === 'number' && val > 0)
+    .map(([type, val]) => ({
+      updateOne: {
+        filter: { _id: type },
+        update: { $max: { seq: val } },
+        upsert: true
+      }
+    }));
+  if (ops.length > 0) {
+    await CounterModel.bulkWrite(ops, { ordered: false }).catch(() => {});
+  }
+}
+
+export async function getCountersSnapshot(fallbackData?: any): Promise<Record<SequenceType, number>> {
+  const maxes = computeMaxSequencesFromData(fallbackData || {});
+  const snapshot = {} as Record<SequenceType, number>;
+  for (const t of VALID_SEQUENCE_TYPES) {
+    snapshot[t] = maxes[t] || 0;
+  }
+
+  if (mongoose.connection.readyState === 1) {
+    try {
+      const docs = await CounterModel.find({}).lean();
+      const upsertOps: any[] = [];
+      const docMap = new Map<string, number>();
+      for (const d of docs as any[]) {
+        docMap.set(String(d._id), Number(d.seq || 0));
+      }
+      for (const t of VALID_SEQUENCE_TYPES) {
+        const dbVal = docMap.get(t) || 0;
+        const dataMax = maxes[t] || 0;
+        const best = Math.max(dbVal, dataMax);
+        snapshot[t] = best;
+        if (best > dbVal) {
+          upsertOps.push({
+            updateOne: {
+              filter: { _id: t },
+              update: { $max: { seq: best } },
+              upsert: true
+            }
+          });
+        }
+      }
+      if (upsertOps.length > 0) {
+        await CounterModel.bulkWrite(upsertOps, { ordered: false }).catch(() => {});
+      }
+    } catch (_e) {}
+  }
+
+  return snapshot;
+}
+
+const inMemoryCounterFallback: Partial<Record<SequenceType, number>> = {};
+
+export async function reserveNextSequenceCodes(
+  type: SequenceType,
+  count: number = 1,
+  fallbackData?: any
+): Promise<{ seq: number; startSeq: number; codes: string[] }> {
+  const safeCount = Math.max(1, Math.min(500, Math.floor(Number(count) || 1)));
+  const dataMax = computeMaxSequencesFromData(fallbackData || {})[type] || 0;
+
+  if (mongoose.connection.readyState === 1) {
+    // Ensure counter is at least as high as existing records before incrementing
+    if (dataMax > 0) {
+      await CounterModel.updateOne(
+        { _id: type },
+        { $max: { seq: dataMax } },
+        { upsert: true }
+      ).catch(() => {});
+    }
+    const updated: any = await CounterModel.findOneAndUpdate(
+      { _id: type },
+      { $inc: { seq: safeCount } },
+      { upsert: true, new: true }
+    ).lean();
+
+    const endSeq = Number(updated?.seq || safeCount);
+    const startSeq = endSeq - safeCount + 1;
+    const codes = Array.from({ length: safeCount }, (_, idx) => formatSequenceCode(type, startSeq + idx));
+    return { seq: endSeq, startSeq, codes };
+  }
+
+  // Fallback when MongoDB is disconnected
+  const cur = Math.max(inMemoryCounterFallback[type] || 0, dataMax);
+  const startSeq = cur + 1;
+  const endSeq = cur + safeCount;
+  inMemoryCounterFallback[type] = endSeq;
+  const codes = Array.from({ length: safeCount }, (_, idx) => formatSequenceCode(type, startSeq + idx));
+  return { seq: endSeq, startSeq, codes };
+}
 
 // Helper function to sync array of records into a model (handles permanent deletions)
 async function syncCollection(model: mongoose.Model<any>, records: any[]) {
@@ -103,18 +442,33 @@ async function syncCollection(model: mongoose.Model<any>, records: any[]) {
       } else if (model.modelName === 'Property' && rec.property_code) {
         filter = { property_code: String(rec.property_code) };
       } else if (model.modelName === 'Booking') {
-        filter = rec.id ? { $or: [{ id: String(rec.id) }, { booking_code: String(rec.booking_code) }] } : { booking_code: String(rec.booking_code) };
+        filter = rec.booking_code
+          ? { booking_code: String(rec.booking_code) }
+          : (rec.id ? { id: String(rec.id) } : rec);
       } else if (model.modelName === 'Invoice' && rec.invoice_number) {
         filter = { invoice_number: String(rec.invoice_number) };
       } else if (model.modelName === 'Agreement' && (rec.agreement_code || rec.id)) {
-        filter = { $or: [{ agreement_code: String(rec.agreement_code || rec.id) }, { id: String(rec.id || rec.agreement_code) }] };
+        filter = rec.agreement_code
+          ? { agreement_code: String(rec.agreement_code) }
+          : { id: String(rec.id) };
       } else if (model.modelName === 'ProjectVisitAgreement' && (rec.projectVisitAgreementId || rec.id)) {
-        filter = { $or: [{ projectVisitAgreementId: String(rec.projectVisitAgreementId || rec.id) }, { id: String(rec.id || rec.projectVisitAgreementId) }] };
+        filter = rec.projectVisitAgreementId
+          ? { projectVisitAgreementId: String(rec.projectVisitAgreementId) }
+          : { id: String(rec.id) };
       } else if (model.modelName === 'SiteVisit') {
         const vKey = rec.visitId || rec.visitScheduleId || rec.site_visit_code || rec.id;
         filter = vKey
           ? { $or: [{ visitId: String(vKey) }, { visitScheduleId: String(vKey) }, { id: String(vKey) }] }
           : (rec._id ? { _id: rec._id } : rec);
+      } else if (model.modelName === 'RolePermission' && (rec.role_key || rec.role_code || rec.id)) {
+        filter = { role_key: String(rec.role_key || rec.role_code || rec.id) };
+      } else if (model.modelName === 'CustomRole' && (rec.key || rec.id)) {
+        filter = { key: String(rec.key || rec.id) };
+      } else if (model.modelName === 'VerifiedDevProject') {
+        const devKey = String(rec.developer || '').toLowerCase().trim();
+        const projKey = String(rec.project || '').toLowerCase().trim();
+        const combinedKey = rec.key ? String(rec.key) : `${devKey}:::${projKey}`;
+        filter = { key: combinedKey };
       } else if (rec.id) {
         filter = { id: String(rec.id) };
       } else {
@@ -129,6 +483,15 @@ async function syncCollection(model: mongoose.Model<any>, records: any[]) {
       delete toSet.__v;
       if (model.modelName === 'User') {
         delete toSet.avatar; // Keep only profileImage; never store duplicate avatar field
+      }
+      if (model.modelName === 'VerifiedDevProject') {
+        const devKey = String(rec.developer || '').toLowerCase().trim();
+        const projKey = String(rec.project || '').toLowerCase().trim();
+        toSet.key = rec.key ? String(rec.key) : `${devKey}:::${projKey}`;
+      }
+      if (model.modelName === 'Booking') {
+        if (!toSet.id) toSet.id = String(toSet.booking_code || `BKG-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+        if (!toSet.booking_code) toSet.booking_code = String(toSet.id);
       }
       if (model.modelName === 'CostSheet' && !toSet.id && toSet.costSheetId) {
         toSet.id = String(toSet.costSheetId);
@@ -158,7 +521,25 @@ async function syncCollection(model: mongoose.Model<any>, records: any[]) {
     });
 
     if (ops.length > 0) {
-      await model.bulkWrite(ops, { ordered: false });
+      try {
+        await model.bulkWrite(ops, { ordered: false });
+      } catch (bulkErr: any) {
+        console.warn(`MongoDB BulkWrite Partial Note [${model.modelName}]:`, bulkErr.message);
+        for (const op of ops) {
+          try {
+            await model.updateOne(op.updateOne.filter, op.updateOne.update, { upsert: true });
+          } catch (singleErr: any) {
+            const fallbackId = op.updateOne.update?.$set?.id;
+            if (fallbackId) {
+              try {
+                await model.updateOne({ id: String(fallbackId) }, op.updateOne.update, { upsert: true });
+              } catch (_inner) {
+                console.warn(`MongoDB SingleUpsert Note [${model.modelName}]:`, singleErr.message);
+              }
+            }
+          }
+        }
+      }
     }
 
     if (model.modelName === 'Customer') {
@@ -249,6 +630,7 @@ export async function syncToMongoDB(data: any) {
       if (data.bookings.length === 0) {
         await BookingModel.deleteMany({});
       } else {
+        await syncCollection(BookingModel, data.bookings);
         const activeBkgCodes = data.bookings.map((b: any) => String(b.booking_code || b.id || '')).filter(Boolean);
         const activeBkgIds = data.bookings.map((b: any) => String(b.id || b.booking_code || '')).filter(Boolean);
         await BookingModel.deleteMany({
@@ -258,10 +640,9 @@ export async function syncToMongoDB(data: any) {
           ]
         }).catch(() => {});
       }
-      await syncCollection(BookingModel, data.bookings);
     }
     if (Array.isArray(data.invoices)) await syncCollection(InvoiceModel, data.invoices);
-    if (Array.isArray(data.agency_bank_details) || Array.isArray(data.bank_details)) {
+    if (data._syncBankDetails === true && (Array.isArray(data.agency_bank_details) || Array.isArray(data.bank_details))) {
       const bList = data.agency_bank_details || data.bank_details;
       await syncCollection(AgencyBankDetailModel, bList);
     }
@@ -269,6 +650,7 @@ export async function syncToMongoDB(data: any) {
       if (data.agreements.length === 0) {
         await AgreementModel.deleteMany({});
       } else {
+        await syncCollection(AgreementModel, data.agreements);
         const activeCodes = data.agreements.map((a: any) => String(a.agreement_code || a.id || '')).filter(Boolean);
         const activeIds = data.agreements.map((a: any) => String(a.id || a.agreement_code || '')).filter(Boolean);
         await AgreementModel.deleteMany({
@@ -278,7 +660,6 @@ export async function syncToMongoDB(data: any) {
           ]
         }).catch(() => {});
       }
-      await syncCollection(AgreementModel, data.agreements);
     }
     const siteVisitsList = Array.isArray(data.site_visits)
       ? data.site_visits
@@ -306,10 +687,89 @@ export async function syncToMongoDB(data: any) {
       await syncCollection(SiteVisitModel, siteVisitsList);
     }
     if (Array.isArray(data.brokerage_records)) await syncCollection(BrokerageModel, data.brokerage_records);
-    if (Array.isArray(data.followups)) await syncCollection(FollowupModel, data.followups);
+    if (Array.isArray(data.followups)) {
+      if (data.followups.length === 0) {
+        await FollowupModel.deleteMany({});
+      } else {
+        const currentIds = data.followups.map((f: any) => String(f.id || f._id)).filter(Boolean);
+        if (currentIds.length > 0) {
+          await FollowupModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+        }
+        await syncCollection(FollowupModel, data.followups);
+      }
+    }
     if (Array.isArray(data.teams)) await syncCollection(TeamModel, data.teams);
     if (Array.isArray(data.branches)) await syncCollection(BranchModel, data.branches);
     if (Array.isArray(data.cost_sheets)) await syncCollection(CostSheetModel, data.cost_sheets);
+    if (Array.isArray(data.cost_sheet_shares)) {
+      if (data.cost_sheet_shares.length === 0) {
+        await CostSheetShareModel.deleteMany({});
+      } else {
+        const currentIds = data.cost_sheet_shares.map((s: any) => String(s.id || s._id)).filter(Boolean);
+        if (currentIds.length > 0) {
+          await CostSheetShareModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+        }
+        await syncCollection(CostSheetShareModel, data.cost_sheet_shares);
+      }
+    }
+    if (Array.isArray(data.property_units)) {
+      if (data.property_units.length === 0) {
+        await PropertyUnitModel.deleteMany({});
+      } else {
+        const currentIds = data.property_units.map((u: any) => String(u.id || u.unit_code || u._id)).filter(Boolean);
+        if (currentIds.length > 0) {
+          await PropertyUnitModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+        }
+        await syncCollection(PropertyUnitModel, data.property_units);
+      }
+    }
+    if (data.parking_stock_config && typeof data.parking_stock_config === 'object') {
+      await ParkingStockModel.updateOne(
+        { id: 'GLOBAL_PARKING_CONFIG' },
+        { $set: { id: 'GLOBAL_PARKING_CONFIG', config: data.parking_stock_config } },
+        { upsert: true }
+      ).catch(() => {});
+    }
+    if (data.project_parking_stock && typeof data.project_parking_stock === 'object') {
+      await ParkingStockModel.updateOne(
+        { id: 'PROJECT_PARKING_MAP' },
+        { $set: { id: 'PROJECT_PARKING_MAP', map: data.project_parking_stock } },
+        { upsert: true }
+      ).catch(() => {});
+    }
+    if (Array.isArray(data.role_permissions)) {
+      if (data.role_permissions.length === 0) {
+        await RolePermissionModel.deleteMany({});
+      } else {
+        const currentKeys = data.role_permissions.map((r: any) => String(r.role_key || r.role_code || r.id)).filter(Boolean);
+        if (currentKeys.length > 0) {
+          await RolePermissionModel.deleteMany({ role_key: { $nin: currentKeys } }).catch(() => {});
+        }
+        await syncCollection(RolePermissionModel, data.role_permissions);
+      }
+    }
+    if (Array.isArray(data.custom_roles)) {
+      if (data.custom_roles.length === 0) {
+        await CustomRoleModel.deleteMany({});
+      } else {
+        const currentKeys = data.custom_roles.map((r: any) => String(r.key || r.id)).filter(Boolean);
+        if (currentKeys.length > 0) {
+          await CustomRoleModel.deleteMany({ key: { $nin: currentKeys } }).catch(() => {});
+        }
+        await syncCollection(CustomRoleModel, data.custom_roles);
+      }
+    }
+    if (Array.isArray(data.notifications)) {
+      if (data.notifications.length === 0) {
+        await NotificationModel.deleteMany({});
+      } else {
+        const currentIds = data.notifications.map((n: any) => String(n.id || n._id)).filter(Boolean);
+        if (currentIds.length > 0) {
+          await NotificationModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+        }
+        await syncCollection(NotificationModel, data.notifications);
+      }
+    }
     if (Array.isArray(data.matching_requests)) {
       if (data.matching_requests.length === 0) {
         await MatchingRequestModel.deleteMany({});
@@ -331,6 +791,7 @@ export async function syncToMongoDB(data: any) {
       if (pvaList.length === 0) {
         await ProjectVisitAgreementModel.deleteMany({});
       } else {
+        await syncCollection(ProjectVisitAgreementModel, pvaList);
         const activePvaIds = pvaList.map((p: any) => String(p.projectVisitAgreementId || p.id || '')).filter(Boolean);
         const activeIds = pvaList.map((p: any) => String(p.id || p.projectVisitAgreementId || '')).filter(Boolean);
         await ProjectVisitAgreementModel.deleteMany({
@@ -340,7 +801,6 @@ export async function syncToMongoDB(data: any) {
           ]
         }).catch(() => {});
       }
-      await syncCollection(ProjectVisitAgreementModel, pvaList);
     }
     if (Array.isArray(data.sourcing_requests)) {
       if (data.sourcing_requests.length === 0) {
@@ -377,6 +837,19 @@ export async function syncToMongoDB(data: any) {
       }
       await syncCollection(DeveloperModel, data.developers);
     }
+    if (Array.isArray(data.verified_dev_projects)) {
+      if (data.verified_dev_projects.length === 0) {
+        await VerifiedDevProjectModel.deleteMany({}).catch(() => {});
+      } else {
+        const currentKeys = data.verified_dev_projects
+          .map((v: any) => v.key ? String(v.key) : `${String(v.developer || '').toLowerCase().trim()}:::${String(v.project || '').toLowerCase().trim()}`)
+          .filter(Boolean);
+        if (currentKeys.length > 0) {
+          await VerifiedDevProjectModel.deleteMany({ key: { $nin: currentKeys } }).catch(() => {});
+        }
+        await syncCollection(VerifiedDevProjectModel, data.verified_dev_projects);
+      }
+    }
     if (Array.isArray(data.rating_invites)) await syncCollection(RatingInviteModel, data.rating_invites);
     if (Array.isArray(data.files)) {
       if (data.files.length === 0) {
@@ -397,6 +870,8 @@ export async function syncToMongoDB(data: any) {
       }
     }
 
+    await syncCountersFromData(data);
+
     const syncedKeys = Object.keys(data || {}).filter(k => Array.isArray(data[k]));
     console.log(`⚡ MongoDB Atlas Live Sync Complete (${syncedKeys.length > 0 ? syncedKeys.join(', ') : 'records'})`);
   } catch (e: any) {
@@ -410,7 +885,8 @@ export async function ensureMongoCollections() {
   try {
     await Promise.all([
       SourcingRequestModel.createCollection().catch(() => {}),
-      VisitFeedbackModel.createCollection().catch(() => {})
+      VisitFeedbackModel.createCollection().catch(() => {}),
+      CounterModel.createCollection().catch(() => {})
     ]);
   } catch (e) {}
 }
@@ -444,7 +920,14 @@ export async function loadDataFromMongoDB() {
       mongoRatingInvites,
       mongoRecycledItems,
       mongoFiles,
-      mongoAgencyBankDetails
+      mongoAgencyBankDetails,
+      mongoCostSheetShares,
+      mongoPropertyUnits,
+      mongoParkingStocks,
+      mongoRolePermissions,
+      mongoCustomRoles,
+      mongoNotifications,
+      mongoVerifiedDevProjects
     ] = await Promise.all([
       UserModel.find({}).lean(),
       PropertyModel.find({}).lean(),
@@ -467,7 +950,14 @@ export async function loadDataFromMongoDB() {
       RatingInviteModel.find({}).lean(),
       RecycleBinModel.find({}).lean(),
       FileModel.find({}).lean(),
-      AgencyBankDetailModel.find({}).lean()
+      AgencyBankDetailModel.find({}).lean(),
+      CostSheetShareModel.find({}).lean(),
+      PropertyUnitModel.find({}).lean(),
+      ParkingStockModel.find({}).lean(),
+      RolePermissionModel.find({}).lean(),
+      CustomRoleModel.find({}).lean(),
+      NotificationModel.find({}).lean(),
+      VerifiedDevProjectModel.find({}).lean()
     ]);
 
     console.log(`📥 Loaded existing data from MongoDB Atlas: ${mongoUsers.length} users, ${mongoTeams.length} teams, ${mongoBranches.length} branches, ${mongoProperties.length} properties, ${mongoCustomers.length} customers, ${mongoDevelopers.length} developers, ${mongoRatingInvites.length} rating invites`);
@@ -546,13 +1036,34 @@ export async function loadDataFromMongoDB() {
       if (r.code) recycledPropCodes.add(String(r.code).toLowerCase().trim());
     });
 
-    const activeMongoProperties = mongoProperties.filter((p: any) => {
-      const pCode = String(p.property_code || p.code || '').toLowerCase().trim();
-      const pId = String(p.id || p._id || '').toLowerCase().trim();
-      if (pCode && recycledPropCodes.has(pCode)) return false;
-      if (pId && recycledPropCodes.has(pId)) return false;
-      return true;
-    });
+    const activeMongoProperties = mongoProperties
+      .filter((p: any) => {
+        const pCode = String(p.property_code || p.code || '').toLowerCase().trim();
+        const pId = String(p.id || p._id || '').toLowerCase().trim();
+        if (pCode && recycledPropCodes.has(pCode)) return false;
+        if (pId && recycledPropCodes.has(pId)) return false;
+        return true;
+      })
+      .map((p: any) => {
+        const resolved = resolvePropertyLocation(p);
+        const cleanFullAddress = String(resolved.full_address || '')
+          .replace(/,\s*Greater Kolkata\b/gi, '')
+          .replace(/^Greater Kolkata,\s*/gi, '')
+          .trim();
+        const cleanLocality = !isGenericLocation(resolved.locality)
+          ? resolved.locality
+          : (cleanFullAddress.split(',')[0]?.trim() || resolved.locality);
+        return {
+          ...p,
+          locality: cleanLocality,
+          full_address: cleanFullAddress || cleanLocality,
+          address: !isGenericLocation(p.address)
+            ? String(p.address).replace(/,\s*Greater Kolkata\b/gi, '').trim()
+            : (cleanFullAddress || cleanLocality),
+          city: resolved.city,
+          resolvedSearchText: resolved.searchText
+        };
+      });
 
     // Clean up soft-deleted properties from PropertyModel collection if they are in recycle bin
     if (recycledPropCodes.size > 0) {
@@ -565,7 +1076,10 @@ export async function loadDataFromMongoDB() {
       }).catch(() => {});
     }
 
-    return {
+    const globalParkingDoc = (mongoParkingStocks || []).find((p: any) => p.id === 'GLOBAL_PARKING_CONFIG');
+    const projectParkingDoc = (mongoParkingStocks || []).find((p: any) => p.id === 'PROJECT_PARKING_MAP');
+
+    const loadedPayload = {
       users: mongoUsers,
       properties: activeMongoProperties,
       customers: sanitizedCustomers,
@@ -579,16 +1093,31 @@ export async function loadDataFromMongoDB() {
       teams: mongoTeams,
       branches: mongoBranches,
       cost_sheets: mongoCostSheets,
+      cost_sheet_shares: mongoCostSheetShares,
+      property_units: mongoPropertyUnits,
+      parking_stock_config: globalParkingDoc?.config || null,
+      project_parking_stock: projectParkingDoc?.map || null,
+      role_permissions: mongoRolePermissions,
+      custom_roles: mongoCustomRoles,
+      notifications: mongoNotifications,
       matching_requests: mongoMatchingRequests,
       pva_agreements: mongoPvaAgreements,
       sourcing_requests: mongoSourcingRequests,
       visit_feedbacks: mongoVisitFeedbacks,
       developers: mongoDevelopers,
+      verified_dev_projects: mongoVerifiedDevProjects,
       rating_invites: mongoRatingInvites,
       recycled_items: mongoRecycledItems,
       files: mongoFiles,
       agency_bank_details: mongoAgencyBankDetails || [],
       bank_details: mongoAgencyBankDetails || []
+    };
+
+    const counters = await getCountersSnapshot(loadedPayload);
+
+    return {
+      ...loadedPayload,
+      counters
     };
   } catch (e: any) {
     console.warn('MongoDB Data Loading Warning:', e.message);

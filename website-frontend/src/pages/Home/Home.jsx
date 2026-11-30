@@ -31,6 +31,56 @@ export default function Home() {
   const [soldStats, setSoldStats] = useState({ totalSold: 150, totalVolumeCr: 250, verifiedPct: 100, satisfactionPct: 98 });
   const [loading, setLoading] = useState(true);
 
+  const showcaseSoldProperties = React.useMemo(() => {
+    if (!Array.isArray(soldProperties) || soldProperties.length === 0) return [];
+    const selected = [];
+    const seenIds = new Set();
+    const seenPrices = new Set();
+    const seenProjects = new Set();
+
+    const getId = (p) => String(p?.id || p?._id || p?.property_code || p?.slug || '');
+    const getPriceKey = (p) => Math.round(Number(p?.price || p?.final_estimated_price || p?.base_price || 0));
+    const getProjectKey = (p) => String(p?.project_name || p?.society || p?.title || p?.property_title || '').trim().toLowerCase();
+
+    // Pass 1: Prefer distinct project AND distinct price
+    for (const p of soldProperties) {
+      if (selected.length >= 3) break;
+      const id = getId(p);
+      const priceKey = getPriceKey(p);
+      const projKey = getProjectKey(p);
+      if (priceKey > 0 && !seenPrices.has(priceKey) && (!projKey || !seenProjects.has(projKey))) {
+        selected.push(p);
+        if (id) seenIds.add(id);
+        seenPrices.add(priceKey);
+        if (projKey) seenProjects.add(projKey);
+      }
+    }
+
+    // Pass 2: Fill remaining slots with distinct prices (even if project matches)
+    for (const p of soldProperties) {
+      if (selected.length >= 3) break;
+      const id = getId(p);
+      const priceKey = getPriceKey(p);
+      if (id && seenIds.has(id)) continue;
+      if (priceKey > 0 && !seenPrices.has(priceKey)) {
+        selected.push(p);
+        if (id) seenIds.add(id);
+        seenPrices.add(priceKey);
+      }
+    }
+
+    // Pass 3: Fallback only if fewer than 3 distinct prices exist in sold inventory
+    for (const p of soldProperties) {
+      if (selected.length >= 3) break;
+      const id = getId(p);
+      if (id && seenIds.has(id)) continue;
+      selected.push(p);
+      if (id) seenIds.add(id);
+    }
+
+    return selected;
+  }, [soldProperties]);
+
   useEffect(() => {
     const fetchData = async () => {
       try {
@@ -267,9 +317,9 @@ export default function Home() {
 
           {loading ? (
             <LoadingSkeleton count={3} />
-          ) : soldProperties.length > 0 ? (
+          ) : showcaseSoldProperties.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {soldProperties.slice(0, 3).map((property, idx) => (
+              {showcaseSoldProperties.map((property, idx) => (
                 <PropertyCard key={property.id || property._id || property.slug || idx} property={property} />
               ))}
             </div>

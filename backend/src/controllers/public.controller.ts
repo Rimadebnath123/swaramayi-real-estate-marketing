@@ -1,7 +1,9 @@
 import { Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
+import mongoose from 'mongoose';
 import { dbStore, loadData, saveData, generateID, PropertyRecord, CustomerRecord } from '../db/database.js';
-import { syncToMongoDB, LeadModel, SiteVisitModel, RatingInviteModel } from '../db/mongoPersistence.js';
+import { syncToMongoDB, LeadModel, SiteVisitModel, RatingInviteModel, WebsiteFavoriteModel } from '../db/mongoPersistence.js';
+import { parseCookie } from '../middleware/auth.js';
 import {
   resolvePropertyLocation,
   normalizeLocationText,
@@ -1613,4 +1615,120 @@ export async function deletePublicAdvisorRatingById(req: Request, res: Response)
     message: `Rating invite ${targetId} deleted successfully`,
     data: (dbStore.data as any).rating_invites
   });
+}
+
+// ==========================================
+// PUBLIC WEBSITE VISITOR FAVORITES (MongoDB + HttpOnly Cookie)
+// ==========================================
+const VISITOR_COOKIE_NAME = 'srm_visitor_id';
+const VISITOR_COOKIE_TTL_MS = 180 * 24 * 60 * 60 * 1000;
+const memoryFavoritesStore = new Map<string, any[]>();
+
+function getVisitorCookieOptions(req: Request) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production';
+  return {
+    httpOnly: true,
+    sameSite: 'lax' as const,
+    secure: Boolean(isHttps),
+    path: '/',
+    maxAge: VISITOR_COOKIE_TTL_MS
+  };
+}
+
+function getPropertyMatchKey(prop: any): string {
+  return String(prop?._id || prop?.id || prop?.property_code || prop?.slug || '').trim();
+}
+
+export async function getPublicFavorites(req: Request, res: Response) {
+  const visitorId = parseCookie(req, VISITOR_COOKIE_NAME);
+  if (!visitorId) {
+    return res.json({ status: 'SUCCESS', data: [] });
+  }
+
+  if (mongoose.connection.readyState === 1) {
+    try {
+      const doc: any = await WebsiteFavoriteModel.findOne({ visitor_id: visitorId }).lean();
+      return res.json({
+        status: 'SUCCESS',
+        data: Array.isArray(doc?.favorites) ? doc.favorites : []
+      });
+    } catch {}
+  }
+
+  return res.json({
+    status: 'SUCCESS',
+    data: memoryFavoritesStore.get(visitorId) || []
+  });
+}
+
+export async function togglePublicFavorite(req: Request, res: Response) {
+  const property = req.body?.property || req.body;
+  const targetKey = getPropertyMatchKey(property);
+  if (!targetKey) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid property identifier is required.' });
+  }
+
+  let visitorId = parseCookie(req, VISITOR_COOKIE_NAME);
+  if (!visitorId) {
+    visitorId = `VIS-${uuidv4()}`;
+    res.cookie(VISITOR_COOKIE_NAME, visitorId, getVisitorCookieOptions(req));
+  }
+
+  let currentFavorites: any[] = [];
+  if (mongoose.connection.readyState === 1) {
+    try {
+      const existing: any = await WebsiteFavoriteModel.findOne({ visitor_id: visitorId }).lean();
+      if (Array.isArray(existing?.favorites)) {
+        currentFavorites = existing.favorites;
+      }
+    } catch {}
+  } else {
+    currentFavorites = memoryFavoritesStore.get(visitorId) || [];
+  }
+
+  const exists = currentFavorites.some((p: any) => {
+    const k = getPropertyMatchKey(p);
+    return k === targetKey || (property?._id && (p?._id === property._id || p?.id === property._id)) || (property?.id && (p?.id === property.id || p?._id === property.id));
+  });
+
+  const updatedFavorites = exists
+    ? currentFavorites.filter((p: any) => {
+        const k = getPropertyMatchKey(p);
+        return k !== targetKey && !(property?._id && (p?._id === property._id || p?.id === property._id)) && !(property?.id && (p?.id === property.id || p?._id === property.id));
+      })
+    : [...currentFavorites, property];
+
+  if (mongoose.connection.readyState === 1) {
+    await WebsiteFavoriteModel.findOneAndUpdate(
+      { visitor_id: visitorId },
+      { $set: { favorites: updatedFavorites, updated_at: new Date() } },
+      { upsert: true, new: true }
+    ).catch((err: any) => console.warn('Mongo favorites update note:', err?.message));
+  } else {
+    memoryFavoritesStore.set(visitorId, updatedFavorites);
+  }
+
+  return res.json({
+    status: 'SUCCESS',
+    data: updatedFavorites
+  });
+}
+
+export async function clearPublicFavorites(req: Request, res: Response) {
+  const visitorId = parseCookie(req, VISITOR_COOKIE_NAME);
+  if (!visitorId) {
+    return res.json({ status: 'SUCCESS', data: [] });
+  }
+
+  if (mongoose.connection.readyState === 1) {
+    await WebsiteFavoriteModel.findOneAndUpdate(
+      { visitor_id: visitorId },
+      { $set: { favorites: [], updated_at: new Date() } },
+      { upsert: true }
+    ).catch(() => {});
+  } else {
+    memoryFavoritesStore.set(visitorId, []);
+  }
+
+  return res.json({ status: 'SUCCESS', data: [] });
 }

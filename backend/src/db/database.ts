@@ -24,6 +24,10 @@ export interface UserRecord {
   assignedProperties?: any[];
   profileImage?: string;
   rating?: number | string;
+  ui_preferences?: {
+    active_tab?: string;
+    theme_mode?: 'dark' | 'light';
+  };
 }
 
 export interface CustomerRecord {
@@ -344,13 +348,18 @@ export interface ApprovalRequestRecord {
 
 export interface ActiveSessionRecord {
   id: string;
+  session_id?: string;
   user_id: string;
   username: string;
+  email?: string;
   role: string;
+  current_role?: string;
   ip_address: string;
   device_info: string;
   login_time: string;
   last_active: string;
+  expires_at?: string;
+  revoked?: boolean;
   status: 'ACTIVE' | 'REVOKED';
 }
 
@@ -434,6 +443,14 @@ export interface Schema {
   recycle_bin?: any[];
   sourcing_requests?: any[];
   visit_feedbacks?: any[];
+  agency_bank_details?: any[];
+  bank_details?: any[];
+  cost_sheet_shares?: any[];
+  parking_stock_config?: any;
+  project_parking_stock?: any;
+  custom_roles?: any[];
+  notifications?: any[];
+  verified_dev_projects?: any[];
 }
 
 const initialData: Schema = {
@@ -504,6 +521,8 @@ const initialData: Schema = {
   followups: [],
   sourcing_requests: [],
   visit_feedbacks: [],
+  agency_bank_details: [],
+  bank_details: [],
   sequences: {
     customer_seq: 0,
     property_seq: 0,
@@ -557,12 +576,30 @@ export async function loadData() {
       if (Array.isArray(mongoData.invoices)) dbStore.data.invoices = mongoData.invoices as any;
       if (Array.isArray(mongoData.site_visits)) dbStore.data.site_visits = mongoData.site_visits as any;
       if (Array.isArray(mongoData.cost_sheets)) (dbStore.data as any).cost_sheets = mongoData.cost_sheets as any;
+      if (Array.isArray(mongoData.cost_sheet_shares)) (dbStore.data as any).cost_sheet_shares = mongoData.cost_sheet_shares as any;
+      if (Array.isArray(mongoData.followups)) dbStore.data.followups = mongoData.followups as any;
+      if (Array.isArray(mongoData.property_units)) dbStore.data.property_units = mongoData.property_units as any;
+      if (mongoData.parking_stock_config) (dbStore.data as any).parking_stock_config = mongoData.parking_stock_config;
+      if (mongoData.project_parking_stock) (dbStore.data as any).project_parking_stock = mongoData.project_parking_stock;
+      if (Array.isArray(mongoData.role_permissions) && mongoData.role_permissions.length > 0) {
+        dbStore.data.role_permissions = mongoData.role_permissions as any;
+      }
+      if (Array.isArray(mongoData.custom_roles)) (dbStore.data as any).custom_roles = mongoData.custom_roles as any;
+      if (Array.isArray(mongoData.notifications)) (dbStore.data as any).notifications = mongoData.notifications as any;
       if (Array.isArray(mongoData.matching_requests)) (dbStore.data as any).matching_requests = mongoData.matching_requests as any;
       if (Array.isArray(mongoData.sourcing_requests)) (dbStore.data as any).sourcing_requests = mongoData.sourcing_requests as any;
       if (Array.isArray(mongoData.visit_feedbacks)) (dbStore.data as any).visit_feedbacks = mongoData.visit_feedbacks as any;
       if (Array.isArray(mongoData.developers)) (dbStore.data as any).developers = mongoData.developers as any;
+      if (Array.isArray(mongoData.verified_dev_projects)) (dbStore.data as any).verified_dev_projects = mongoData.verified_dev_projects as any;
       if (Array.isArray(mongoData.rating_invites)) (dbStore.data as any).rating_invites = mongoData.rating_invites as any;
       if (Array.isArray(mongoData.recycled_items)) (dbStore.data as any).recycled_items = mongoData.recycled_items as any;
+      if (Array.isArray(mongoData.agency_bank_details)) {
+        (dbStore.data as any).agency_bank_details = mongoData.agency_bank_details as any;
+        (dbStore.data as any).bank_details = mongoData.agency_bank_details as any;
+      } else if (Array.isArray(mongoData.bank_details)) {
+        (dbStore.data as any).agency_bank_details = mongoData.bank_details as any;
+        (dbStore.data as any).bank_details = mongoData.bank_details as any;
+      }
       if (Array.isArray(mongoData.files) && mongoData.files.length > 0) {
         (dbStore.data as any).files = mongoData.files as any;
       } else if (!(dbStore.data as any).files || (dbStore.data as any).files.length === 0) {
@@ -574,7 +611,8 @@ export async function loadData() {
 
 export function saveData() {
   dbStore.save();
-  syncToMongoDB(dbStore.data).catch(() => {});
+  const { agency_bank_details: _abd, bank_details: _bd, ...syncPayload } = dbStore.data as any;
+  syncToMongoDB(syncPayload).catch(() => {});
 }
 
 export function generateID(type: 'SRM-CUS' | 'SRM-PROP' | 'SRM-UNIT' | 'SRM-LEAD' | 'SRM-REC' | 'SRM-SV' | 'SRM-BKG' | 'SRM-BRK' | 'SRM-AGR' | 'SRM-INV' | 'SRM-REQ' | 'SRM-FLP'): string {

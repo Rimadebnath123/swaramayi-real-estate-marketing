@@ -337,7 +337,7 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
           padding: '12px 16px',
           marginBottom: '16px',
           display: 'flex',
-          justify: 'space-between',
+          justifyContent: 'space-between',
           alignItems: 'center',
           flexWrap: 'wrap',
           gap: '12px'

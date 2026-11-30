@@ -1,5 +1,6 @@
 import React from 'react';
 import { ShieldCheck, Building, UserCheck, AlertTriangle, Printer } from 'lucide-react';
+import { PaginationControls, getPaginationSlice } from './PaginationControls';
 
 interface AgreementManagementViewProps {
   currentRole?: string;
@@ -21,8 +22,11 @@ interface AgreementManagementViewProps {
   setSelectedAgreement: (val: any) => void;
   setShowFullContractModal: (val: boolean) => void;
   onRecycleItem?: (itemData: any) => void;
+  recycledItems?: any[];
   bookings?: any[];
   setBookings?: React.Dispatch<React.SetStateAction<any[]>>;
+  individualCostSheets?: any[];
+  properties?: any[];
   syncAllToMongoDB?: (overrideData?: any) => Promise<void>;
   setActiveTab?: (tab: string) => void;
   generateNextBookingCode?: () => string;
@@ -50,11 +54,42 @@ export const AgreementManagementView: React.FC<AgreementManagementViewProps> = (
   onRecycleItem,
   bookings = [],
   setBookings,
+  individualCostSheets = [],
+  properties = [],
   syncAllToMongoDB,
   setActiveTab,
   generateNextBookingCode
 }) => {
   const isSuperAdmin = !currentRole || currentRole.toUpperCase().includes('SUPER') || currentRole.toUpperCase().includes('OWNER');
+
+  const [agreementPageSize, setAgreementPageSize] = React.useState<number>(100);
+  const [agreementCurrentPage, setAgreementCurrentPage] = React.useState<number>(1);
+
+  React.useEffect(() => {
+    setAgreementCurrentPage(1);
+  }, [searchQuery, agreementCategory]);
+
+  const sortAgreementsByCodeSerial = React.useCallback((list: any[]) => {
+    const getCodeParts = (item: any) => {
+      const raw = String(item?.agreement_code || item?.projectVisitAgreementId || item?.id || '').trim();
+      const seqMatch = raw.match(/(?:20\d{2}-)?(\d+)$/);
+      const yearMatch = raw.match(/-(20\d{2})-/);
+      return {
+        raw,
+        year: yearMatch ? parseInt(yearMatch[1], 10) : 0,
+        seq: seqMatch ? parseInt(seqMatch[1], 10) : Number.MAX_SAFE_INTEGER
+      };
+    };
+    return [...list].sort((a: any, b: any) => {
+      const pa = getCodeParts(a);
+      const pb = getCodeParts(b);
+      if (!pa.raw && pb.raw) return 1;
+      if (pa.raw && !pb.raw) return -1;
+      if (pa.year && pb.year && pa.year !== pb.year) return pa.year - pb.year;
+      if (pa.seq !== pb.seq) return pa.seq - pb.seq;
+      return pa.raw.localeCompare(pb.raw, undefined, { numeric: true, sensitivity: 'base' });
+    });
+  }, []);
 
   // Deduplicated Customer Agreements (combines agreements vault + PVA records without duplicates)
   const customerAgreements = React.useMemo(() => {
@@ -110,8 +145,8 @@ export const AgreementManagementView: React.FC<AgreementManagementViewProps> = (
       }
     });
 
-    return Array.from(map.values());
-  }, [agreements, projectVisitAgreements]);
+    return sortAgreementsByCodeSerial(Array.from(map.values()));
+  }, [agreements, projectVisitAgreements, sortAgreementsByCodeSerial]);
 
   // Developer Tie-Up Agreements (Only verified & executed agreements)
   const developerAgreements = React.useMemo(() => {
@@ -126,70 +161,114 @@ export const AgreementManagementView: React.FC<AgreementManagementViewProps> = (
         }
       }
     });
-    return Array.from(map.values());
-  }, [agreements]);
+    return sortAgreementsByCodeSerial(Array.from(map.values()));
+  }, [agreements, sortAgreementsByCodeSerial]);
 
-  const handleStoreInBooking = (a: any) => {
+  const combinedAgreements = agreementCategory === 'customer' ? customerAgreements : developerAgreements;
+  const filteredAgreements = React.useMemo(
+    () => combinedAgreements.filter(a => matchesSearchQuery(a, searchQuery)),
+    [combinedAgreements, matchesSearchQuery, searchQuery]
+  );
+  const { startIndex: agreementStartIndex, endIndex: agreementEndIndex } = getPaginationSlice(
+    filteredAgreements.length,
+    agreementPageSize,
+    agreementCurrentPage
+  );
+  const paginatedAgreements = React.useMemo(
+    () => filteredAgreements.slice(agreementStartIndex, agreementEndIndex),
+    [filteredAgreements, agreementStartIndex, agreementEndIndex]
+  );
+
+  const handleStoreInBooking = async (a: any) => {
     const pva = a.pvaData || a;
     const custName = a.party_name || pva.customerName || 'Customer';
-    const custMobile = a.party_contact || pva.customerMobile || '+91 78766 70000';
+    const custMobile = a.party_contact || pva.customerMobile || '';
     const rawTitle = a.title || pva.projectTitle || '';
     const projName = rawTitle.includes('—') ? rawTitle.split('—')[1].trim() : rawTitle;
     const custNum = pva.customerId || pva.customerNumber || a.customer_number || `SRM-CUS-2026-000${Date.now().toString().slice(-3)}`;
+
+    // Find linked Cost Sheet & Property for auto-filling price, property code, tower/unit, and brokerage
+    const linkedCs = (individualCostSheets || []).find((cs: any) => {
+      const csIdMatch = (pva.costSheetId && cs.costSheetId === pva.costSheetId) || (a.costSheetId && cs.costSheetId === a.costSheetId);
+      if (csIdMatch) return true;
+      const csCustId = (cs.customerId || cs.customerSnapshot?.customerId || '').toString().toLowerCase();
+      const csName = (cs.customerName || cs.customerSnapshot?.customerName || '').toString().toLowerCase();
+      const csProj = (cs.propertySnapshot?.propertyTitle || cs.propertySnapshot?.projectName || cs.propertyTitle || '').toString().toLowerCase();
+      const sameCust = (custNum && csCustId === custNum.toLowerCase()) || (custName && csName === custName.toLowerCase());
+      const sameProj = projName && csProj && (csProj.includes(projName.toLowerCase()) || projName.toLowerCase().includes(csProj));
+      return sameCust && sameProj;
+    }) || (individualCostSheets || []).find((cs: any) => {
+      const csCustId = (cs.customerId || cs.customerSnapshot?.customerId || '').toString().toLowerCase();
+      const csName = (cs.customerName || cs.customerSnapshot?.customerName || '').toString().toLowerCase();
+      return (custNum && csCustId === custNum.toLowerCase()) || (custName && csName === custName.toLowerCase());
+    });
+
+    const propCode = pva.propertyId || a.propertyCode || linkedCs?.propertyCode || linkedCs?.propertySnapshot?.propertyCode || '';
+    const linkedProp = (properties || []).find((p: any) =>
+      (propCode && (p.property_code === propCode || p.id === propCode)) ||
+      (projName && p.title && (p.title.toLowerCase().includes(projName.toLowerCase()) || projName.toLowerCase().includes(p.title.toLowerCase())))
+    );
+
+    const resolvedAgrValNum = Number(pva.agreement_value_num || 0)
+      || Number(linkedCs?.pricingSnapshot?.subtotalBeforeTax || linkedCs?.pricingSnapshot?.basePrice || 0)
+      || (linkedProp ? Number(String(linkedProp.final_price || linkedProp.base_price || 0).replace(/[^0-9.]/g, '')) || 0 : 0);
+    const resolvedTowerUnit = pva.unitNumber
+      || linkedCs?.propertySnapshot?.towerUnit
+      || [linkedProp?.tower_block, linkedProp?.floor_num, linkedProp?.unit_number].filter(Boolean).join(', ')
+      || '';
+    const resolvedDevName = pva.developerName || linkedCs?.propertySnapshot?.developerName || linkedProp?.developer || '';
+    const resolvedBrokAmt = Number(linkedCs?.pricingSnapshot?.brokerageCharge || 0) > 0
+      ? Number(linkedCs?.pricingSnapshot?.brokerageCharge)
+      : Math.round(resolvedAgrValNum * 0.02);
+
     const bkgCode = generateNextBookingCode ? generateNextBookingCode() : `SRM-BKG-2026-${String((bookings?.length || 0) + 1).padStart(6, '0')}`;
 
     const newBookingObj = {
-      id: `BKG-${Date.now()}`,
+      id: bkgCode,
       booking_code: bkgCode,
       agreement_code: a.agreement_code || pva.projectVisitAgreementId || `SRM-PVA-2026-${Date.now().toString().slice(-6)}`,
+      cost_sheet_id: linkedCs?.costSheetId || pva.costSheetId || '',
+      property_code: propCode || linkedProp?.property_code || '',
       customer_name: custName,
       customer_number: custNum,
       customer_mobile: custMobile,
-      project_name: projName,
-      developer_name: pva.developerName || '',
-      property_title: projName,
-      tower_unit: pva.unitNumber || '',
-      agreement_value: pva.agreement_value || '₹0',
-      agreement_value_num: pva.agreement_value_num || 0,
+      project_name: projName || linkedCs?.propertySnapshot?.propertyTitle || linkedProp?.title || '',
+      developer_name: resolvedDevName,
+      property_title: projName || linkedCs?.propertySnapshot?.propertyTitle || linkedProp?.title || '',
+      tower_unit: resolvedTowerUnit,
+      agreement_value: resolvedAgrValNum > 0 ? `₹${resolvedAgrValNum.toLocaleString('en-IN')}` : '₹0',
+      agreement_value_num: resolvedAgrValNum,
       token_amount: pva.token_amount || 0,
       payment_mode: 'Bank Transfer / NEFT',
       payment_ref: `PVA-SIG-${pva.otpHashRef?.slice(-6) || '849201'}`,
       booking_date: new Date().toISOString().split('T')[0],
-      sales_executive: pva.executiveName || 'Sales Executive',
+      sales_executive: pva.executiveName || pva.salesPersonName || 'Sales Executive',
       brokerage_rate: '2.0%',
-      brokerage_amount: Math.round((pva.agreement_value_num || 0) * 0.02),
+      brokerage_amount: resolvedBrokAmt,
       approval_status: 'APPROVED_LOCKED',
       status: 'CONFIRMED'
     };
 
-    if (setBookings) {
-      let alreadyExists = false;
-      setBookings((prev: any[]) => {
-        const exists = (prev || []).some((b: any) => 
-          (b.booking_code && b.booking_code === bkgCode) ||
-          (b.agreement_code && (b.agreement_code === a.agreement_code || b.agreement_code === pva.projectVisitAgreementId)) ||
-          (b.customer_name?.toLowerCase() === custName.toLowerCase() && b.project_name?.toLowerCase() === projName.toLowerCase())
-        );
-        if (exists) {
-          alreadyExists = true;
-          return prev;
-        }
-        const updated = [newBookingObj, ...(prev || [])];
-        if (syncAllToMongoDB) {
-          syncAllToMongoDB({ bookings: updated });
-        }
-        return updated;
-      });
+    const currentBookings = Array.isArray(bookings) ? bookings : [];
+    const alreadyExists = currentBookings.some((b: any) =>
+      (b.booking_code && b.booking_code === bkgCode) ||
+      (b.agreement_code && (b.agreement_code === a.agreement_code || b.agreement_code === pva.projectVisitAgreementId)) ||
+      (b.customer_name?.toLowerCase() === custName.toLowerCase() && b.project_name?.toLowerCase() === (newBookingObj.project_name || '').toLowerCase())
+    );
 
-      if (alreadyExists) {
-        alert(`ℹ️ Customer "${custName}" (${projName}) is already stored in Booking Management!`);
-      } else {
-        alert(`🎉 Customer "${custName}" data for ${projName} successfully stored into Booking Management!\n\nBooking Code: ${bkgCode}\nCustomer: ${custName} (${custMobile})\nAgreement Code: ${a.agreement_code || pva.projectVisitAgreementId}`);
+    if (alreadyExists) {
+      alert(`ℹ️ Customer "${custName}" (${newBookingObj.project_name}) is already stored in Booking Management!`);
+    } else if (setBookings) {
+      const updatedBookings = [newBookingObj, ...currentBookings];
+      setBookings(updatedBookings);
+      if (syncAllToMongoDB) {
+        await syncAllToMongoDB({ bookings: updatedBookings });
       }
+      alert(`🎉 Customer "${custName}" data for ${newBookingObj.project_name} successfully stored into Booking Management & saved to MongoDB!\n\nBooking Code: ${bkgCode}\nCustomer: ${custName} (${custMobile})\nAgreement Value: ${newBookingObj.agreement_value}\nAgreement Code: ${a.agreement_code || pva.projectVisitAgreementId}`);
+    }
 
-      if (setActiveTab) {
-        setActiveTab('booking_management');
-      }
+    if (setActiveTab) {
+      setActiveTab('booking_management');
     }
   };
   return (
@@ -306,7 +385,22 @@ export const AgreementManagementView: React.FC<AgreementManagementViewProps> = (
         </button>
       </div>
 
-      <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: windowWidth <= 640 ? '12px' : '24px' }}>
+      <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: windowWidth <= 640 ? '12px' : '24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+          <h3 style={{ fontSize: '1rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>
+            {agreementCategory === 'customer'
+              ? `📜 Customer Site Visit Agreements (${filteredAgreements.length})`
+              : `🏢 Developer Channel Partner Agreements (${filteredAgreements.length})`}
+          </h3>
+          <PaginationControls
+            totalItems={filteredAgreements.length}
+            pageSize={agreementPageSize}
+            onPageSizeChange={setAgreementPageSize}
+            currentPage={agreementCurrentPage}
+            onPageChange={setAgreementCurrentPage}
+            isLight={isLight}
+          />
+        </div>
         <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
             <thead>
@@ -320,13 +414,7 @@ export const AgreementManagementView: React.FC<AgreementManagementViewProps> = (
             </thead>
             <tbody>
               {(() => {
-                const combinedAgreements = agreementCategory === 'customer' 
-                  ? customerAgreements 
-                  : developerAgreements;
-
-                const filtered = combinedAgreements.filter(a => matchesSearchQuery(a, searchQuery));
-
-                if (filtered.length === 0) {
+                if (paginatedAgreements.length === 0) {
                   return (
                     <tr>
                       <td colSpan={5} style={{ padding: '36px 16px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8' }}>
@@ -343,7 +431,7 @@ export const AgreementManagementView: React.FC<AgreementManagementViewProps> = (
                   );
                 }
 
-                return filtered.map((a: any) => (
+                return paginatedAgreements.map((a: any) => (
                     <tr key={a.id} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
                       <td style={{ padding: '12px', fontFamily: 'monospace', color: '#38bdf8', fontWeight: '800' }}>{a.agreement_code}</td>
                       <td style={{ padding: '12px' }}>

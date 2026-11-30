@@ -35,7 +35,7 @@ connectMongoDB().then(async (connected) => {
 });
 
 app.use(cors({
-  origin: '*',
+  origin: true,
   credentials: true
 }));
 // Anti-Cache Headers: Ensure no device or proxy caches API responses

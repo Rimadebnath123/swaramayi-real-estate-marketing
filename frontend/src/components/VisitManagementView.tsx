@@ -63,6 +63,8 @@ interface VisitManagementViewProps {
   users?: any[];
   generateNextBookingCode?: () => string;
   recycledItems?: any[];
+  followups?: any[];
+  setFollowups?: React.Dispatch<React.SetStateAction<any[]>>;
 }
 
 export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
@@ -126,6 +128,8 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
   users = [],
   generateNextBookingCode,
   recycledItems = [],
+  followups = [],
+  setFollowups,
 }) => {
   const roleUpper = (currentRole || '').toUpperCase().replace(/_/g, ' ');
   const isStrictSuperAdmin = !currentRole || roleUpper.includes('SUPER') || roleUpper.includes('OWNER');
@@ -133,12 +137,6 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
   const assignedAdvisors = useMemo(() => {
     if (!Array.isArray(users)) return [];
-
-    let storedPropsMap: Record<string, any[]> = {};
-    try {
-      const s = localStorage.getItem('swaramayi_assigned_advisor_props_v2');
-      if (s) storedPropsMap = JSON.parse(s);
-    } catch (e) {}
 
     return users
       .filter((u: any) => {
@@ -165,8 +163,8 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
           else if (uNameLower.includes('abinash')) advisorRatingVal = '3.5';
         }
 
-        // Assigned properties lookup (matching RoleManagementView logic)
-        let advisorProps = storedPropsMap[uId];
+        // Assigned properties lookup directly from MongoDB user record, falling back to properties
+        let advisorProps = Array.isArray(u.assigned_properties) ? u.assigned_properties : [];
         if (!advisorProps || advisorProps.length === 0) {
           const matchedProps = (properties || []).filter((p: any) => {
             const empIdMatch = p.assigned_employee_id === uId;
@@ -261,41 +259,20 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     remarks: ''
   });
 
-  const [localFollowupList, setLocalFollowupList] = useState<any[]>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_visit_followups_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch (e) {}
+  const localFollowupList = useMemo(() => {
+    return (followups || []).filter((f: any) =>
+      f && (f.followup_category === 'SITE_VISIT' || (!f.followup_category && !String(f.id || '').startsWith('FOL-CS-')))
+    );
+  }, [followups]);
 
-    return [];
-  });
-
-  const saveFollowupsToStorage = (newList: any[]) => {
-    setLocalFollowupList(newList);
-    try {
-      localStorage.setItem('swaramayi_visit_followups_v1', JSON.stringify(newList));
-    } catch (e) {}
-  };
-
-  const [sentToFollowupVisitIds, setSentToFollowupVisitIds] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_sent_to_followup_visits_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch (e) {}
-    return [];
-  });
-
-  const saveSentToFollowupVisitIds = (newList: string[]) => {
-    setSentToFollowupVisitIds(newList);
-    try {
-      localStorage.setItem('swaramayi_sent_to_followup_visits_v1', JSON.stringify(newList));
-    } catch (e) {}
+  const saveFollowupsToStorage = (newList: any[], extraPayload?: Record<string, any>) => {
+    const taggedList = (newList || []).map((f: any) => ({ ...f, followup_category: 'SITE_VISIT' }));
+    const csFollowups = (followups || []).filter((f: any) =>
+      f && (f.followup_category === 'COST_SHEET' || (!f.followup_category && String(f.id || '').startsWith('FOL-CS-')))
+    );
+    const merged = [...taggedList, ...csFollowups];
+    if (setFollowups) setFollowups(merged);
+    if (syncAllToMongoDB) syncAllToMongoDB({ followups: merged, ...(extraPayload || {}) });
   };
 
   const [showEditVisitFollowupModal, setShowEditVisitFollowupModal] = useState<any>(null);
@@ -628,12 +605,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
       const vCustNo = v.customerNumber || v.customerId;
       const vCustName = (v.customerName || v.name || '').toLowerCase().trim();
 
-      const isSent = sentToFollowupVisitIds.some(id => 
-        (vId && (id === vId || String(vId).includes(String(id)) || String(id).includes(String(vId)))) ||
-        (vCustNo && (id === vCustNo || String(vCustNo).includes(String(id)) || String(id).includes(String(vCustNo)))) ||
-        (vMob && vMob.length >= 7 && (id === vMob || String(id).includes(vMob) || vMob.includes(String(id))))
-      );
-      if (isSent || v.status === 'SENT_TO_FOLLOWUP' || v.visit_status === 'SENT_TO_FOLLOWUP' || v.status === 'SHIFTED_TO_MATCHING' || v.status === 'RETURNED_TO_COST_SHEET' || v.status === 'CANCELLED') return false;
+      if (v.sent_to_followup === true || v.status === 'SENT_TO_FOLLOWUP' || v.visit_status === 'SENT_TO_FOLLOWUP' || v.status === 'SHIFTED_TO_MATCHING' || v.status === 'RETURNED_TO_COST_SHEET' || v.status === 'CANCELLED') return false;
 
       // STRICT 1-PLACE PIPELINE CHECK: Exclude visits that have already graduated to Booking
       if (v.bookingStatus === 'BOOKED' || v.status === 'BOOKED' || v.visit_status === 'BOOKED') {
@@ -678,7 +650,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     });
 
     return list;
-  }, [scheduledVisits, isVisitRecycled, sentToFollowupVisitIds, matchingRequestsQueue, individualCostSheets, bookings]);
+  }, [scheduledVisits, isVisitRecycled, matchingRequestsQueue, individualCostSheets, bookings]);
 
   const effectiveVisitPlans = React.useMemo(() => {
     const list: any[] = [...(visitPlans || [])].filter(plan => {
@@ -687,7 +659,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
       const planMob = (plan.mobile || '').replace(/\D/g, '');
       const planCustName = (plan.customerName || plan.name || '').toLowerCase().trim();
 
-      if (plan.status === 'SENT_TO_FOLLOWUP' || plan.status === 'SHIFTED_TO_MATCHING' || plan.status === 'RETURNED_TO_COST_SHEET' || plan.status === 'CANCELLED' || plan.status === 'BOOKED' || plan.bookingStatus === 'BOOKED') return false;
+      if (plan.sent_to_followup === true || plan.status === 'SENT_TO_FOLLOWUP' || plan.status === 'SHIFTED_TO_MATCHING' || plan.status === 'RETURNED_TO_COST_SHEET' || plan.status === 'CANCELLED' || plan.status === 'BOOKED' || plan.bookingStatus === 'BOOKED') return false;
       if ((bookings || []).some((b: any) => (planCustNo && b.customer_number && planCustNo === b.customer_number.toLowerCase().trim()) || (planMob && b.customer_mobile && planMob === b.customer_mobile.replace(/\D/g, '')))) return false;
 
       const isShiftedToMatching = (matchingRequestsQueue || []).some((r: any) => {
@@ -722,12 +694,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
       const svId = sv.visitPlanId || sv.visitScheduleId || sv.visitId || sv.id || (sv.costSheetId ? `SRM-VS-${sv.costSheetId}` : null);
       if (!svId) return;
 
-      const isSent = sentToFollowupVisitIds.some(id => 
-        (svId && (id === svId || String(svId).includes(String(id)) || String(id).includes(String(svId)))) ||
-        (sv.customerNumber && (id === sv.customerNumber || String(sv.customerNumber).includes(String(id)))) ||
-        (sv.mobile && (id === sv.mobile.replace(/\D/g, '')))
-      );
-      if (isSent || sv.status === 'SENT_TO_FOLLOWUP' || sv.visit_status === 'SENT_TO_FOLLOWUP' || sv.status === 'SHIFTED_TO_MATCHING' || sv.status === 'RETURNED_TO_COST_SHEET' || sv.status === 'CANCELLED' || sv.bookingStatus === 'BOOKED' || sv.status === 'BOOKED') return;
+      if (sv.sent_to_followup === true || sv.status === 'SENT_TO_FOLLOWUP' || sv.visit_status === 'SENT_TO_FOLLOWUP' || sv.status === 'SHIFTED_TO_MATCHING' || sv.status === 'RETURNED_TO_COST_SHEET' || sv.status === 'CANCELLED' || sv.bookingStatus === 'BOOKED' || sv.status === 'BOOKED') return;
 
       const svCustNo = (sv.customerNumber || sv.customerId || '').toLowerCase().trim();
       const svMob = (sv.mobile || '').replace(/\D/g, '');
@@ -830,7 +797,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     });
 
     return list;
-  }, [visitPlans, scheduledVisits, isVisitRecycled, sentToFollowupVisitIds, matchingRequestsQueue, individualCostSheets]);
+  }, [visitPlans, scheduledVisits, isVisitRecycled, matchingRequestsQueue, individualCostSheets]);
 
   const getPvaMatch = (v: any) => {
     const cleanMob = (v?.mobile || '').replace(/\D/g, '');
@@ -1348,7 +1315,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                                           (pPlanId && matchIds.has(pPlanId)) ||
                                           (pSchedId && matchIds.has(pSchedId)) ||
                                           (pId && matchIds.has(pId)) ||
-                                          pCsIds.some(cid => cid && matchIds.has(cid))
+                                          pCsIds.some((cid: string) => cid && matchIds.has(cid))
                                         ) return false;
                                         return true;
                                       });
@@ -2420,7 +2387,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                                       (pPlanId && matchIds.has(pPlanId)) ||
                                       (pSchedId && matchIds.has(pSchedId)) ||
                                       (pId && matchIds.has(pId)) ||
-                                      pCsIds.some(cid => cid && matchIds.has(cid))
+                                      pCsIds.some((cid: string) => cid && matchIds.has(cid))
                                     ) return false;
 
                                     if (targetCustNumber && plan.customerNumber && plan.customerNumber === targetCustNumber) return false;
@@ -2464,12 +2431,94 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
     {/* SUB-TAB 3: OTP & GEOFENCE CHECK-IN CONTROL CENTER */}
     {activeVisitSubTab === 'visit_otp_checkin' && (() => {
+      const getVisitMatchedPlan = (v: any) => effectiveVisitPlans.find((p: any) =>
+        (v.visitId && (p.visitPlanId === v.visitId || p.visitScheduleId === v.visitId)) ||
+        (v.customerNumber && p.customerNumber === v.customerNumber && v.visitDate === p.visitDate) ||
+        (v.mobile && p.mobile === v.mobile && v.visitDate === p.visitDate)
+      );
+
+      const getVisitStopsList = (v: any, matchedPlan?: any) => {
+        const planStops = (matchedPlan?.stops && matchedPlan.stops.length > 0) ? matchedPlan.stops : [];
+        const vStops = (v?.stops && v.stops.length > 0) ? v.stops : [];
+        return planStops.length > vStops.length ? planStops : vStops;
+      };
+
+      const findStopPvaMatch = (v: any, matchedPlan: any, stopItem: any, stopsCount: number) => {
+        const stopPropCode = String(stopItem?.propertyCode || v?.propertyCode || v?.propCode || '').trim().toLowerCase();
+        const stopCsId = String(stopItem?.costSheetId || v?.costSheetId || '').trim().toLowerCase();
+        const stopId = String(stopItem?.stopId || '').trim().toLowerCase();
+        const stopTitle = String(stopItem?.propertyTitle || v?.propertyTitle || '').split(/\s*\(\+/)[0].trim().toLowerCase();
+        const stopPvaId = String(stopItem?.pvaId || '').trim().toLowerCase();
+
+        const vIds = [v?.visitId, v?.visitScheduleId, v?.visitPlanId, matchedPlan?.visitPlanId, matchedPlan?.visitScheduleId]
+          .filter(Boolean)
+          .map((x: any) => String(x).toLowerCase().trim());
+        const vCustNo = String(v?.customerNumber || v?.customerId || '').toLowerCase().trim();
+        const vMob = String(v?.mobile || v?.customerMobile || '').replace(/\D/g, '');
+        const vName = String(v?.customerName || v?.name || '').toLowerCase().trim();
+
+        const isVisitMatch = (p: any) => {
+          const pVId = String(p?.visitScheduleId || '').toLowerCase().trim();
+          return Boolean(pVId && vIds.some((id: string) => id === pVId || id.includes(pVId) || pVId.includes(id)));
+        };
+
+        const isCustOrVisitMatch = (p: any) => {
+          if (isVisitMatch(p)) return true;
+          const pCustNo = String(p?.customerId || p?.customerNumber || '').toLowerCase().trim();
+          if (vCustNo && pCustNo && (vCustNo === pCustNo || vCustNo.includes(pCustNo) || pCustNo.includes(vCustNo))) return true;
+          const pMob = String(p?.customerMobile || '').replace(/\D/g, '');
+          if (vMob.length >= 7 && pMob.length >= 7 && (vMob.endsWith(pMob) || pMob.endsWith(vMob))) return true;
+          const pName = String(p?.customerName || '').toLowerCase().trim();
+          if (vName.length > 2 && pName.length > 2 && (vName === pName || vName.includes(pName) || pName.includes(vName))) return true;
+          return false;
+        };
+
+        const isStopMatch = (p: any) => {
+          if (stopPvaId && p?.projectVisitAgreementId && String(p.projectVisitAgreementId).toLowerCase().trim() === stopPvaId) return true;
+          if (stopId && p?.visitStopId && String(p.visitStopId).toLowerCase().trim() === stopId) return true;
+          if (stopCsId && stopCsId !== 'n/a' && p?.costSheetId && String(p.costSheetId).toLowerCase().trim() === stopCsId) return true;
+          if (stopPropCode && stopPropCode !== 'n/a' && p?.propertyId && String(p.propertyId).toLowerCase().trim() === stopPropCode) return true;
+          const pTitle = String(p?.projectTitle || '').split(/\s*\(\+/)[0].trim().toLowerCase();
+          if (stopTitle && pTitle && (stopTitle === pTitle || stopTitle.includes(pTitle) || pTitle.includes(stopTitle))) return true;
+          return false;
+        };
+
+        const exactVisitMatch = (projectVisitAgreements || []).find((p: any) => isVisitMatch(p) && isStopMatch(p));
+        if (exactVisitMatch) return exactVisitMatch;
+
+        const custStopMatch = (projectVisitAgreements || []).find((p: any) => isCustOrVisitMatch(p) && isStopMatch(p));
+        if (custStopMatch) return custStopMatch;
+
+        if (stopsCount <= 1) return getPvaMatch(v);
+        return null;
+      };
+
+      const isStopOtpVerified = (v: any, matchedPlan: any, stopItem: any, stopsCount: number) => {
+        const stopPva = findStopPvaMatch(v, matchedPlan, stopItem, stopsCount);
+        if (stopPva) return true;
+        if (stopItem?.otpVerified === true || stopItem?.status === 'VISIT_COMPLETED' || stopItem?.status === 'OTP_VERIFIED') return true;
+        if (stopsCount <= 1) {
+          return v.status === 'OTP_VERIFIED' || v.status === 'COMPLETED' || v.otpVerified === true;
+        }
+        return false;
+      };
+
       const filteredVisits = unifiedVisits.filter(v => matchesSearchQuery(v, searchQuery));
       const verifiedVisits = unifiedVisits.filter(v => {
+        const matchedPlan = getVisitMatchedPlan(v);
+        const stopsList = getVisitStopsList(v, matchedPlan);
+        if (stopsList.length > 1) {
+          return stopsList.some((s: any) => isStopOtpVerified(v, matchedPlan, s, stopsList.length));
+        }
         const pva = getPvaMatch(v);
         return !!pva || v.status === 'OTP_VERIFIED' || v.status === 'COMPLETED' || (v.stops && v.stops.some((s: any) => s.otpVerified || s.status === 'VISIT_COMPLETED'));
       });
       const pendingVisits = unifiedVisits.filter(v => {
+        const matchedPlan = getVisitMatchedPlan(v);
+        const stopsList = getVisitStopsList(v, matchedPlan);
+        if (stopsList.length > 1) {
+          return stopsList.some((s: any) => !isStopOtpVerified(v, matchedPlan, s, stopsList.length));
+        }
         const pva = getPvaMatch(v);
         return !pva && v.status !== 'OTP_VERIFIED' && v.status !== 'COMPLETED' && (!v.stops || !v.stops.some((s: any) => s.otpVerified || s.status === 'VISIT_COMPLETED'));
       });
@@ -2530,11 +2579,42 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                 </thead>
                 <tbody>
                   {filteredVisits.map((v: any, idx: number) => {
+                    const matchedPlan = getVisitMatchedPlan(v);
+                    const stopsList = getVisitStopsList(v, matchedPlan);
+                    const isMultiStop = stopsList.length > 1;
                     const pvaMatch = getPvaMatch(v);
-                    const isVerified = !!pvaMatch || v.status === 'OTP_VERIFIED' || v.status === 'COMPLETED' || (v.stops && v.stops.some((s: any) => s.otpVerified || s.status === 'VISIT_COMPLETED'));
-                    const fallbackPvaId = (v.stops && v.stops.find((s: any) => s.pvaId)?.pvaId) || 'SRM-PVA-2026-000001';
+                    const isVerified = !!pvaMatch || v.status === 'OTP_VERIFIED' || v.status === 'COMPLETED' || (stopsList && stopsList.some((s: any) => s.otpVerified || s.status === 'VISIT_COMPLETED'));
+                    const fallbackPvaId = (stopsList && stopsList.find((s: any) => s.pvaId)?.pvaId) || 'SRM-PVA-2026-000001';
                     const displayPvaId = pvaMatch?.projectVisitAgreementId || fallbackPvaId;
                     const matchedProp = (properties || []).find((p: any) => p.property_code === (v.propertyCode || v.propCode) || p.id === v.propertyCode);
+
+                    const buildPlanForOtpModal = () => {
+                      const matchedCust = (customers || []).find(c => (v.customerNumber && (c.customer_number === v.customerNumber || c.custCode === v.customerNumber)) || (v.mobile && c.mobile === v.mobile) || (v.customerName && (c.name === v.customerName || c.custName === v.customerName)));
+                      return matchedPlan || {
+                        visitPlanId: v.visitId || '',
+                        visitScheduleId: v.visitId || '',
+                        customerName: v.customerName || matchedCust?.name || matchedCust?.custName || 'Customer',
+                        customerNumber: v.customerNumber || matchedCust?.customer_number || matchedCust?.custCode || '',
+                        mobile: v.mobile || matchedCust?.mobile || '',
+                        email: v.email || matchedCust?.email || '',
+                        assignedExecutive: v.assignedExecutive || 'Unassigned',
+                        visitDate: v.visitDate || new Date().toISOString().split('T')[0],
+                        visitTime: v.visitTime || '10:00 AM',
+                        stops: stopsList.length > 0 ? stopsList : [
+                          {
+                            stopId: 'SRM-VSTOP-2026-000001',
+                            costSheetId: v.costSheetId || '',
+                            propertyCode: v.propertyCode || matchedProp?.property_code || '',
+                            propertyTitle: v.propertyTitle || matchedProp?.title || 'Property Visit',
+                            locality: matchedProp?.locality || v.locality || '',
+                            developer: matchedProp?.developer || matchedProp?.developerName || 'Developer Partner',
+                            latitude: matchedProp?.latitude || '',
+                            longitude: matchedProp?.longitude || '',
+                            status: 'SCHEDULED'
+                          }
+                        ]
+                      };
+                    };
 
                     return (
                       <tr key={idx} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
@@ -2571,69 +2651,105 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           })()}
                         </td>
                         <td style={{ padding: '12px', minWidth: '260px' }}>
-                          {(() => {
-                            const stopsList = (v.stops && v.stops.length > 0) ? v.stops : [];
-                            if (stopsList.length <= 1) {
-                              return (
-                                <div>
-                                  <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{v.propertyTitle}</strong>
-                                  <div style={{ marginTop: '2px', marginBottom: '2px' }}>
-                                    <span style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #0284c7', color: '#38bdf8', fontSize: '0.72rem', fontWeight: '900', padding: '2px 6px', borderRadius: '4px', fontFamily: 'monospace', display: 'inline-block' }}>
-                                      🏢 Property Code: {v.propertyCode || v.propCode || 'N/A'}
-                                    </span>
-                                  </div>
-                                  <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontFamily: 'monospace' }}>📍 GPS: {v.latitude || '22.722351° N'}, {v.longitude || '88.485484° E'}</span>
-                                </div>
-                              );
-                            }
-
-                            return (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                <span style={{ background: 'rgba(168, 85, 247, 0.2)', color: '#c084fc', border: '1px solid #a855f7', padding: '2px 8px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '900', width: 'fit-content' }}>
-                                  🚘 MULTI-PROPERTY SCHEDULE ({stopsList.length} STOPS)
+                          {!isMultiStop ? (
+                            <div>
+                              <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{v.propertyTitle}</strong>
+                              <div style={{ marginTop: '2px', marginBottom: '2px' }}>
+                                <span style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #0284c7', color: '#38bdf8', fontSize: '0.72rem', fontWeight: '900', padding: '2px 6px', borderRadius: '4px', fontFamily: 'monospace', display: 'inline-block' }}>
+                                  🏢 Property Code: {v.propertyCode || v.propCode || 'N/A'}
                                 </span>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                  {stopsList.map((stop: any, sIdx: number) => {
-                                    const stopNum = stop.stopNum || stop.stopNo || (sIdx + 1);
-                                    const csId = stop.costSheetId;
-                                    const pTitle = stop.propertyTitle || 'Property Site';
-                                    const pCode = stop.propertyCode || v.propertyCode;
-                                    const loc = stop.locality || v.locality;
-                                    const dev = stop.developer;
-
-                                    return (
-                                      <div key={sIdx} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', borderRadius: '8px', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                          <span style={{ background: '#eab308', color: '#0f172a', padding: '1px 6px', borderRadius: '3px', fontSize: '0.68rem', fontWeight: '900' }}>
-                                            STOP 0{stopNum}
-                                          </span>
-                                          {csId && (
-                                            <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontSize: '0.72rem', fontWeight: '900' }}>
-                                              {csId}
-                                            </span>
-                                          )}
-                                        </div>
-                                        <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.84rem' }}>
-                                          🏢 {pTitle}
-                                        </strong>
-                                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-                                          <span style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #0284c7', color: '#38bdf8', fontSize: '0.7rem', fontWeight: '800', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace' }}>
-                                            Code: {pCode}
-                                          </span>
-                                          <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                                            📍 {loc} {dev ? `• ${dev}` : ''}
-                                          </span>
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
                               </div>
-                            );
-                          })()}
+                              <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontFamily: 'monospace' }}>📍 GPS: {v.latitude || '22.722351° N'}, {v.longitude || '88.485484° E'}</span>
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                              <span style={{ background: 'rgba(168, 85, 247, 0.2)', color: '#c084fc', border: '1px solid #a855f7', padding: '2px 8px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '900', width: 'fit-content' }}>
+                                🚘 MULTI-PROPERTY SCHEDULE ({stopsList.length} STOPS)
+                              </span>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                {stopsList.map((stop: any, sIdx: number) => {
+                                  const stopNum = stop.stopNum || stop.stopNo || (sIdx + 1);
+                                  const csId = stop.costSheetId;
+                                  const pTitle = stop.propertyTitle || 'Property Site';
+                                  const pCode = stop.propertyCode || v.propertyCode;
+                                  const loc = stop.locality || v.locality;
+                                  const dev = stop.developer;
+
+                                  return (
+                                    <div key={sIdx} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', borderRadius: '8px', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                        <span style={{ background: '#eab308', color: '#0f172a', padding: '1px 6px', borderRadius: '3px', fontSize: '0.68rem', fontWeight: '900' }}>
+                                          STOP 0{stopNum}
+                                        </span>
+                                        {csId && (
+                                          <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontSize: '0.72rem', fontWeight: '900' }}>
+                                            {csId}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.84rem' }}>
+                                        🏢 {pTitle}
+                                      </strong>
+                                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                                        <span style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #0284c7', color: '#38bdf8', fontSize: '0.7rem', fontWeight: '800', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace' }}>
+                                          Code: {pCode}
+                                        </span>
+                                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8' }}>
+                                          📍 {loc} {dev ? `• ${dev}` : ''}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                         </td>
                         <td style={{ padding: '12px' }}>
-                          {isVerified ? (
+                          {isMultiStop ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                              {stopsList.map((stopItem: any, sIdx: number) => {
+                                const stopNum = stopItem.stopNum || stopItem.stopNo || (sIdx + 1);
+                                const stopPva = findStopPvaMatch(v, matchedPlan, stopItem, stopsList.length);
+                                const stopVerified = isStopOtpVerified(v, matchedPlan, stopItem, stopsList.length);
+                                const stopPvaId = stopPva?.projectVisitAgreementId || stopItem.pvaId || 'SRM-PVA-2026-000001';
+                                const pTitle = stopItem.propertyTitle || `Property ${stopNum}`;
+
+                                return (
+                                  <div
+                                    key={sIdx}
+                                    style={{
+                                      background: isLight ? '#f8fafc' : '#0f172a',
+                                      border: stopVerified ? '1px solid #22c55e' : '1px solid #f59e0b',
+                                      borderRadius: '8px',
+                                      padding: '8px 10px',
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      gap: '4px'
+                                    }}
+                                  >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                      <span style={{ background: '#eab308', color: '#0f172a', padding: '1px 6px', borderRadius: '3px', fontSize: '0.66rem', fontWeight: '900' }}>
+                                        STOP 0{stopNum}
+                                      </span>
+                                      <span style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#0f172a' : '#e2e8f0' }}>
+                                        {pTitle}
+                                      </span>
+                                    </div>
+                                    {stopVerified ? (
+                                      <span style={{ background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', border: '1px solid #22c55e', padding: '3px 8px', borderRadius: '10px', fontSize: '0.72rem', fontWeight: '900', display: 'inline-block', width: 'fit-content' }}>
+                                        ✅ OTP VERIFIED ({stopPvaId})
+                                      </span>
+                                    ) : (
+                                      <span style={{ background: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24', border: '1px solid #f59e0b', padding: '3px 8px', borderRadius: '10px', fontSize: '0.72rem', fontWeight: '900', display: 'inline-block', width: 'fit-content' }}>
+                                        ⏳ OTP VERIFICATION PENDING
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : isVerified ? (
                             <span style={{ background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', border: '1px solid #22c55e', padding: '4px 10px', borderRadius: '12px', fontSize: '0.75rem', fontWeight: '900', display: 'inline-block' }}>
                               ✅ OTP VERIFIED ({displayPvaId})
                             </span>
@@ -2644,7 +2760,43 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           )}
                         </td>
                         <td style={{ padding: '12px' }}>
-                          {isVerified ? (
+                          {isMultiStop ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                              {stopsList.map((stopItem: any, sIdx: number) => {
+                                const stopNum = stopItem.stopNum || stopItem.stopNo || (sIdx + 1);
+                                const stopPva = findStopPvaMatch(v, matchedPlan, stopItem, stopsList.length);
+                                const stopVerified = isStopOtpVerified(v, matchedPlan, stopItem, stopsList.length);
+                                const stopPvaId = stopPva?.projectVisitAgreementId || stopItem.pvaId || 'SRM-PVA-2026-000001';
+
+                                return (
+                                  <div
+                                    key={sIdx}
+                                    style={{
+                                      background: isLight ? '#f8fafc' : '#0f172a',
+                                      border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                                      borderRadius: '8px',
+                                      padding: '8px 10px',
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      gap: '3px'
+                                    }}
+                                  >
+                                    <span style={{ fontSize: '0.66rem', fontWeight: '900', color: '#eab308' }}>
+                                      STOP 0{stopNum} • {stopItem.propertyCode || v.propertyCode || 'Property'}
+                                    </span>
+                                    {stopVerified ? (
+                                      <>
+                                        <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900', fontSize: '0.78rem' }}>{stopPvaId}</span>
+                                        <span style={{ fontSize: '0.7rem', color: '#4ade80' }}>Protection till {stopPva?.protectionEndDate || '2027-02-22'}</span>
+                                      </>
+                                    ) : (
+                                      <span style={{ fontSize: '0.74rem', color: isLight ? '#64748b' : '#94a3b8', fontStyle: 'italic' }}>PVA Pending OTP Check-In</span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : isVerified ? (
                             <div>
                               <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900', fontSize: '0.78rem' }}>{displayPvaId}</span>
                               <br /><span style={{ fontSize: '0.7rem', color: '#4ade80' }}>Protection till {pvaMatch?.protectionEndDate || '2027-02-22'}</span>
@@ -2654,7 +2806,77 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           )}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'center' }}>
-                          {isVerified ? (
+                          {isMultiStop ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'center' }}>
+                              {stopsList.map((stopItem: any, sIdx: number) => {
+                                const stopNum = stopItem.stopNum || stopItem.stopNo || (sIdx + 1);
+                                const stopPva = findStopPvaMatch(v, matchedPlan, stopItem, stopsList.length);
+                                const stopVerified = isStopOtpVerified(v, matchedPlan, stopItem, stopsList.length);
+                                const stopPvaId = stopPva?.projectVisitAgreementId || stopItem.pvaId || 'SRM-PVA-2026-000001';
+                                const stopPropObj = (properties || []).find((p: any) =>
+                                  (stopItem.propertyCode && (p.property_code === stopItem.propertyCode || p.id === stopItem.propertyCode)) ||
+                                  (stopItem.propertyTitle && p.title && p.title.toLowerCase() === stopItem.propertyTitle.toLowerCase())
+                                );
+
+                                return (
+                                  <div key={sIdx} style={{ width: '100%', display: 'flex', justifyContent: 'center' }}>
+                                    {stopVerified ? (
+                                      <button
+                                        onClick={() => {
+                                          const activePva = stopPva || {
+                                            projectVisitAgreementId: stopPvaId,
+                                            visitScheduleId: v.visitId || '',
+                                            visitStopId: stopItem.stopId || '',
+                                            customerId: v.customerNumber || '',
+                                            customerName: v.customerName || 'Customer',
+                                            customerMobile: v.mobile || '',
+                                            propertyId: stopItem.propertyCode || v.propertyCode || '',
+                                            costSheetId: stopItem.costSheetId || v.costSheetId || '',
+                                            projectTitle: stopItem.propertyTitle || v.propertyTitle || 'Property Visit',
+                                            locality: stopItem.locality || v.locality || '',
+                                            developerName: stopItem.developer || stopPropObj?.developerName || stopPropObj?.developer || matchedProp?.developerName || matchedProp?.developer || 'Developer Partner',
+                                            salesPersonName: v.assignedExecutive || 'Unassigned',
+                                            visitDate: v.visitDate || new Date().toISOString().split('T')[0],
+                                            protectionStartDate: v.visitDate || new Date().toISOString().split('T')[0],
+                                            protectionEndDate: '2027-02-22',
+                                            digitalVerificationRef: `OTP-VERIFIED-${stopPvaId}`,
+                                            customerOtpStatus: 'OTP_VERIFIED',
+                                            geofenceStatus: 'GEOFENCE_VERIFIED',
+                                            documentUrl: `file:///pva_${stopPvaId}.pdf`
+                                          };
+                                          setShowPvaDocumentModal({ open: true, pva: activePva });
+                                        }}
+                                        style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: '7px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.75rem', width: '100%', whiteSpace: 'nowrap' }}
+                                      >
+                                        📄 View Verified PVA PDF (Stop 0{stopNum})
+                                      </button>
+                                    ) : (
+                                      <button
+                                        onClick={() => {
+                                          const planObj = buildPlanForOtpModal();
+                                          const targetStop = {
+                                            stopId: stopItem.stopId || `SRM-VSTOP-2026-00000${stopNum}`,
+                                            costSheetId: stopItem.costSheetId || v.costSheetId || '',
+                                            propertyCode: stopItem.propertyCode || stopPropObj?.property_code || v.propertyCode || '',
+                                            propertyTitle: stopItem.propertyTitle || stopPropObj?.title || v.propertyTitle || 'Property Visit',
+                                            locality: stopItem.locality || stopPropObj?.locality || v.locality || '',
+                                            developer: stopItem.developer || stopPropObj?.developer || stopPropObj?.developerName || 'Developer Partner',
+                                            latitude: stopItem.latitude || stopPropObj?.latitude || '',
+                                            longitude: stopItem.longitude || stopPropObj?.longitude || '',
+                                            status: stopItem.status || 'SCHEDULED'
+                                          };
+                                          setShowPvaVerificationModal({ open: true, plan: planObj, stop: targetStop });
+                                        }}
+                                        style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '7px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.75rem', width: '100%', whiteSpace: 'nowrap' }}
+                                      >
+                                        🔐 Verify 6-Digit OTP (Stop 0{stopNum})
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : isVerified ? (
                             <button 
                               onClick={() => {
                                 const activePva = pvaMatch || {
@@ -2685,34 +2907,8 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           ) : (
                             <button 
                               onClick={() => {
-                                const matchedCust = (customers || []).find(c => (v.customerNumber && (c.customer_number === v.customerNumber || c.custCode === v.customerNumber)) || (v.mobile && c.mobile === v.mobile) || (v.customerName && (c.name === v.customerName || c.custName === v.customerName)));
-                                const matchedProp = (properties || []).find(p => (v.propertyCode && (p.property_code === v.propertyCode || p.propertyCode === v.propertyCode || p.propCode === v.propertyCode)) || (v.propertyTitle && (p.title === v.propertyTitle || p.propTitle === v.propertyTitle)));
-                                const foundPlan = effectiveVisitPlans.find(p => (v.customerNumber && p.customerNumber === v.customerNumber) || (v.mobile && p.mobile === v.mobile) || (v.visitId && (p.visitPlanId === v.visitId || p.visitScheduleId === v.visitId)));
-                                const matchedPlan = foundPlan || {
-                                  visitPlanId: v.visitId || '',
-                                  visitScheduleId: v.visitId || '',
-                                  customerName: v.customerName || matchedCust?.name || 'Customer',
-                                  customerNumber: v.customerNumber || matchedCust?.customer_number || '',
-                                  mobile: v.mobile || matchedCust?.mobile || '',
-                                  email: v.email || matchedCust?.email || '',
-                                  assignedExecutive: v.assignedExecutive || 'Unassigned',
-                                  visitDate: v.visitDate || new Date().toISOString().split('T')[0],
-                                  visitTime: v.visitTime || '10:00 AM',
-                                  stops: [
-                                    {
-                                      stopId: 'SRM-VSTOP-2026-000001',
-                                      costSheetId: v.costSheetId || '',
-                                      propertyCode: v.propertyCode || matchedProp?.property_code || '',
-                                      propertyTitle: v.propertyTitle || matchedProp?.title || 'Property Visit',
-                                      locality: matchedProp?.locality || v.locality || '',
-                                      developer: matchedProp?.developer || matchedProp?.developerName || 'Developer Partner',
-                                      latitude: matchedProp?.latitude || '',
-                                      longitude: matchedProp?.longitude || '',
-                                      status: 'SCHEDULED'
-                                    }
-                                  ]
-                                };
-                                const targetStop = (matchedPlan.stops && matchedPlan.stops[0]) ? matchedPlan.stops[0] : {
+                                const planObj = buildPlanForOtpModal();
+                                const targetStop = (planObj.stops && planObj.stops[0]) ? planObj.stops[0] : {
                                   stopId: 'SRM-VSTOP-2026-000001',
                                   costSheetId: v.costSheetId || '',
                                   propertyCode: v.propertyCode || matchedProp?.property_code || '',
@@ -2723,7 +2919,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                                   longitude: matchedProp?.longitude || '',
                                   status: 'SCHEDULED'
                                 };
-                                setShowPvaVerificationModal({ open: true, plan: matchedPlan, stop: targetStop });
+                                setShowPvaVerificationModal({ open: true, plan: planObj, stop: targetStop });
                               }}
                               style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '6px 14px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.78rem' }}
                             >
@@ -4070,18 +4266,36 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                               <button
                                 onClick={() => {
                                   if (window.confirm(`📅 Move visit schedule for "${item.customerName}" back to Single Site Visit Scheduler?`)) {
-                                    const vId = item.visitScheduleId || item.costSheetId || item.customerNumber || item.customerMobile;
+                                    const vId = String(item.visitScheduleId || item.costSheetId || '');
                                     const cleanMob = String(item.customerMobile || '').replace(/\D/g, '');
-                                    const custNo = item.customerNumber;
+                                    const custNo = String(item.customerNumber || '');
 
-                                    const newSentIds = sentToFollowupVisitIds.filter(id => 
-                                      id !== vId && id !== custNo && id !== cleanMob &&
-                                      !String(vId).includes(String(id)) && !String(id).includes(String(vId))
+                                    const matchesVisit = (v: any) => {
+                                      const rowId = String(v.visitId || v.visitScheduleId || v.visitPlanId || v.id || '');
+                                      const rowMob = String(v.mobile || v.customerMobile || '').replace(/\D/g, '');
+                                      const rowCust = String(v.customerNumber || v.customerId || '');
+                                      return Boolean(
+                                        (vId && rowId && (rowId === vId || rowId.includes(vId) || vId.includes(rowId))) ||
+                                        (vId && v.costSheetId && v.costSheetId === vId) ||
+                                        (custNo && rowCust && rowCust === custNo) ||
+                                        (cleanMob && cleanMob.length >= 7 && rowMob && rowMob === cleanMob)
+                                      );
+                                    };
+
+                                    const nextVisits = (scheduledVisits || []).map((v: any) =>
+                                      matchesVisit(v)
+                                        ? { ...v, sent_to_followup: false, status: v.status === 'SENT_TO_FOLLOWUP' ? 'ASSIGNED' : v.status, visit_status: v.visit_status === 'SENT_TO_FOLLOWUP' ? 'ASSIGNED' : v.visit_status }
+                                        : v
                                     );
-                                    saveSentToFollowupVisitIds(newSentIds);
+                                    if (setScheduledVisits) setScheduledVisits(nextVisits);
+                                    if (setVisitPlans) {
+                                      setVisitPlans(prev => (prev || []).map((p: any) =>
+                                        matchesVisit(p) ? { ...p, sent_to_followup: false, status: p.status === 'SENT_TO_FOLLOWUP' ? 'ASSIGNED' : p.status } : p
+                                      ));
+                                    }
 
                                     const updated = localFollowupList.filter(f => f.id !== item.id);
-                                    saveFollowupsToStorage(updated);
+                                    saveFollowupsToStorage(updated, { site_visits: nextVisits });
 
                                     setActiveVisitSubTab('visit_scheduler');
                                     alert(`📅 Visit for "${item.customerName}" restored to Single Site Visit Scheduler!`);
@@ -4398,7 +4612,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
               const effectiveAdvisor = ratingAdvisorName || (assignedAdvisors.length > 0 ? assignedAdvisors[0].name : 'Official Swaramayi Advisor');
               const matchedAdvisor = assignedAdvisors.find(a => a.name === effectiveAdvisor || a.id === effectiveAdvisor);
-              const advFirstProp = ((matchedAdvisor as any)?.assigned_properties && matchedAdvisor.assigned_properties[0]) || null;
+              const advFirstProp = (matchedAdvisor as any)?.assigned_properties?.[0] || matchedAdvisor?.assignedPropsList?.[0] || null;
               const targetProperty = (properties || []).find((p: any) => 
                 (ratingPropertyTitle && (p.title === ratingPropertyTitle || p.property_code === ratingPropertyTitle || p.id === ratingPropertyTitle)) ||
                 (advFirstProp && (p.property_code === advFirstProp.code || p.id === advFirstProp.code || p.title === advFirstProp.title)) ||
@@ -4469,7 +4683,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
                 const effectiveAdvisor = ratingAdvisorName || (assignedAdvisors.length > 0 ? assignedAdvisors[0].name : 'Official Swaramayi Advisor');
                 const matchedAdvisor = assignedAdvisors.find(a => a.name === effectiveAdvisor || a.id === effectiveAdvisor);
-                const advFirstProp = ((matchedAdvisor as any)?.assigned_properties && matchedAdvisor.assigned_properties[0]) || null;
+                const advFirstProp = (matchedAdvisor as any)?.assigned_properties?.[0] || matchedAdvisor?.assignedPropsList?.[0] || null;
                 const targetProperty = (properties || []).find((p: any) => 
                   (ratingPropertyTitle && (p.title === ratingPropertyTitle || p.property_code === ratingPropertyTitle || p.id === ratingPropertyTitle)) ||
                   (advFirstProp && (p.property_code === advFirstProp.code || p.id === advFirstProp.code || p.title === advFirstProp.title)) ||
@@ -4820,20 +5034,35 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                     status: sendFollowupForm.followupDate === todayStr ? 'DUE_TODAY' : 'SCHEDULED',
                     notes: sendFollowupForm.remarks
                   };
-                  const updated = [newItem, ...localFollowupList];
-                  saveFollowupsToStorage(updated);
-
-                  // Register visit ID / customer identifier to sentToFollowupVisitIds so it removes from Single Site Visit Scheduler
-                  const targetVisitId = v.visitId || v.visitScheduleId || v.costSheetId || visitId;
-                  const targetCustNo = v.customerNumber || v.customerId;
+                  // Mark visit in MongoDB-synced scheduledVisits & visitPlans as sent_to_followup
+                  const targetVisitId = String(v.visitId || v.visitScheduleId || v.costSheetId || visitId || '');
+                  const targetCustNo = String(v.customerNumber || v.customerId || '');
                   const targetMobile = (custMobile || '').replace(/\D/g, '');
 
-                  const newSentIds = [...sentToFollowupVisitIds];
-                  if (targetVisitId && !newSentIds.includes(targetVisitId)) newSentIds.push(targetVisitId);
-                  if (targetCustNo && !newSentIds.includes(targetCustNo)) newSentIds.push(targetCustNo);
-                  if (targetMobile && targetMobile.length >= 7 && !newSentIds.includes(targetMobile)) newSentIds.push(targetMobile);
+                  const matchesTargetVisit = (row: any) => {
+                    const rowId = String(row.visitId || row.visitScheduleId || row.visitPlanId || row.id || '');
+                    const rowMob = String(row.mobile || row.customerMobile || '').replace(/\D/g, '');
+                    const rowCust = String(row.customerNumber || row.customerId || '');
+                    return Boolean(
+                      (targetVisitId && rowId && (rowId === targetVisitId || rowId.includes(targetVisitId) || targetVisitId.includes(rowId))) ||
+                      (targetVisitId && row.costSheetId && row.costSheetId === targetVisitId) ||
+                      (targetCustNo && rowCust && rowCust === targetCustNo) ||
+                      (targetMobile && targetMobile.length >= 7 && rowMob && rowMob === targetMobile)
+                    );
+                  };
 
-                  saveSentToFollowupVisitIds(newSentIds);
+                  const nextVisits = (scheduledVisits || []).map((sv: any) =>
+                    matchesTargetVisit(sv) ? { ...sv, sent_to_followup: true, status: 'SENT_TO_FOLLOWUP', visit_status: 'SENT_TO_FOLLOWUP' } : sv
+                  );
+                  if (setScheduledVisits) setScheduledVisits(nextVisits);
+                  if (setVisitPlans) {
+                    setVisitPlans(prev => (prev || []).map((p: any) =>
+                      matchesTargetVisit(p) ? { ...p, sent_to_followup: true, status: 'SENT_TO_FOLLOWUP' } : p
+                    ));
+                  }
+
+                  const updated = [newItem, ...localFollowupList];
+                  saveFollowupsToStorage(updated, { site_visits: nextVisits });
 
                   setShowSendToFollowupModal(null);
                   setActiveVisitSubTab('need_to_followup');

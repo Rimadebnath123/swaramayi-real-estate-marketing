@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { 
   getCustomers, checkDuplicateCustomer, createCustomer, updateCustomer, deleteCustomer, getCustomer360, 
   submitTransferRequest, handleTransferApproval, smartSearch,
-  getMongoDBSync, syncMongoDB, purgeRecycledItem, purgeAllRecycledItems
+  getMongoDBSync, syncMongoDB, purgeRecycledItem, purgeAllRecycledItems, getNextSequenceCode
 } from '../controllers/crm.controller.js';
 import { verifyToken, requireRole } from '../middleware/auth.js';
 
@@ -22,6 +22,7 @@ router.get('/search', verifyToken, smartSearch);
 
 router.get('/sync', getMongoDBSync);
 router.post('/sync', syncMongoDB);
+router.post('/next-id', getNextSequenceCode);
 router.post('/purge', verifyToken, purgeRecycledItem);
 router.post('/purge-all', verifyToken, purgeAllRecycledItems);
 

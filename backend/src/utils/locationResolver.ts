@@ -49,9 +49,20 @@ function persistCoordCache() {
   }
 }
 
+export function cleanAddressText(val?: string | null): string {
+  return String(val || '')
+    .replace(/,\s*Greater Kolkata\b/gi, '')
+    .replace(/^Greater Kolkata,\s*/gi, '')
+    .replace(/^Greater Kolkata$/gi, '')
+    .replace(/\s+,/g, ',')
+    .replace(/,\s*,/g, ',')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function isGenericLocation(loc?: string | null): boolean {
   if (!loc) return true;
-  const low = String(loc).toLowerCase().trim();
+  const low = cleanAddressText(loc).toLowerCase().trim();
   return (
     !low ||
     low === 'greater kolkata' ||
@@ -59,7 +70,9 @@ export function isGenericLocation(loc?: string | null): boolean {
     low === 'west bengal' ||
     low === 'india' ||
     low === 'unknown' ||
-    low === 'n/a'
+    low === 'locality hub' ||
+    low === 'n/a' ||
+    low === 'na'
   );
 }
 
@@ -237,7 +250,7 @@ export function resolvePropertyLocation(p: any): {
   }
 
   const rawLocality = String(p.locality || p.location || '').trim();
-  const rawAddress = String(p.location_address || p.full_address || '').trim();
+  const rawAddress = String(p.location_address || p.full_address || p.address || '').trim();
   const rawCity = String(p.city || 'Kolkata').trim() || 'Kolkata';
 
   const lat = parseCoordNumber(p.latitude ?? p.lat ?? p.gps_lat);
@@ -259,12 +272,12 @@ export function resolvePropertyLocation(p: any): {
   const hubFallback = lat !== null && lng !== null ? findNearestHub(lat, lng) : '';
 
   const resolvedLocality = !isGenericLocation(rawLocality)
-    ? rawLocality
-    : (cached?.locality && !isGenericLocation(cached.locality) ? cached.locality : (hubFallback || rawLocality || 'Kolkata'));
+    ? cleanAddressText(rawLocality)
+    : (cached?.locality && !isGenericLocation(cached.locality) ? cleanAddressText(cached.locality) : (hubFallback || cleanAddressText(rawLocality) || 'Kolkata'));
 
   const resolvedAddress = !isGenericLocation(rawAddress)
-    ? rawAddress
-    : (cached?.full_address || resolvedLocality);
+    ? cleanAddressText(rawAddress)
+    : cleanAddressText(cached?.full_address || resolvedLocality);
 
   // Exclude C.D. block/subdivision names like "Barasat - II" or "Barrackpur - II" from cached searchText
   const cleanedCachedSearchText = cached?.searchText
@@ -316,4 +329,78 @@ export function getCachedLocalities(): string[] {
     if (v.city && !isGenericLocation(v.city)) set.add(v.city);
   });
   return Array.from(set);
+}
+
+async function fetchAndCacheCoordEntry(lat: number, lng: number): Promise<CoordLocationEntry | undefined> {
+  const key = getCoordKey(lat, lng);
+  if (coordCache.has(key)) return coordCache.get(key);
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&addressdetails=1`,
+      { headers: { 'User-Agent': 'SwaramayiCRM/1.0 (support@swaramayi.info)' } }
+    );
+    if (res.ok) {
+      const j: any = await res.json();
+      const addr = j.address || {};
+      const locality = pickLocalityFromNominatimAddress(addr);
+      const searchParts = [
+        addr.road,
+        addr.neighbourhood,
+        addr.residential,
+        addr.suburb,
+        addr.village,
+        addr.town,
+        addr.city,
+        addr.city_district,
+        addr.postcode,
+      ].filter(Boolean);
+      const entry: CoordLocationEntry = {
+        locality,
+        subLocality: addr.residential || addr.neighbourhood || addr.suburb || '',
+        city: addr.city || addr.town || 'Kolkata',
+        county: addr.county || '',
+        postcode: addr.postcode || '',
+        full_address: cleanAddressText(j.display_name || searchParts.join(', ')),
+        searchText: Array.from(new Set([locality, ...searchParts])).join(' '),
+      };
+      coordCache.set(key, entry);
+      persistCoordCache();
+      return entry;
+    }
+  } catch {
+    // Fallback to hub if Nominatim is unavailable
+  }
+  return undefined;
+}
+
+export async function resolveAndPersistLocationAsync<T extends Record<string, any>>(record: T): Promise<T> {
+  if (!record || typeof record !== 'object') return record;
+  if (coordCache.size === 0 && fs.existsSync(CACHE_PATH)) {
+    loadCoordCache();
+  }
+
+  const rawLoc = cleanAddressText(record.locality || record.location || '');
+  const rawFull = cleanAddressText(record.full_address || record.address || record.location_address || '');
+  const lat = parseCoordNumber(record.latitude ?? record.lat ?? record.gps_lat);
+  const lng = parseCoordNumber(record.longitude ?? record.lng ?? record.lon ?? record.gps_lng);
+
+  if (lat !== null && lng !== null && (isGenericLocation(rawLoc) || isGenericLocation(rawFull))) {
+    const key = getCoordKey(lat, lng);
+    if (!coordCache.has(key)) {
+      await fetchAndCacheCoordEntry(lat, lng);
+    }
+  }
+
+  const resolved = resolvePropertyLocation(record);
+  const finalLocality = !isGenericLocation(rawLoc) ? rawLoc : resolved.locality;
+  const finalFullAddress = !isGenericLocation(rawFull) ? rawFull : resolved.full_address;
+
+  return {
+    ...record,
+    locality: finalLocality,
+    full_address: finalFullAddress || finalLocality,
+    address: !isGenericLocation(record.address) ? cleanAddressText(record.address) : (finalFullAddress || finalLocality),
+    city: cleanAddressText(record.city) || resolved.city,
+    resolvedSearchText: resolved.searchText
+  };
 }

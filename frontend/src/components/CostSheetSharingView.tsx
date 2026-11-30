@@ -39,8 +39,13 @@ interface CostSheetSharingViewProps {
   setSelectedCust?: (cust: any) => void;
   setShowShiftToMatchingModal?: (val: any) => void;
   onRecycleItem?: (itemData: any) => void;
+  recycledItems?: any[];
   setUpdateReqForm?: (val: any) => void;
   setShowUpdateRequirementModal?: (val: any) => void;
+  matchingRequestsQueue?: any[];
+  calculatePropertyMatchScore?: (cust: any, prop: any) => any;
+  followups?: any[];
+  setFollowups?: React.Dispatch<React.SetStateAction<any[]>>;
 }
 
 const formatDisplayDateTime = (raw: any): string => {
@@ -94,10 +99,62 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
   setShowShiftToMatchingModal,
   setUpdateReqForm,
   setShowUpdateRequirementModal,
+  matchingRequestsQueue = [],
+  calculatePropertyMatchScore,
+  followups = [],
+  setFollowups,
 }) => {
   const roleUpper = (currentRole || '').toUpperCase().replace(/_/g, ' ');
   const isStrictSuperAdmin = !currentRole || roleUpper.includes('SUPER') || roleUpper.includes('OWNER');
   const isSuperAdmin = isStrictSuperAdmin;
+
+  const resolveDisplayMatchScore = (itemsList: any[], matchedCust?: any): number => {
+    const list = (itemsList || []).filter(Boolean);
+    if (list.length === 0) return matchedCust?.quality_score || 88;
+
+    const liveScores: number[] = [];
+    if (typeof calculatePropertyMatchScore === 'function') {
+      for (const it of list) {
+        const itPropCode = it.propertyCode || it.propertySnapshot?.propertyCode || it.propertyId;
+        const prop = (properties || []).find((p: any) =>
+          (p.property_code && itPropCode && p.property_code === itPropCode) ||
+          (p.id && itPropCode && p.id === itPropCode)
+        );
+        const itMatchId = (it.matchId || it.matchingId || '').toString().trim().toLowerCase();
+        const itCustId = (it.customerId || it.customerSnapshot?.customerNumber || '').toString().trim().toLowerCase();
+        const req = (matchingRequestsQueue || []).find((r: any) =>
+          (itMatchId && ((r.requestId || '').toLowerCase() === itMatchId || (r.id || '').toLowerCase() === itMatchId)) ||
+          (itCustId && (r.customerNumber || '').toLowerCase() === itCustId)
+        );
+        if (prop && (req || matchedCust)) {
+          try {
+            const custCtx = {
+              ...(matchedCust || {}),
+              ...(req || {}),
+              carpet_area_min: req?.carpet_area_min || req?.super_builtup_area_min || matchedCust?.carpet_area_min,
+              carpet_area_max: req?.carpet_area_max || req?.super_builtup_area_max || matchedCust?.carpet_area_max,
+              super_builtup_area_min: req?.super_builtup_area_min || req?.carpet_area_min || matchedCust?.super_builtup_area_min,
+              super_builtup_area_max: req?.super_builtup_area_max || req?.carpet_area_max || matchedCust?.super_builtup_area_max,
+              avoided_floors: req?.avoided_floors || req?.non_preferred_floor || matchedCust?.avoided_floors,
+              preferred_floors: req?.preferred_floors || req?.floor_pref || matchedCust?.preferred_floors
+            };
+            const res = calculatePropertyMatchScore(custCtx, prop);
+            if (res && res.isStrictMatch !== false && typeof res.total === 'number' && res.total > 0) {
+              liveScores.push(res.total);
+            }
+          } catch (_e) {}
+        }
+      }
+    }
+    if (liveScores.length > 0) {
+      return Math.max(...liveScores);
+    }
+    const storedScores = list
+      .map((it: any) => Number(it.matchSnapshot?.matchScore || it.matchScore || 0))
+      .filter((n: number) => n > 0);
+    if (storedScores.length > 0) return Math.max(...storedScores);
+    return matchedCust?.quality_score || 88;
+  };
 
   const isMobile = (windowWidth || 1024) <= 768;
   const isSmallMobile = (windowWidth || 1024) <= 480;
@@ -125,10 +182,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
       if (setIndividualCostSheets) {
         setIndividualCostSheets(updatedCostSheets);
       }
-      try {
-        setSelectedCostSheetIds(prev => prev.filter(id => id !== item.costSheetId && id !== item.id));
-        localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(updatedCostSheets));
-      } catch (e) {}
+      setSelectedCostSheetIds(prev => prev.filter(id => id !== item.costSheetId && id !== item.id));
 
       if (syncAllToMongoDB) {
         syncAllToMongoDB({
@@ -160,10 +214,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
       if (setIndividualCostSheets) {
         setIndividualCostSheets(updatedCostSheets);
       }
-      try {
-        setSelectedCostSheetIds(prev => prev.filter(id => !groupSheetIds.includes(id)));
-        localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(updatedCostSheets));
-      } catch (e) {}
+      setSelectedCostSheetIds(prev => prev.filter(id => !groupSheetIds.includes(id)));
 
       if (syncAllToMongoDB) {
         syncAllToMongoDB({ cost_sheets: updatedCostSheets });
@@ -190,23 +241,21 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
     remarks: ''
   });
 
-  const [localCostSheetFollowups, setLocalCostSheetFollowups] = React.useState<any[]>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_cs_followups_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch (e) {}
+  const localCostSheetFollowups = React.useMemo(() => {
+    return (followups || []).filter((f: any) =>
+      f && (f.followup_category === 'COST_SHEET' || (!f.followup_category && String(f.id || '').startsWith('FOL-CS-')))
+    );
+  }, [followups]);
 
-    return [];
-  });
-
-  const saveCostSheetFollowups = (newList: any[]) => {
-    setLocalCostSheetFollowups(newList);
-    try {
-      localStorage.setItem('swaramayi_cs_followups_v1', JSON.stringify(newList));
-    } catch (e) {}
+  const saveCostSheetFollowups = (newList: any[], overrideAllFollowups?: any[]) => {
+    const taggedList = (newList || []).map((f: any) => ({ ...f, followup_category: 'COST_SHEET' }));
+    const baseSource = overrideAllFollowups || followups || [];
+    const otherFollowups = baseSource.filter((f: any) =>
+      f && !(f.followup_category === 'COST_SHEET' || (!f.followup_category && String(f.id || '').startsWith('FOL-CS-')))
+    );
+    const merged = [...taggedList, ...otherFollowups];
+    if (setFollowups) setFollowups(merged);
+    if (syncAllToMongoDB) syncAllToMongoDB({ followups: merged });
   };
 
   const allEffectiveCostSheets = React.useMemo(() => {
@@ -390,10 +439,6 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
     }
     setSelectedCostSheetIds([]);
 
-    try {
-      localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(remaining));
-    } catch (e) {}
-
     if (syncAllToMongoDB) {
       syncAllToMongoDB({ cost_sheets: remaining });
     }
@@ -460,9 +505,6 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
     if (setIndividualCostSheets) {
       setIndividualCostSheets((prev: any[]) => {
         const updated = prev.map(c => c.costSheetId === item.costSheetId ? { ...c, status: 'SENT_TO_CUSTOMER' } : c);
-        try {
-          localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(updated));
-        } catch (e) {}
         if (syncAllToMongoDB) {
           syncAllToMongoDB({ cost_sheets: updated });
         }
@@ -778,7 +820,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                     const custNum = item.customerId || item.customerSnapshot?.customerNumber || matchedCust?.customer_number || '';
 
                     const matchId = item.matchId || item.matchingId || (cleanMob ? `SRM-MAT-2026-${cleanMob.slice(-6)}` : 'SRM-MAT-2026-988588');
-                    const matchScore = item.matchSnapshot?.matchScore || item.matchScore || (matchedCust?.quality_score) || 88;
+                    const matchScore = resolveDisplayMatchScore([item], matchedCust);
 
                     const propCodeStr = itemPropCode || matchedProp?.property_code || '';
                     const rawPropTitle = item.propertySnapshot?.propertyTitle || item.propertySnapshot?.projectName || matchedProp?.title || matchedProp?.property_title || matchedProp?.project_name;
@@ -1077,10 +1119,10 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                   const custNum = firstItem.customerId || firstItem.customerSnapshot?.customerNumber || matchedCust?.customer_number || '';
 
                   const matchId = firstItem.matchId || firstItem.matchingId || (cleanMob ? `SRM-MAT-2026-${cleanMob.slice(-6)}` : 'SRM-MAT-2026-988588');
-                  const matchScore = firstItem.matchSnapshot?.matchScore || firstItem.matchScore || (matchedCust?.quality_score) || 88;
+                  const matchScore = resolveDisplayMatchScore(group.items, matchedCust);
 
                   const groupSheetIds = group.items.map((it: any) => it.costSheetId);
-                  const isAllGroupSelected = groupSheetIds.length > 0 && groupSheetIds.every(id => selectedCostSheetIds.includes(id));
+                  const isAllGroupSelected = groupSheetIds.length > 0 && groupSheetIds.every((id: string) => selectedCostSheetIds.includes(id));
 
                   const combinedBaseNum = group.items.reduce((acc: number, it: any) => {
                     const b = it.pricingSnapshot?.basePrice || it.base_price || 0;
@@ -1454,7 +1496,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                         const custNum = item.customerId || item.customerSnapshot?.customerNumber || matchedCust?.customer_number || '';
 
                         const matchId = item.matchId || item.matchingId || (cleanMob ? `SRM-MAT-2026-${cleanMob.slice(-6)}` : 'SRM-MAT-2026-988588');
-                        const matchScore = item.matchSnapshot?.matchScore || item.matchScore || (matchedCust?.quality_score) || 88;
+                        const matchScore = resolveDisplayMatchScore([item], matchedCust);
 
                         const propCodeStr = itemPropCode || matchedProp?.property_code || '';
                         const rawPropTitle = item.propertySnapshot?.propertyTitle || item.propertySnapshot?.projectName || matchedProp?.title || matchedProp?.property_title || matchedProp?.project_name;
@@ -1698,10 +1740,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                                         if (setIndividualCostSheets) {
                                           setIndividualCostSheets(updatedCostSheets);
                                         }
-                                        try {
-                                          setSelectedCostSheetIds(prev => prev.filter(id => id !== item.costSheetId && id !== item.id));
-                                          localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(updatedCostSheets));
-                                        } catch (e) {}
+                                        setSelectedCostSheetIds(prev => prev.filter(id => id !== item.costSheetId && id !== item.id));
 
                                         if (syncAllToMongoDB) {
                                           syncAllToMongoDB({
@@ -1740,11 +1779,11 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                       const custNum = firstItem.customerId || firstItem.customerSnapshot?.customerNumber || matchedCust?.customer_number || '';
 
                       const matchId = firstItem.matchId || firstItem.matchingId || (cleanMob ? `SRM-MAT-2026-${cleanMob.slice(-6)}` : 'SRM-MAT-2026-988588');
-                      const matchScore = firstItem.matchSnapshot?.matchScore || firstItem.matchScore || (matchedCust?.quality_score) || 88;
+                      const matchScore = resolveDisplayMatchScore(group.items, matchedCust);
 
                       const groupSheetIds = group.items.map((it: any) => it.costSheetId);
-                      const isAllGroupSelected = groupSheetIds.length > 0 && groupSheetIds.every(id => selectedCostSheetIds.includes(id));
-                      const isAnyGroupSelected = groupSheetIds.some(id => selectedCostSheetIds.includes(id));
+                      const isAllGroupSelected = groupSheetIds.length > 0 && groupSheetIds.every((id: string) => selectedCostSheetIds.includes(id));
+                      const isAnyGroupSelected = groupSheetIds.some((id: string) => selectedCostSheetIds.includes(id));
 
                       const combinedBaseNum = group.items.reduce((acc: number, it: any) => {
                         const b = it.pricingSnapshot?.basePrice || it.base_price || 0;
@@ -2125,10 +2164,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                                         if (setIndividualCostSheets) {
                                           setIndividualCostSheets(updatedCostSheets);
                                         }
-                                        try {
-                                          setSelectedCostSheetIds(prev => prev.filter(id => !groupSheetIds.includes(id)));
-                                          localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(updatedCostSheets));
-                                        } catch (e) {}
+                                        setSelectedCostSheetIds(prev => prev.filter(id => !groupSheetIds.includes(id)));
 
                                         if (syncAllToMongoDB) {
                                           syncAllToMongoDB({ cost_sheets: updatedCostSheets });
@@ -2371,9 +2407,6 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                                   updatedCS = [newCS, ...prev];
                                 }
 
-                                try {
-                                  localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(updatedCS));
-                                } catch (e) {}
                                 if (syncAllToMongoDB) {
                                   syncAllToMongoDB({ cost_sheets: updatedCS });
                                 }
@@ -2382,22 +2415,13 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                             }
 
                             const updatedFol = localCostSheetFollowups.filter(item => item.id !== fol.id && item.costSheetId !== fol.costSheetId);
-                            saveCostSheetFollowups(updatedFol);
-
-                            try {
-                              const existingVisitFol = localStorage.getItem('swaramayi_visit_followups_v1');
-                              if (existingVisitFol) {
-                                const parsed = JSON.parse(existingVisitFol);
-                                if (Array.isArray(parsed)) {
-                                  const cleanedVisitFol = parsed.filter((v: any) => 
-                                    v.costSheetId !== fol.costSheetId && 
-                                    v.id !== fol.id &&
-                                    !(v.customerName === fol.customerName && v.costSheetId === fol.costSheetId)
-                                  );
-                                  localStorage.setItem('swaramayi_visit_followups_v1', JSON.stringify(cleanedVisitFol));
-                                }
-                              }
-                            } catch (e) {}
+                            const cleanedOtherFollowups = (followups || []).filter((v: any) =>
+                              v && !(v.followup_category === 'COST_SHEET' || (!v.followup_category && String(v.id || '').startsWith('FOL-CS-'))) &&
+                              v.costSheetId !== fol.costSheetId &&
+                              v.id !== fol.id &&
+                              !(v.customerName === fol.customerName && v.costSheetId === fol.costSheetId)
+                            );
+                            saveCostSheetFollowups(updatedFol, cleanedOtherFollowups);
 
                             setLocalCostSheetSubTab('active_cost_sheets');
                             alert(`📄 Cost Sheet ${fol.costSheetId || ''} restored to Active Cost Sheets!`);
@@ -2568,9 +2592,6 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                                         updatedCS = [newCS, ...prev];
                                       }
 
-                                      try {
-                                        localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(updatedCS));
-                                      } catch (e) {}
                                       if (syncAllToMongoDB) {
                                         syncAllToMongoDB({ cost_sheets: updatedCS });
                                       }
@@ -2578,25 +2599,15 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                                     });
                                   }
 
-                                  // Remove from local cost sheet followups
+                                  // Remove from cost sheet & visit followups in MongoDB
                                   const updatedFol = localCostSheetFollowups.filter(item => item.id !== fol.id && item.costSheetId !== fol.costSheetId);
-                                  saveCostSheetFollowups(updatedFol);
-
-                                  // Clean up from Visit Management followups if created
-                                  try {
-                                    const existingVisitFol = localStorage.getItem('swaramayi_visit_followups_v1');
-                                    if (existingVisitFol) {
-                                      const parsed = JSON.parse(existingVisitFol);
-                                      if (Array.isArray(parsed)) {
-                                        const cleanedVisitFol = parsed.filter((v: any) => 
-                                          v.costSheetId !== fol.costSheetId && 
-                                          v.id !== fol.id &&
-                                          !(v.customerName === fol.customerName && v.costSheetId === fol.costSheetId)
-                                        );
-                                        localStorage.setItem('swaramayi_visit_followups_v1', JSON.stringify(cleanedVisitFol));
-                                      }
-                                    }
-                                  } catch (e) {}
+                                  const cleanedOtherFollowups = (followups || []).filter((v: any) =>
+                                    v && !(v.followup_category === 'COST_SHEET' || (!v.followup_category && String(v.id || '').startsWith('FOL-CS-'))) &&
+                                    v.costSheetId !== fol.costSheetId &&
+                                    v.id !== fol.id &&
+                                    !(v.customerName === fol.customerName && v.costSheetId === fol.costSheetId)
+                                  );
+                                  saveCostSheetFollowups(updatedFol, cleanedOtherFollowups);
 
                                   setLocalCostSheetSubTab('active_cost_sheets');
                                   alert(`📄 Cost Sheet ${fol.costSheetId || ''} restored to Active Cost Sheets!`);
@@ -2750,30 +2761,26 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                     createdAt: new Date().toISOString()
                   };
                   const updated = [newItem, ...localCostSheetFollowups];
-                  saveCostSheetFollowups(updated);
-
-                  // ALSO push to Visit Management followups storage
-                  try {
-                    const existingVisitFol = localStorage.getItem('swaramayi_visit_followups_v1');
-                    let visitFolArray = existingVisitFol ? JSON.parse(existingVisitFol) : [];
-                    const visitFolItem = {
-                      id: `FOL-${Date.now().toString().slice(-6)}`,
-                      customerName: showSendToFollowupModal.customerName,
-                      customerNumber: showSendToFollowupModal.customerNumber,
-                      customerMobile: showSendToFollowupModal.mobile,
-                      propertyTitle: showSendToFollowupModal.propertyTitle,
-                      visitScheduleId: 'N/A (Cost Sheet)',
-                      costSheetId: targetCostSheetId || '',
-                      assignedExecutive: 'Sales Team',
-                      followupDate: sendFollowupForm.followupDate,
-                      followupTime: sendFollowupForm.followupTime,
-                      priority: sendFollowupForm.priority,
-                      status: 'DUE_TODAY',
-                      notes: sendFollowupForm.remarks
-                    };
-                    visitFolArray = [visitFolItem, ...visitFolArray];
-                    localStorage.setItem('swaramayi_visit_followups_v1', JSON.stringify(visitFolArray));
-                  } catch (e) {}
+                  const visitFolItem = {
+                    id: `FOL-${Date.now().toString().slice(-6)}`,
+                    followup_category: 'SITE_VISIT',
+                    customerName: showSendToFollowupModal.customerName,
+                    customerNumber: showSendToFollowupModal.customerNumber,
+                    customerMobile: showSendToFollowupModal.mobile,
+                    propertyTitle: showSendToFollowupModal.propertyTitle,
+                    visitScheduleId: 'N/A (Cost Sheet)',
+                    costSheetId: targetCostSheetId || '',
+                    assignedExecutive: 'Sales Team',
+                    followupDate: sendFollowupForm.followupDate,
+                    followupTime: sendFollowupForm.followupTime,
+                    priority: sendFollowupForm.priority,
+                    status: 'DUE_TODAY',
+                    notes: sendFollowupForm.remarks
+                  };
+                  const existingOtherFollowups = (followups || []).filter((f: any) =>
+                    f && !(f.followup_category === 'COST_SHEET' || (!f.followup_category && String(f.id || '').startsWith('FOL-CS-')))
+                  );
+                  saveCostSheetFollowups(updated, [visitFolItem, ...existingOtherFollowups]);
 
                   // Update cost sheet status in state & storage so it moves out of Active Cost Sheets
                   if (setIndividualCostSheets) {
@@ -2783,9 +2790,6 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                           ? { ...c, status: 'SENT_TO_FOLLOWUP' } 
                           : c
                       );
-                      try {
-                        localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(updatedCS));
-                      } catch (e) {}
                       if (syncAllToMongoDB) {
                         syncAllToMongoDB({ cost_sheets: updatedCS });
                       }

@@ -22,10 +22,48 @@ try {
     localStorage.removeItem('swaramayi_enterprise_teams_v2');
     localStorage.removeItem('swaramayi_sourcing_requests_v1');
     localStorage.removeItem('swaramayi_visit_feedbacks_v2');
+    localStorage.removeItem('swaramayi_max_customer_seq');
+    localStorage.removeItem('swaramayi_max_matching_seq');
+    localStorage.removeItem('swaramayi_max_costsheet_seq');
+    localStorage.removeItem('swaramayi_max_visit_seq');
+    localStorage.removeItem('swaramayi_max_invoice_seq');
+    localStorage.removeItem('swaramayi_max_dev_invoice_seq');
+    localStorage.removeItem('swaramayi_max_agr_seq');
+    localStorage.removeItem('swaramayi_max_dev_agr_seq');
+    localStorage.removeItem('swaramayi_max_property_seq');
+    localStorage.removeItem('swaramayi_max_dev_seq');
+    localStorage.removeItem('swaramayi_max_project_seq');
+    localStorage.removeItem('swaramayi_indiv_cost_sheets_v7_clean');
+    localStorage.removeItem('swaramayi_individual_cost_sheets_v7_clean');
+    localStorage.removeItem('swaramayi_matching_queue_v3_clean');
+    localStorage.removeItem('swaramayi_website_files_cache');
+    localStorage.removeItem('swaramayi_cost_sheet_shares_v4_clean');
+    localStorage.removeItem('swaramayi_cs_followups_v1');
+    localStorage.removeItem('swaramayi_visit_followups_v1');
+    localStorage.removeItem('swaramayi_sent_to_followup_visits_v1');
+    localStorage.removeItem('swaramayi_project_units_v1');
+    localStorage.removeItem('swaramayi_parking_stock_v1');
+    localStorage.removeItem('swaramayi_project_parking_stock_v1');
+    localStorage.removeItem('swaramayi_assigned_advisor_props_v2');
+    localStorage.removeItem('swaramayi_role_permissions_v4');
+    localStorage.removeItem('swaramayi_custom_roles_v4');
+    localStorage.removeItem('swaramayi_notifications_v1');
+    localStorage.removeItem('swaramayi_active_tab');
+    localStorage.removeItem('swaramayi_theme_mode');
+    localStorage.removeItem('swaramayi_token');
+    localStorage.removeItem('swaramayi_logged_in_user');
+    localStorage.removeItem('swaramayi_is_logged_in');
+    localStorage.removeItem('swaramayi_verified_dev_projects_v1');
+  }
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    sessionStorage.removeItem('swaramayi_is_logged_in');
+    sessionStorage.removeItem('swaramayi_current_role');
+    sessionStorage.removeItem('swaramayi_logged_in_user_v2');
   }
 } catch (e) {}
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { setCounterSnapshot, previewNextCode, reserveNextCodeFromBackend } from './utils/sequenceService';
 import { 
   LayoutDashboard, UserCog, Building, Users, CreditCard, User, FileCheck,
   Building2, ShieldAlert, Sparkles, MapPin, Search, Plus, ShieldCheck, 
@@ -1382,7 +1420,7 @@ function ScheduleVisitModalContent({
 
     const seenValues = new Set();
 
-    const addExec = (displayName, idPrefix = 'EXE') => {
+    const addExec = (displayName: any, idPrefix = 'EXE') => {
       if (!displayName || typeof displayName !== 'string') return;
       const cleanName = displayName.trim();
       if (!cleanName || seenValues.has(cleanName.toLowerCase())) return;
@@ -1650,52 +1688,28 @@ function ScheduleVisitModalContent({
         return;
       }
 
-      // 2. Generate Master Schedule ID safely
-      const masterScheduleId = (typeof generateNextVisitCode === 'function')
-        ? generateNextVisitCode()
-        : (() => {
-            const existingVisitNumbers: number[] = [];
-            const extractSeq = (item: any) => {
-              if (!item) return;
-              const idStr = String(item.visitPlanId || item.visitScheduleId || item.visitId || item.id || '');
-              const match = idStr.match(/SRM-VS-(?:20\d{2}-)?(\d+)/i) || idStr.match(/^VS-(\d{1,6})$/i);
-              if (match && match[1]) {
-                const num = parseInt(match[1], 10);
-                if (!isNaN(num) && num > 0) {
-                  if (num >= 87 && num <= 90) return; // ignore artificial legacy 87/88 offset
-                  existingVisitNumbers.push(num);
-                }
-              }
-            };
-
-            if (Array.isArray(visitPlans)) visitPlans.forEach(extractSeq);
-            if (Array.isArray(scheduledVisits)) scheduledVisits.forEach(extractSeq);
-
-            // Check Recycle Bin items so deleted visits are never reused
-            (recycledItems || []).forEach((r: any) => {
-              if (!r) return;
-              extractSeq(r);
-              extractSeq(r.originalData);
-            });
-
-            const curMax = existingVisitNumbers.length > 0 ? Math.max(...existingVisitNumbers) : 0;
-            try {
-              const savedSeq = localStorage.getItem('swaramayi_max_visit_seq');
-              if (savedSeq) {
-                const parsed = parseInt(savedSeq, 10);
-                if (!isNaN(parsed) && parsed > 0 && parsed <= curMax + 5) {
-                  existingVisitNumbers.push(parsed);
-                }
-              }
-            } catch (e) {}
-
-            const maxSeq = existingVisitNumbers.length > 0 ? Math.max(0, ...existingVisitNumbers) : 0;
-            const nextPlanNum = maxSeq + 1;
-            try {
-              localStorage.setItem('swaramayi_max_visit_seq', String(nextPlanNum));
-            } catch (e) {}
-            return `SRM-VS-2026-${String(nextPlanNum).padStart(6, '0')}`;
-          })();
+      // 2. Generate Master Schedule ID atomically from MongoDB Counters
+      const existingVisitNumbers: number[] = [];
+      const extractVisitSeq = (item: any) => {
+        if (!item) return;
+        const idStr = String(item.visitPlanId || item.visitScheduleId || item.visitId || item.id || '');
+        const match = idStr.match(/SRM-VS-(?:20\d{2}-)?(\d+)/i) || idStr.match(/^VS-(\d{1,6})$/i);
+        if (match && match[1]) {
+          const num = parseInt(match[1], 10);
+          if (!isNaN(num) && num > 0 && !(num >= 87 && num <= 90)) {
+            existingVisitNumbers.push(num);
+          }
+        }
+      };
+      if (Array.isArray(visitPlans)) visitPlans.forEach(extractVisitSeq);
+      if (Array.isArray(scheduledVisits)) scheduledVisits.forEach(extractVisitSeq);
+      (recycledItems || []).forEach((r: any) => {
+        if (!r) return;
+        extractVisitSeq(r);
+        extractVisitSeq(r.originalData);
+      });
+      const localMaxVisitSeq = existingVisitNumbers.length > 0 ? Math.max(0, ...existingVisitNumbers) : 0;
+      const masterScheduleId = await reserveNextCodeFromBackend('visit', localMaxVisitSeq);
 
       // 3. Construct Stop Details
       const stopsData = stopsToUse.map((stop: any, idx: number) => ({
@@ -1858,12 +1872,6 @@ function ScheduleVisitModalContent({
             }
             return sheet;
           });
-          try {
-            localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(updatedCostSheets));
-            localStorage.setItem('swaramayi_individual_cost_sheets_v7_clean', JSON.stringify(updatedCostSheets));
-          } catch (e) {
-            console.error('Error persisting individual cost sheets:', e);
-          }
           return updatedCostSheets;
         });
       }
@@ -1892,11 +1900,6 @@ function ScheduleVisitModalContent({
             }
             return req;
           });
-          try {
-            localStorage.setItem('swaramayi_matching_queue_v3_clean', JSON.stringify(updatedMatchingQueue));
-          } catch (e) {
-            console.error('Error persisting matching queue:', e);
-          }
           return updatedMatchingQueue;
         });
       }
@@ -2905,6 +2908,7 @@ function PvaVerificationModalContent({
   const [devRepName, setDevRepName] = useState<string>('');
   const [devRepMobile, setDevRepMobile] = useState<string>('');
   const [otpTimerSeconds, setOtpTimerSeconds] = useState<number>(300);
+  const isConfirmingRef = React.useRef<boolean>(false);
 
   useEffect(() => {
     if (otpSent && otpTimerSeconds > 0 && !otpVerified) {
@@ -2939,7 +2943,8 @@ function PvaVerificationModalContent({
     }
   };
 
-  const handleConfirmVerification = () => {
+  const handleConfirmVerification = async () => {
+    if (isConfirmingRef.current) return;
     try {
       if (!otpVerified) {
         alert('⚠️ Please complete Customer OTP Verification first.');
@@ -2949,6 +2954,7 @@ function PvaVerificationModalContent({
         alert('⚠️ Customer must accept the Project Visit Acknowledgement terms.');
         return;
       }
+      isConfirmingRef.current = true;
 
       const pvaId = typeof generateNextPvaCode === 'function'
         ? generateNextPvaCode()
@@ -2974,10 +2980,12 @@ function PvaVerificationModalContent({
       const realProjTitle = (safeStop.propertyTitle || matchedProp?.title || 'Abasa').split(/\s*\(\+/)[0].trim();
 
       const newPva = {
+        id: pvaId,
         projectVisitAgreementId: pvaId,
         visitScheduleId: safePlan.visitPlanId || safePlan.visitScheduleId || 'SRM-VS-2026-000001',
         visitStopId: safeStop.stopId || 'SRM-VSTOP-2026-000001',
         customerId: safePlan.customerNumber || '',
+        customerNumber: safePlan.customerNumber || '',
         customerName: safePlan.customerName || 'Customer',
         customerMobile: safePlan.mobile || '',
         leadId: 'SRM-LEAD-2026-000001',
@@ -3025,11 +3033,15 @@ function PvaVerificationModalContent({
       }
 
       const newAgrRecord = {
-        id: `AGR-PVA-${nextPvaNum}`,
+        id: pvaId,
         agreement_code: pvaId,
+        projectVisitAgreementId: pvaId,
         visitScheduleId: safePlan.visitScheduleId || safePlan.visitPlanId || `SRM-VS-2026-${String(nextPvaNum).padStart(6, '0')}`,
         visitId: safePlan.visitScheduleId || safePlan.visitPlanId || `SRM-VS-2026-${String(nextPvaNum).padStart(6, '0')}`,
+        customerNumber: safePlan.customerNumber || '',
+        costSheetId: safeStop.costSheetId || '',
         agreement_type: 'CUSTOMER_SITE_VISIT',
+        category: 'CUSTOMER',
         title: `Customer Site Visit Agreement — ${realProjTitle}`,
         party_name: safePlan.customerName || 'Customer',
         party_contact: safePlan.mobile || '',
@@ -3046,6 +3058,12 @@ function PvaVerificationModalContent({
       }
 
       // Update stop status in visit plans
+      const isMatchingStop = (s: any) => Boolean(
+        (safeStop.stopId && s?.stopId && s.stopId === safeStop.stopId) ||
+        (safeStop.propertyCode && s?.propertyCode && s.propertyCode === safeStop.propertyCode) ||
+        (safeStop.costSheetId && s?.costSheetId && s.costSheetId === safeStop.costSheetId)
+      );
+
       const updatedVisitPlansList = (visitPlans || []).map((p: any) => {
         if (!p) return p;
         const matchesPlan = (
@@ -3055,7 +3073,7 @@ function PvaVerificationModalContent({
         );
         if (matchesPlan) {
           const updatedStops = (p.stops || []).map((s: any) => {
-            if (s.stopId === safeStop.stopId || s.propertyCode === safeStop.propertyCode || (safeStop.costSheetId && s.costSheetId === safeStop.costSheetId)) {
+            if (isMatchingStop(s)) {
               return { ...s, status: 'VISIT_COMPLETED', otpVerified: true, geofenceVerified: true, pvaId: pvaId };
             }
             return s;
@@ -3078,7 +3096,7 @@ function PvaVerificationModalContent({
         setVisitPlans(updatedVisitPlansList);
       }
 
-      // Update scheduled visits state
+      // Update scheduled visits state (including per-stop OTP verification & PVA ID)
       const updatedScheduledVisitsList = (scheduledVisits || []).map((v: any) => {
         if (!v) return v;
         const matchesVisit = (
@@ -3090,11 +3108,19 @@ function PvaVerificationModalContent({
           (safePlan.mobile && v.mobile && v.mobile.replace(/\D/g, '') === safePlan.mobile.replace(/\D/g, ''))
         );
         if (matchesVisit) {
+          const updatedStops = Array.isArray(v.stops)
+            ? v.stops.map((s: any) =>
+                isMatchingStop(s)
+                  ? { ...s, status: 'VISIT_COMPLETED', otpVerified: true, geofenceVerified: true, pvaId: pvaId }
+                  : s
+              )
+            : v.stops;
           return {
             ...v,
             status: 'OTP_VERIFIED',
             otpVerified: true,
-            pvaId: pvaId
+            pvaId: pvaId,
+            ...(Array.isArray(updatedStops) ? { stops: updatedStops } : {})
           };
         }
         return v;
@@ -3103,19 +3129,27 @@ function PvaVerificationModalContent({
         setScheduledVisits(updatedScheduledVisitsList);
       }
 
-      if (syncAllToMongoDB) {
-        syncAllToMongoDB({
-          pva_agreements: updatedPvas,
-          agreements: updatedAgs,
-          site_visits: updatedScheduledVisitsList.length > 0 ? updatedScheduledVisitsList : undefined
-        });
-      }
-
+      // Immediately close verification modal and show the generated PVA agreement without waiting on network sync
       onClose();
       if (setShowPvaDocumentModal) {
         setShowPvaDocumentModal({ open: true, pva: newPva });
       }
+
+      if (syncAllToMongoDB) {
+        Promise.resolve(
+          syncAllToMongoDB({
+            pva_agreements: updatedPvas,
+            agreements: updatedAgs,
+            site_visits: updatedScheduledVisitsList.length > 0
+              ? updatedScheduledVisitsList
+              : (updatedVisitPlansList.length > 0 ? updatedVisitPlansList : undefined)
+          })
+        ).catch((syncErr: any) => {
+          console.warn('Background MongoDB PVA sync warning:', syncErr);
+        });
+      }
     } catch (err: any) {
+      isConfirmingRef.current = false;
       console.error('Error generating Project Visit Agreement:', err);
       alert(`⚠️ Error generating agreement: ${err?.message || err}`);
     }
@@ -3744,7 +3778,7 @@ function InteractiveLeafletMap({
       bounds.push([lat, lng]);
       const isSelected = selectedProperty && (selectedProperty.id === p.id || selectedProperty.title === p.title);
       const projName = p.title || p.projectName || p.project_name || p.name || 'Project';
-      const locName = (p.locality && p.locality.toLowerCase() !== 'location') ? p.locality : (p.full_address || p.address || 'Greater Kolkata');
+      const locName = (p.locality && p.locality.toLowerCase() !== 'location' && p.locality.toLowerCase() !== 'greater kolkata') ? p.locality : (p.full_address || p.address || '');
 
       const customIcon = L.divIcon({
         className: 'leaflet-custom-marker-wrapper',
@@ -4043,27 +4077,7 @@ function ShiftToMatchingModal({
 export default function App() {
   const isMongoLoadedRef = useRef<boolean>(false);
   // 13 Main Navigation Categories
-  const [activeTab, setActiveTab] = useState<
-    'main_dashboard' | 'lead_management' | 'customer_management' | 'matching_management' | 'cost_sheet_share' | 'visit_management' | 'project_management' | 'agreement_management' | 'booking_management' | 'billing_management' | 'map_management' | 'role_management' | 'profile' | 'recycle_bin'
-  >(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('swaramayi_active_tab');
-        if (saved) return saved as any;
-      } catch (e) {
-        console.error('Error loading active tab:', e);
-      }
-    }
-    return 'main_dashboard';
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('swaramayi_active_tab', activeTab);
-    } catch (e) {
-      console.error('Error saving active tab:', e);
-    }
-  }, [activeTab]);
+  const [activeTab, setActiveTab] = useState<string>('main_dashboard');
 
   // Search & Global BI Filter States
   const [searchQuery, setSearchQuery] = useState('');
@@ -4071,8 +4085,8 @@ export default function App() {
   const [searchCategoryFilter, setSearchCategoryFilter] = useState<string>('ALL');
   const [dateFilter, setDateFilter] = useState<'today' | 'this_week' | 'this_month' | 'this_quarter' | 'this_year'>('this_month');
 
-  // Display Theme Mode (Dark vs Light)
-    // Window Width & Mobile Responsiveness State
+  // Display Theme Mode (Dark vs Light) - persisted per user in MongoDB
+  // Window Width & Mobile Responsiveness State
   const [windowWidth, setWindowWidth] = useState<number>(typeof window !== 'undefined' ? window.innerWidth : 1200);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
 
@@ -4084,23 +4098,7 @@ export default function App() {
 
   const isMobile = windowWidth <= 1024;
 
-  const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_theme_mode');
-      if (saved === 'light' || saved === 'dark') return saved;
-    } catch (e) {
-      console.error('Error reading theme mode from localStorage:', e);
-    }
-    return 'dark';
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('swaramayi_theme_mode', themeMode);
-    } catch (e) {
-      console.error('Error saving theme mode to localStorage:', e);
-    }
-  }, [themeMode]);
+  const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
 
   // UNIVERSAL SEARCH QUERY MATCHER
   const matchesSearchQuery = (item: any, query: string): boolean => {
@@ -4132,9 +4130,9 @@ export default function App() {
 
   // Sub-Tabs States across Categories
   const [activeLeadSubTab, setActiveLeadSubTab] = useState<'lead_ingestion' | 'lead_ownership' | 'lead_transfer' | 'lead_scoring'>('lead_ingestion');
-  const [activeVisitSubTab, setActiveVisitSubTab] = useState<'visit_scheduler' | 'visit_route_planner' | 'visit_otp_checkin' | 'visit_feedback' | 'visit_analytics' | 'visit_owner_tracking' | 'advisor_ratings' | 'need_to_followup'>('visit_route_planner');
-  const [activeMatchingSubTab, setActiveMatchingSubTab] = useState<'ai_matching_engine' | 'req_inventory_matrix' | 'portfolio_dispatcher'>('ai_matching_engine');
-  const [activeCostSheetShareSubTab, setActiveCostSheetShareSubTab] = useState<'individual_cost_sheets' | 'dispatcher' | 'delivery_analytics' | 'portal_tokens' | 'interest_handoff'>('individual_cost_sheets');
+  const [activeVisitSubTab, setActiveVisitSubTab] = useState<string>('visit_route_planner');
+  const [activeMatchingSubTab, setActiveMatchingSubTab] = useState<string>('ai_matching_engine');
+  const [activeCostSheetShareSubTab, setActiveCostSheetShareSubTab] = useState<string>('individual_cost_sheets');
   const [activeRoleSubTab, setActiveRoleSubTab] = useState<'user_directory' | 'permission_matrix' | 'org_hierarchy' | 'teams_directory' | 'approval_queue' | 'session_security' | 'exit_handover' | 'website_files' | string>('user_directory');
   const [activeProjectSubTab, setActiveProjectSubTab] = useState<'property_master' | 'live_inventory_board' | 'map_radius' | 'price_security' | 'deal_pipeline_tracker' | 'add_property_master' | 'introduction_register'>('property_master');
   const [activeCustomerSubTab, setActiveCustomerSubTab] = useState<'sales_journey_funnel' | 'cost_sheet_engine' | 'site_visit_engine' | 'smart_matching_engine' | 'customer_master_vault' | 'customer_360_profile' | 'anti_leakage_engine' | 'selected_properties_connections' | 'secure_customer_portal'>('customer_master_vault');
@@ -4178,28 +4176,8 @@ export default function App() {
   const [showAllOnMap, setShowAllOnMap] = useState<boolean>(true);
   const [activeRadius, setActiveRadius] = useState<'1KM' | '2KM' | '5KM' | '10KM' | '25KM'>('5KM');
 
-  // Role Context Switcher State (Persisted in Session Storage)
-  const [currentRole, setCurrentRole] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = sessionStorage.getItem('swaramayi_current_role');
-        if (saved) return saved;
-      } catch (e) {
-        console.error('Error loading currentRole from sessionStorage:', e);
-      }
-    }
-    return 'SUPER_ADMIN';
-  });
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        sessionStorage.setItem('swaramayi_current_role', currentRole);
-      } catch (e) {
-        console.error('Error saving currentRole to sessionStorage:', e);
-      }
-    }
-  }, [currentRole]);
+  // Role Context Switcher State (Persisted in MongoDB UserSession)
+  const [currentRole, setCurrentRole] = useState<string>('SUPER_ADMIN');
 
   const isSuperAdmin = currentRole === 'SUPER_ADMIN' || currentRole === 'OWNER' || currentRole?.includes('SUPER_ADMIN') || currentRole?.includes('OWNER');
 
@@ -4215,25 +4193,18 @@ export default function App() {
     }
     return false;
   });
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      if (window.location.pathname.toLowerCase().startsWith('/login') || window.location.pathname.toLowerCase().startsWith('/forgot')) {
-        return false;
-      }
-      try {
-        const saved = sessionStorage.getItem('swaramayi_is_logged_in');
-        if (saved !== null) {
-          return JSON.parse(saved);
-        }
-      } catch (e) {
-        console.error('Error reading login state:', e);
-      }
-      return false;
-    }
-    return false;
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false);
+  const [authChecking, setAuthChecking] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const p = window.location.pathname.toLowerCase();
+    const isAuthOrPay = p.startsWith('/login') || p.startsWith('/forgot') || p.startsWith('/pay') || window.location.search.includes('inv=') || window.location.search.includes('pay_inv=');
+    return !isAuthOrPay;
   });
+  const hasHydratedPreferencesRef = useRef<boolean>(false);
   const [loginEmail, setLoginEmail] = useState<string>('');
   const [loginPassword, setLoginPassword] = useState<string>('');
+  const [rememberMe, setRememberMe] = useState<boolean>(true);
+  const [loginLoading, setLoginLoading] = useState<boolean>(false);
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [loginErrorMsg, setLoginErrorMsg] = useState<string>('');
 
@@ -4255,18 +4226,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    try {
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem('swaramayi_is_logged_in');
-        sessionStorage.setItem('swaramayi_is_logged_in', JSON.stringify(isLoggedIn));
-      }
-    } catch (e) {
-      console.error('Error saving login state:', e);
-    }
-  }, [isLoggedIn]);
-
-  useEffect(() => {
-    if (!isLoggedIn && typeof window !== 'undefined') {
+    if (!authChecking && !isLoggedIn && typeof window !== 'undefined') {
       const isPayRoute = window.location.pathname.startsWith('/pay') || window.location.search.includes('inv=') || window.location.search.includes('pay_inv=');
       const isForgotRoute = isForgotPassword || window.location.pathname.startsWith('/forgot') || window.location.hash === '#forgot' || currentPath.toLowerCase().startsWith('/forgot');
       if (!isPayRoute && !isForgotRoute && window.location.pathname !== '/login') {
@@ -4274,7 +4234,7 @@ export default function App() {
         setCurrentPath('/login');
       }
     }
-  }, [isLoggedIn, isForgotPassword, currentPath]);
+  }, [authChecking, isLoggedIn, isForgotPassword, currentPath]);
   const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString());
 
   // Bulk Selection States
@@ -4347,7 +4307,7 @@ export default function App() {
   // 10-Step Lead Intake Wizard Step State & Matching Requests Queue (Persistent)
   const [leadIntakeStep, setLeadIntakeStep] = useState<number>(1);
   const [customerWizardStep, setCustomerWizardStep] = useState<number>(1);
-  const [matchingVaultFilter, setMatchingVaultFilter] = useState<'PENDING_ONLY' | 'ALL'>('PENDING_ONLY');
+  const [matchingVaultFilter, setMatchingVaultFilter] = useState<string>('PENDING_ONLY');
   const [matchingRequestsQueue, setMatchingRequestsQueue] = useState<any[]>([]);
 
   useEffect(() => {
@@ -4621,7 +4581,7 @@ export default function App() {
   const [showLiveRouteTrackingModal, setShowLiveRouteTrackingModal] = useState<{ open: boolean; plan: any } | null>(null);
   const [showVisitDetailModal, setShowVisitDetailModal] = useState<{ open: boolean; plan: any } | null>(null);
   const [showIndividualStopModal, setShowIndividualStopModal] = useState<{ open: boolean; stop: any; plan: any } | null>(null);
-  const [showRouteMapModal, setShowRouteMapModal] = useState<{ open: boolean; plan: any } | null>(null);
+  const [showRouteMapModal, setShowRouteMapModal] = useState<{ open: boolean; plan: any; autoStart?: boolean } | null>(null);
   const [visitFilterStatus, setVisitFilterStatus] = useState<string>('ALL');
   const [visitFilterDate, setVisitFilterDate] = useState<string>('ALL');
   const [visitFilterExec, setVisitFilterExec] = useState<string>('ALL');
@@ -4646,7 +4606,7 @@ export default function App() {
   });
 
   // Advanced Customer Master Form State
-  const [newCustomerForm, setNewCustomerForm] = useState({
+  const [newCustomerForm, setNewCustomerForm] = useState<any>({
     customer_number: '',
     name: '',
     mobile: '',
@@ -4789,27 +4749,9 @@ export default function App() {
       extractNum(inv.customerId);
     });
 
-    // 7. Persistent sequence watermark from localStorage (guarded against rogue jumps)
+    // 7. Read-only sequence preview backed by MongoDB counter snapshot (no localStorage)
     const currentMax = allNums.length > 0 ? Math.max(...allNums) : 0;
-    try {
-      const savedSeq = localStorage.getItem('swaramayi_max_customer_seq');
-      if (savedSeq && currentMax > 0) {
-        const parsedSeq = parseInt(savedSeq, 10);
-        if (!isNaN(parsedSeq) && parsedSeq > 0 && parsedSeq <= currentMax + 3) {
-          allNums.push(parsedSeq);
-        }
-      }
-    } catch (e) {}
-
-    const maxVal = allNums.length > 0 ? Math.max(...allNums) : 0;
-    const nextVal = maxVal + 1;
-
-    // Persist new watermark to localStorage immediately
-    try {
-      localStorage.setItem('swaramayi_max_customer_seq', String(nextVal));
-    } catch (e) {}
-
-    return `SRM-CUS-2026-${String(nextVal).padStart(6, '0')}`;
+    return previewNextCode('customer', currentMax);
   };
 
   const generateNextMatchingCode = (): string => {
@@ -4863,24 +4805,7 @@ export default function App() {
     });
 
     const currentMax = allNums.length > 0 ? Math.max(...allNums) : 0;
-    try {
-      const savedWatermark = localStorage.getItem('swaramayi_max_matching_seq');
-      if (savedWatermark && currentMax > 0) {
-        const val = parseInt(savedWatermark, 10);
-        if (!isNaN(val) && val > 0 && val <= currentMax + 3) {
-          allNums.push(val);
-        }
-      }
-    } catch (e) {}
-
-    const maxVal = allNums.length > 0 ? Math.max(...allNums) : 0;
-    const nextVal = maxVal + 1;
-
-    try {
-      localStorage.setItem('swaramayi_max_matching_seq', String(nextVal));
-    } catch (e) {}
-
-    return `SRM-MAT-2026-${String(nextVal).padStart(6, '0')}`;
+    return previewNextCode('matching', currentMax);
   };
 
   const generateNextCostSheetCode = () => {
@@ -4914,24 +4839,7 @@ export default function App() {
     });
 
     const curMax = allNums.length > 0 ? Math.max(...allNums) : 0;
-    try {
-      const savedSeq = localStorage.getItem('swaramayi_max_visit_seq');
-      if (savedSeq) {
-        const parsed = parseInt(savedSeq, 10);
-        if (!isNaN(parsed) && parsed > 0 && parsed <= curMax + 5) {
-          allNums.push(parsed);
-        }
-      }
-    } catch (e) {}
-
-    const maxVal = allNums.length > 0 ? Math.max(0, ...allNums) : 0;
-    const nextVal = maxVal + 1;
-
-    try {
-      localStorage.setItem('swaramayi_max_visit_seq', String(nextVal));
-    } catch (e) {}
-
-    return `SRM-VS-2026-${String(nextVal).padStart(6, '0')}`;
+    return previewNextCode('visit', curMax);
   };
 
   const generateNextBookingCode = (offset: number = 0): string => {
@@ -4973,8 +4881,6 @@ export default function App() {
 
   const generateNextInvoiceCode = (isDev: boolean = false, offset: number = 0): string => {
     const allNums: number[] = [];
-    const prefix = isDev ? 'SRM-DEV-INV-2026-' : 'SRM-INV-2026-';
-    const storageKey = isDev ? 'swaramayi_max_dev_invoice_seq' : 'swaramayi_max_invoice_seq';
 
     const extractSeq = (item: any) => {
       if (!item) return;
@@ -5007,31 +4913,12 @@ export default function App() {
       if (!isDev && b.customer_invoice_number) extractSeq({ invoice_number: b.customer_invoice_number });
     });
 
-    try {
-      const savedSeq = localStorage.getItem(storageKey);
-      if (savedSeq) {
-        const parsed = parseInt(savedSeq, 10);
-        const curMax = allNums.length > 0 ? Math.max(...allNums) : 0;
-        if (!isNaN(parsed) && parsed > 0 && parsed <= curMax + 5) {
-          allNums.push(parsed);
-        }
-      }
-    } catch (e) {}
-
     const maxVal = allNums.length > 0 ? Math.max(0, ...allNums) : 0;
-    const nextVal = maxVal + 1 + offset;
-
-    try {
-      localStorage.setItem(storageKey, String(nextVal));
-    } catch (e) {}
-
-    return `${prefix}${String(nextVal).padStart(6, '0')}`;
+    return previewNextCode(isDev ? 'dev_invoice' : 'invoice', maxVal, offset);
   };
 
   const generateNextAgreementCode = (isDev: boolean = false, offset: number = 0): string => {
     const allNums: number[] = [];
-    const prefix = isDev ? 'SRM-AGR-DEV-2026-' : 'SRM-AGR-2026-';
-    const storageKey = isDev ? 'swaramayi_max_dev_agr_seq' : 'swaramayi_max_agr_seq';
 
     const extractSeq = (item: any) => {
       if (!item) return;
@@ -5058,25 +4945,8 @@ export default function App() {
       extractSeq(r.originalData);
     });
 
-    try {
-      const savedSeq = localStorage.getItem(storageKey);
-      if (savedSeq) {
-        const parsed = parseInt(savedSeq, 10);
-        const curMax = allNums.length > 0 ? Math.max(...allNums) : 0;
-        if (!isNaN(parsed) && parsed > 0 && parsed <= curMax + 5) {
-          allNums.push(parsed);
-        }
-      }
-    } catch (e) {}
-
     const maxVal = allNums.length > 0 ? Math.max(0, ...allNums) : 0;
-    const nextVal = maxVal + 1 + offset;
-
-    try {
-      localStorage.setItem(storageKey, String(nextVal));
-    } catch (e) {}
-
-    return `${prefix}${String(nextVal).padStart(6, '0')}`;
+    return previewNextCode(isDev ? 'dev_agr' : 'agr', maxVal, offset);
   };
 
   const generateNextPvaCode = (offset: number = 0): string => {
@@ -5138,25 +5008,8 @@ export default function App() {
       extractSeq(r.originalData);
     });
 
-    try {
-      const savedSeq = localStorage.getItem('swaramayi_max_property_seq');
-      if (savedSeq) {
-        const parsed = parseInt(savedSeq, 10);
-        const curMax = allNums.length > 0 ? Math.max(...allNums) : 0;
-        if (!isNaN(parsed) && parsed > 0 && parsed <= curMax + 5) {
-          allNums.push(parsed);
-        }
-      }
-    } catch (e) {}
-
     const maxVal = allNums.length > 0 ? Math.max(0, ...allNums) : 0;
-    const nextVal = maxVal + 1 + offset;
-
-    try {
-      localStorage.setItem('swaramayi_max_property_seq', String(nextVal));
-    } catch (e) {}
-
-    return `SRM-PROP-2026-${String(nextVal).padStart(6, '0')}`;
+    return previewNextCode('property', maxVal, offset);
   };
 
 
@@ -5426,7 +5279,7 @@ export default function App() {
   // Universal Interactive ID Details Modal State & Handler
   const [viewIdDetailsModal, setViewIdDetailsModal] = useState<{ open: boolean; type: 'MATCHING_ID' | 'CUSTOMER_ID' | 'REQUIREMENT_ID' | 'LEAD_ID'; id: string; data?: any } | null>(null);
 
-  const openIdDetailsModal = (id: string, overrideType?: 'MATCHING_ID' | 'CUSTOMER_ID' | 'REQUIREMENT_ID' | 'LEAD_ID') => {
+  const openIdDetailsModal = (id: string, overrideType?: any) => {
     let type: 'MATCHING_ID' | 'CUSTOMER_ID' | 'REQUIREMENT_ID' | 'LEAD_ID' = overrideType || 'CUSTOMER_ID';
     const cleanId = id ? id.trim() : '';
 
@@ -5474,7 +5327,7 @@ export default function App() {
   };
 
   // Advanced Property Master Inventory Form State
-  const [newPropertyForm, setNewPropertyForm] = useState({
+  const [newPropertyForm, setNewPropertyForm] = useState<any>({
     title: '',
     developer: '',
     developer_mobile: '',
@@ -5581,49 +5434,8 @@ export default function App() {
     { id: 'USR-01', username: 'Avishek Das (Super Admin)', full_name: 'Avishek Das', email: 'avishek@swaramayi.info', password: 'Swaramayi@2026', mobile: '+9198490 00001', role: 'SUPER_ADMIN', designation: 'Super Admin', branch_name: 'Head Office (Kolkata)', department: 'Executive Board', team_name: 'Corporate Leadership Squad', manager_name: 'Self', is_active: true, user_status: 'ACTIVE' }
   ]);
 
-  // Authenticated Logged-In User State (Persisted in Session Storage)
-  const [loggedInUser, setLoggedInUser] = useState<any>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = sessionStorage.getItem('swaramayi_logged_in_user_v2');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (parsed && parsed.email) return parsed;
-        }
-      } catch (e) {
-        console.error('Error loading loggedInUser from sessionStorage:', e);
-      }
-    }
-    return {
-      id: 'USR-01',
-      username: 'Avishek Das (Super Admin)',
-      full_name: 'Avishek Das',
-      email: 'avishek@swaramayi.info',
-      mobile: '+91 94323 28947',
-      role: 'SUPER_ADMIN',
-      designation: 'Managing Director & Founder',
-      branch_name: 'Head Office (Kolkata)',
-      department: 'Executive Board',
-      team_name: 'Corporate Leadership Squad',
-      manager_name: 'Self',
-      is_active: true,
-      user_status: 'ACTIVE'
-    };
-  });
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      if (loggedInUser) {
-        try {
-          sessionStorage.setItem('swaramayi_logged_in_user_v2', JSON.stringify(loggedInUser));
-        } catch (e) {
-          console.error('Error saving loggedInUser to sessionStorage:', e);
-        }
-      } else {
-        sessionStorage.removeItem('swaramayi_logged_in_user_v2');
-      }
-    }
-  }, [loggedInUser]);
+  // Authenticated Logged-In User State (Hydrated from MongoDB session /auth/me)
+  const [loggedInUser, setLoggedInUser] = useState<any>(null);
 
   useEffect(() => {
     if (loggedInUser && users && users.length > 0) {
@@ -5648,65 +5460,37 @@ export default function App() {
     }
   }, [loggedInUser]);
 
-  // 2. Active 6 Roles Permission Matrix (with LocalStorage Persistence)
-  const [rolePermissions, setRolePermissions] = useState<any[]>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_role_permissions_v4');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {
-      console.error('Error reading rolePermissions from localStorage:', e);
-    }
-    return [
-      { role_key: 'SUPER_ADMIN', role_code: 'SUPER_ADMIN', role_name: 'OWNER / SUPER ADMIN', data_scope: 'ALL_DATA', view: true, create: true, edit: true, delete: true, export: true, approve: true, price_change: true, owner_change: true, brokerage: true },
-      { role_key: 'ADMIN', role_code: 'ADMIN', role_name: 'ADMIN', data_scope: 'ALL_DATA', view: true, create: true, edit: true, delete: false, export: true, approve: true, price_change: false, owner_change: true, brokerage: false },
-      { role_key: 'BRANCH_MANAGER', role_code: 'BRANCH_MANAGER', role_name: 'BRANCH MANAGER', data_scope: 'OWN_BRANCH', view: true, create: true, edit: true, delete: false, export: true, approve: true, price_change: false, owner_change: false, brokerage: true },
-      { role_key: 'TELECALLER', role_code: 'TELECALLER', role_name: 'TELECALLER', data_scope: 'ASSIGNED_ONLY', view: true, create: true, edit: true, delete: false, export: false, approve: false, price_change: false, owner_change: false, brokerage: false },
-      { role_key: 'PROPERTY_MANAGEMENT', role_code: 'PROPERTY_MANAGEMENT', role_name: 'PROPERTY MANAGEMENT', data_scope: 'ALL_DATA', view: true, create: true, edit: true, delete: false, export: true, approve: false, price_change: true, owner_change: true, brokerage: false },
-      { role_key: 'SALES_MANAGEMENT', role_code: 'SALES_MANAGEMENT', role_name: 'SALES MANAGEMENT', data_scope: 'OWN_TEAM', view: true, create: true, edit: true, delete: false, export: true, approve: false, price_change: false, owner_change: false, brokerage: true },
-      { role_key: 'SALES_EMPLOYEE', role_code: 'SALES_EMPLOYEE', role_name: 'SALES EMPLOYEE', data_scope: 'ASSIGNED_ONLY', view: true, create: true, edit: true, delete: false, export: false, approve: false, price_change: false, owner_change: false, brokerage: false }
-    ];
+  // 2. Active 6 Roles Permission Matrix (Live from MongoDB Atlas, no localStorage)
+  const [rolePermissions, setRolePermissions] = useState<any[]>([
+    { role_key: 'SUPER_ADMIN', role_code: 'SUPER_ADMIN', role_name: 'OWNER / SUPER ADMIN', data_scope: 'ALL_DATA', view: true, create: true, edit: true, delete: true, export: true, approve: true, price_change: true, owner_change: true, brokerage: true },
+    { role_key: 'ADMIN', role_code: 'ADMIN', role_name: 'ADMIN', data_scope: 'ALL_DATA', view: true, create: true, edit: true, delete: false, export: true, approve: true, price_change: false, owner_change: true, brokerage: false },
+    { role_key: 'BRANCH_MANAGER', role_code: 'BRANCH_MANAGER', role_name: 'BRANCH MANAGER', data_scope: 'OWN_BRANCH', view: true, create: true, edit: true, delete: false, export: true, approve: true, price_change: false, owner_change: false, brokerage: true },
+    { role_key: 'TELECALLER', role_code: 'TELECALLER', role_name: 'TELECALLER', data_scope: 'ASSIGNED_ONLY', view: true, create: true, edit: true, delete: false, export: false, approve: false, price_change: false, owner_change: false, brokerage: false },
+    { role_key: 'PROPERTY_MANAGEMENT', role_code: 'PROPERTY_MANAGEMENT', role_name: 'PROPERTY MANAGEMENT', data_scope: 'ALL_DATA', view: true, create: true, edit: true, delete: false, export: true, approve: false, price_change: true, owner_change: true, brokerage: false },
+    { role_key: 'SALES_MANAGEMENT', role_code: 'SALES_MANAGEMENT', role_name: 'SALES MANAGEMENT', data_scope: 'OWN_TEAM', view: true, create: true, edit: true, delete: false, export: true, approve: false, price_change: false, owner_change: false, brokerage: true },
+    { role_key: 'SALES_EMPLOYEE', role_code: 'SALES_EMPLOYEE', role_name: 'SALES EMPLOYEE', data_scope: 'ASSIGNED_ONLY', view: true, create: true, edit: true, delete: false, export: false, approve: false, price_change: false, owner_change: false, brokerage: false }
+  ]);
+
+  // Active Enterprise Roles List (Live from MongoDB Atlas, no localStorage)
+  const [customRoles, setCustomRoles] = useState<any[]>([
+    { key: 'SUPER_ADMIN', name: 'OWNER / SUPER ADMIN', level: 'Level 5 (Highest)', scope: 'Universal All-Data Access', desc: 'Full administrative control, universal read/write/delete rights, emergency lockdown switch, and system configuration governance.', color: '#0284c7', iconName: 'ShieldCheck' },
+    { key: 'ADMIN', name: 'ADMIN', level: 'Level 4 (High)', scope: 'Company-Wide Operations', desc: 'Executive management access to view/create/edit all properties, customer leads, and employee user accounts across branches.', color: '#38bdf8', iconName: 'Shield' },
+    { key: 'BRANCH_MANAGER', name: 'BRANCH MANAGER', level: 'Level 3 (Branch Level)', scope: 'Assigned Branch Data', desc: 'Manages branch inventory, team leaders, site visits, cost sheets, and localized sales performance reporting.', color: '#10b981', iconName: 'Building2' },
+    { key: 'TELECALLER', name: 'TELECALLER', level: 'Level 2 (Executive Desk)', scope: 'Assigned Calling Queue', desc: 'Inbound and outbound customer call logging, requirement profiling, follow-up scheduling, and lead status updates.', color: '#f59e0b', iconName: 'PhoneCall' },
+    { key: 'PROPERTY_MANAGEMENT', name: 'PROPERTY MANAGEMENT', level: 'Level 3 (Inventory Unit)', scope: 'Tower Unit Board & Stock', desc: 'Live tower unit board management, pricing updates, inventory ingestion, floor plan attachments, and amenity tagging.', color: '#ec4899', iconName: 'Building' },
+    { key: 'SALES_MANAGEMENT', name: 'SALES MANAGEMENT', level: 'Level 3 (Sales Unit)', scope: 'Sales Team & Pipeline', desc: 'Oversees 13-stage sales funnel, deal closures, site visit assignments, customer negotiation overrides, and booking sheets.', color: '#8b5cf6', iconName: 'Zap' },
+    { key: 'SALES_EMPLOYEE', name: 'SALES EMPLOYEE', level: 'Level 2 (Executive Desk)', scope: 'Sales team member', desc: 'Property sales execution, customer site visits, lead follow-ups, and negotiation updates.', color: '#06b6d4', iconName: 'Users' }
+  ]);
+
+  const [followups, setFollowups] = useState<any[]>([]);
+  const [parkingStockConfig, setParkingStockConfig] = useState<any>({
+    'Covered Single': { total: 24, price: 300000, label: '🚗 Covered Single Car Slot' },
+    'Covered Tandem': { total: 10, price: 500000, label: '🚗🚗 Covered Tandem (2 Slots)' },
+    'EV Charging': { total: 6, price: 450000, label: '⚡ EV Fast Charging Slot' },
+    'Open Surface': { total: 15, price: 150000, label: '🅿️ Open / Surface Parking' },
+    'Mechanical Stacker': { total: 8, price: 200000, label: '🏗️ Mechanical Stacker Slot' }
   });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('swaramayi_role_permissions_v4', JSON.stringify(rolePermissions));
-    } catch (e) {
-      console.error('Error saving rolePermissions to localStorage:', e);
-    }
-  }, [rolePermissions]);
-
-  // Active Enterprise Roles List (with LocalStorage Persistence)
-  const [customRoles, setCustomRoles] = useState<any[]>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_custom_roles_v4');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {
-      console.error('Error reading customRoles from localStorage:', e);
-    }
-    return [
-      { key: 'SUPER_ADMIN', name: 'OWNER / SUPER ADMIN', level: 'Level 5 (Highest)', scope: 'Universal All-Data Access', desc: 'Full administrative control, universal read/write/delete rights, emergency lockdown switch, and system configuration governance.', color: '#0284c7', iconName: 'ShieldCheck' },
-      { key: 'ADMIN', name: 'ADMIN', level: 'Level 4 (High)', scope: 'Company-Wide Operations', desc: 'Executive management access to view/create/edit all properties, customer leads, and employee user accounts across branches.', color: '#38bdf8', iconName: 'Shield' },
-      { key: 'BRANCH_MANAGER', name: 'BRANCH MANAGER', level: 'Level 3 (Branch Level)', scope: 'Assigned Branch Data', desc: 'Manages branch inventory, team leaders, site visits, cost sheets, and localized sales performance reporting.', color: '#10b981', iconName: 'Building2' },
-      { key: 'TELECALLER', name: 'TELECALLER', level: 'Level 2 (Executive Desk)', scope: 'Assigned Calling Queue', desc: 'Inbound and outbound customer call logging, requirement profiling, follow-up scheduling, and lead status updates.', color: '#f59e0b', iconName: 'PhoneCall' },
-      { key: 'PROPERTY_MANAGEMENT', name: 'PROPERTY MANAGEMENT', level: 'Level 3 (Inventory Unit)', scope: 'Tower Unit Board & Stock', desc: 'Live tower unit board management, pricing updates, inventory ingestion, floor plan attachments, and amenity tagging.', color: '#ec4899', iconName: 'Building' },
-      { key: 'SALES_MANAGEMENT', name: 'SALES MANAGEMENT', level: 'Level 3 (Sales Unit)', scope: 'Sales Team & Pipeline', desc: 'Oversees 13-stage sales funnel, deal closures, site visit assignments, customer negotiation overrides, and booking sheets.', color: '#8b5cf6', iconName: 'Zap' },
-      { key: 'SALES_EMPLOYEE', name: 'SALES EMPLOYEE', level: 'Level 2 (Executive Desk)', scope: 'Sales team member', desc: 'Property sales execution, customer site visits, lead follow-ups, and negotiation updates.', color: '#06b6d4', iconName: 'Users' }
-    ];
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('swaramayi_custom_roles_v4', JSON.stringify(customRoles));
-    } catch (e) {
-      console.error('Error saving customRoles to localStorage:', e);
-    }
-  }, [customRoles]);
+  const [projectParkingStockMap, setProjectParkingStockMap] = useState<Record<string, any>>({});
 
   // Enterprise Branches List (Live from MongoDB Atlas)
   const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
@@ -5772,7 +5556,7 @@ export default function App() {
   };
 
   // 5. Property Units Inventory
-  const [propertyUnits, setPropertyUnits] = useState([]);
+  const [propertyUnits, setPropertyUnits] = useState<any[]>([]);
 
   // Helper function to deduplicate customer objects strictly by customer number, mobile, id, or name
   const dedupeCustomerList = (list: any[]) => {
@@ -6107,9 +5891,9 @@ export default function App() {
 
     fetch(purgeUrl, {
       method: 'POST',
+      credentials: 'include',
       headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${localStorage.getItem('swaramayi_token') || ''}`
+        'Content-Type': 'application/json'
       },
       body: JSON.stringify({ item })
     }).catch(err => console.warn('Direct MongoDB Purge API Error:', err));
@@ -6159,9 +5943,9 @@ export default function App() {
 
     fetch(purgeAllUrl, {
       method: 'POST',
+      credentials: 'include',
       headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${localStorage.getItem('swaramayi_token') || ''}`
+        'Content-Type': 'application/json'
       },
       body: JSON.stringify({ items: itemsToPurge })
     }).catch(err => console.warn('Direct MongoDB Purge All API Error:', err));
@@ -6379,9 +6163,9 @@ export default function App() {
 
     fetch(purgeAllUrl, {
       method: 'POST',
+      credentials: 'include',
       headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${localStorage.getItem('swaramayi_token') || ''}`
+        'Content-Type': 'application/json'
       },
       body: JSON.stringify({ items: itemsToPurge })
     }).catch(err => console.warn('Direct MongoDB Purge All API Error:', err));
@@ -6394,7 +6178,7 @@ export default function App() {
   const [leadSourceFilter, setLeadSourceFilter] = useState<string>('ALL');
   const [leadPriorityFilter, setLeadPriorityFilter] = useState<string>('ALL');
   const [leadStatusFilter, setLeadStatusFilter] = useState<string>('ALL');
-  const [leadViewMode, setLeadViewMode] = useState<'inbox' | 'calendar' | 'analytics'>('inbox');
+  const [leadViewMode, setLeadViewMode] = useState<'inbox' | 'pipeline' | 'calendar' | 'analytics'>('inbox');
   const [showExportCsvMenu, setShowExportCsvMenu] = useState<boolean>(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
 
@@ -6430,7 +6214,7 @@ export default function App() {
   const [transferLeadForm, setTransferLeadForm] = useState({ newOwnerId: 'USR-07', reason: '' });
 
   // New Lead Form State with Duplicate Protection
-  const [newLeadForm, setNewLeadForm] = useState({
+  const [newLeadForm, setNewLeadForm] = useState<any>({
     customer_name: '',
     mobile: '',
     alternate_mobile: '',
@@ -6460,30 +6244,9 @@ export default function App() {
   const [followupTime, setFollowupTime] = useState<string>('11:00');
   const [followupRemarks, setFollowupRemarks] = useState<string>('');
 
-  const [systemNotifications, setSystemNotifications] = useState<any[]>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_notifications_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.filter((n: any) => n.id !== 'NOTIF-SEED-1' && n.customer_name !== 'Bishwajit Pandey');
-        }
-      }
-    } catch (e) {
-      console.error('Error reading notifications from localStorage:', e);
-    }
-    return [];
-  });
+  const [systemNotifications, setSystemNotifications] = useState<any[]>([]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('swaramayi_notifications_v1', JSON.stringify(systemNotifications));
-    } catch (e) {
-      console.error('Error saving notifications to localStorage:', e);
-    }
-  }, [systemNotifications]);
-
-  const uniqueNotifications = useMemo(() => {
+  const uniqueNotifications = useMemo<any[]>(() => {
     const list: any[] = (systemNotifications || []).filter((n: any) => n.id !== 'NOTIF-SEED-1' && n.customer_name !== 'Bishwajit Pandey');
     const todayStr = new Date().toISOString().split('T')[0];
 
@@ -6545,31 +6308,12 @@ export default function App() {
           map.set(key, item);
         }
         return map;
-      }, new Map()).values()
+      }, new Map<string, any>()).values()
     );
   }, [systemNotifications, customers, scheduledVisits]);
 
-  // Master Cost Sheet Shares State (WITH LOCALSTORAGE PERSISTENCE)
-  const [costSheetShares, setCostSheetShares] = useState<any[]>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_cost_sheet_shares_v4_clean');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch (e) {
-      console.error('Error reading cost sheet shares from localStorage:', e);
-    }
-    return [];
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('swaramayi_cost_sheet_shares_v4_clean', JSON.stringify(costSheetShares));
-    } catch (e) {
-      console.error('Error saving cost sheet shares to localStorage:', e);
-    }
-  }, [costSheetShares]);
+  // Master Cost Sheet Shares State (Live from MongoDB Atlas, no localStorage)
+  const [costSheetShares, setCostSheetShares] = useState<any[]>([]);
 
   // --------------------------------------------------------------------------
   // INDIVIDUAL PROPERTY COST SHEET MASTER STATE & MODALS CONTROL
@@ -6586,6 +6330,9 @@ export default function App() {
   const [showRevisionModal, setShowRevisionModal] = useState<{
     open: boolean;
     costSheet: any;
+    customerName?: string;
+    customerMobile?: string;
+    customerEmail?: string;
     revBasePrice: number;
     revFloorRise: number;
     revPlc: number;
@@ -6593,11 +6340,14 @@ export default function App() {
     revClub: number;
     revMaintenance: number;
     revInfraLegal: number;
+    revBrokeragePct?: number;
+    revBrokerage?: number;
     revDiscount: number;
     revGstPct: number;
     revStampDutyPct: number;
     revRegPct: number;
     revUnitNotes: string;
+    status?: string;
     reason: string;
   } | null>(null);
 
@@ -6782,6 +6532,61 @@ export default function App() {
     };
   };
 
+  const formatFloorOrdinal = (raw: any): string => {
+    const s = String(raw ?? '').trim();
+    if (!s || s.toUpperCase() === 'N/A') return '';
+    if (/^\d+$/.test(s)) {
+      const n = parseInt(s, 10);
+      const mod100 = n % 100;
+      const suffix = (mod100 >= 11 && mod100 <= 13) ? 'th'
+        : (n % 10 === 1 ? 'st' : (n % 10 === 2 ? 'nd' : (n % 10 === 3 ? 'rd' : 'th')));
+      return `${n}${suffix} Floor`;
+    }
+    return s;
+  };
+
+  const formatCostSheetTowerUnit = (propObj: any, matchedProp?: any, includeFacing: boolean = false): string => {
+    const dedupeParts = (val: string) => {
+      const seen = new Set<string>();
+      return val.split(',').map(p => p.trim()).filter(p => {
+        if (!p) return false;
+        const key = p.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).join(', ');
+    };
+
+    const explicit = propObj?.towerUnit || propObj?.unitNo;
+    if (explicit && String(explicit).trim() && String(explicit).trim().toUpperCase() !== 'N/A') {
+      return dedupeParts(String(explicit));
+    }
+    if (propObj?.unitNumber && String(propObj.unitNumber).includes(',')) {
+      return dedupeParts(String(propObj.unitNumber));
+    }
+
+    const rawTower = String(propObj?.tower || propObj?.tower_block || matchedProp?.tower_block || matchedProp?.tower || propObj?.block || matchedProp?.block || '').trim();
+    const towerStr = rawTower && rawTower.toUpperCase() !== 'N/A'
+      ? ((/tower|block|wing|phase/i.test(rawTower) || rawTower.length > 4) ? rawTower : `Tower ${rawTower}`)
+      : '';
+
+    const floorStr = formatFloorOrdinal(
+      propObj?.floor || propObj?.floor_num || propObj?.floor_number || propObj?.unit_floor ||
+      matchedProp?.floor_num || matchedProp?.floor_number || matchedProp?.floor || matchedProp?.unit_floor || ''
+    );
+
+    const rawUnit = String(propObj?.unitNumber || propObj?.unit || propObj?.unit_number || propObj?.unit_no || matchedProp?.unit_number || matchedProp?.unit || matchedProp?.unit_no || '').trim();
+    const unitStr = rawUnit && rawUnit.toUpperCase() !== 'N/A'
+      ? (/unit|flat|shop|plot|villa/i.test(rawUnit) ? rawUnit : `Unit ${rawUnit}`)
+      : '';
+
+    const rawFacing = includeFacing ? String(propObj?.facing || matchedProp?.facing || '').trim() : '';
+    const facingStr = rawFacing && rawFacing.toUpperCase() !== 'N/A' ? rawFacing : '';
+
+    const parts = [towerStr, floorStr, unitStr, facingStr].filter(Boolean);
+    return parts.length > 0 ? dedupeParts(parts.join(', ')) : 'N/A';
+  };
+
   const handleOpenRevisionModal = (costSheet: any) => {
     const ps = costSheet.pricingSnapshot || {};
     const propSnap = costSheet.propertySnapshot || {};
@@ -6791,53 +6596,65 @@ export default function App() {
     const propCode = costSheet.propertyCode || propSnap.propertyCode || costSheet.propertyId;
     const matchedProp = properties.find((p: any) => p.property_code === propCode || p.id === propCode);
     
-    // Base Price: use matchedProp base/final price or stored snapshot
-    const basePrice = matchedProp
-      ? parsePriceToNumeric(matchedProp.final_price || matchedProp.base_price)
-      : (ps.basePrice || parsePriceToNumeric(pBreakup.basePriceStr) || 4426500);
+    // Base Price: prioritize saved cost sheet snapshot (preserves prior edits), fallback to formatted breakup / matchedProp
+    const basePrice = ps.basePrice !== undefined
+      ? ps.basePrice
+      : (parsePriceToNumeric(pBreakup.basePriceStr) || (matchedProp ? parsePriceToNumeric(matchedProp.final_price || matchedProp.base_price) : 0));
 
-    // Floor Rise: check if explicitly defined on matchedProp or stored snapshot string
-    const floorRise = (matchedProp && (matchedProp.floor_rise !== undefined || matchedProp.floorRise !== undefined))
-      ? parsePriceToNumeric(matchedProp.floor_rise || matchedProp.floorRise)
-      : (pBreakup.floorRiseStr && pBreakup.floorRiseStr !== 'N/A' && pBreakup.floorRiseStr !== '₹0' ? parsePriceToNumeric(pBreakup.floorRiseStr) : 0);
+    // Floor Rise
+    const floorRise = ps.floorRise !== undefined
+      ? ps.floorRise
+      : (pBreakup.floorRiseStr && pBreakup.floorRiseStr !== 'N/A' && pBreakup.floorRiseStr !== '₹0'
+          ? parsePriceToNumeric(pBreakup.floorRiseStr)
+          : parsePriceToNumeric(matchedProp?.floor_rise_charge ?? matchedProp?.floor_rise ?? matchedProp?.floorRise ?? 0));
 
-    // PLC: check if explicitly defined on matchedProp or stored snapshot string
-    const plc = (matchedProp && (matchedProp.plc !== undefined || matchedProp.plc_charge !== undefined))
-      ? parsePriceToNumeric(matchedProp.plc || matchedProp.plc_charge)
-      : (pBreakup.plcStr && pBreakup.plcStr !== 'N/A' && pBreakup.plcStr !== '₹0' ? parsePriceToNumeric(pBreakup.plcStr) : 0);
+    // PLC
+    const plc = ps.plc !== undefined
+      ? ps.plc
+      : (pBreakup.plcStr && pBreakup.plcStr !== 'N/A' && pBreakup.plcStr !== '₹0'
+          ? parsePriceToNumeric(pBreakup.plcStr)
+          : parsePriceToNumeric(matchedProp?.plc_charge ?? matchedProp?.plc ?? 0));
 
-    // Parking: check if explicitly defined on matchedProp or stored snapshot string
-    const parkingCharge = (matchedProp && (matchedProp.parking_charge !== undefined || matchedProp.parkingCharge !== undefined))
-      ? parsePriceToNumeric(matchedProp.parking_charge || matchedProp.parkingCharge)
-      : (pBreakup.parkingStr && pBreakup.parkingStr !== 'N/A' && pBreakup.parkingStr !== '₹0' ? parsePriceToNumeric(pBreakup.parkingStr) : 0);
+    // Parking
+    const parkingCharge = ps.parkingCharge !== undefined
+      ? ps.parkingCharge
+      : (pBreakup.parkingStr && pBreakup.parkingStr !== 'N/A' && pBreakup.parkingStr !== '₹0'
+          ? parsePriceToNumeric(pBreakup.parkingStr)
+          : parsePriceToNumeric(matchedProp?.parking_price ?? matchedProp?.parking_charge ?? matchedProp?.parkingCharge ?? 0));
 
-    // Clubhouse: check if explicitly defined on matchedProp or stored snapshot string
-    const clubCharge = (matchedProp && (matchedProp.club_charge !== undefined || matchedProp.clubhouse_fee !== undefined))
-      ? parsePriceToNumeric(matchedProp.club_charge || matchedProp.clubhouse_fee)
-      : (pBreakup.clubStr && pBreakup.clubStr !== 'N/A' && pBreakup.clubStr !== '₹0' ? parsePriceToNumeric(pBreakup.clubStr) : 0);
+    // Clubhouse
+    const clubCharge = ps.clubCharge !== undefined
+      ? ps.clubCharge
+      : (pBreakup.clubStr && pBreakup.clubStr !== 'N/A' && pBreakup.clubStr !== '₹0'
+          ? parsePriceToNumeric(pBreakup.clubStr)
+          : parsePriceToNumeric(matchedProp?.amenity_charges ?? matchedProp?.club_charge ?? matchedProp?.clubhouse_fee ?? 0));
 
-    // Maintenance: check if explicitly defined on matchedProp or stored snapshot string
-    const maintenance = (matchedProp && (matchedProp.maintenance !== undefined || matchedProp.maintenance_annual !== undefined))
-      ? parsePriceToNumeric(matchedProp.maintenance || matchedProp.maintenance_annual)
-      : (pBreakup.maintenanceStr && pBreakup.maintenanceStr !== 'N/A' && pBreakup.maintenanceStr !== '₹0' ? parsePriceToNumeric(pBreakup.maintenanceStr) : 0);
+    // Maintenance
+    const maintenance = ps.maintenance !== undefined
+      ? ps.maintenance
+      : (pBreakup.maintenanceStr && pBreakup.maintenanceStr !== 'N/A' && pBreakup.maintenanceStr !== '₹0'
+          ? parsePriceToNumeric(pBreakup.maintenanceStr)
+          : parsePriceToNumeric(matchedProp?.advance_maintenance_charge ?? matchedProp?.maintenance_monthly ?? matchedProp?.maintenance ?? matchedProp?.maintenance_annual ?? 0));
 
-    // Infra & Legal: check if explicitly defined on matchedProp or stored snapshot string
-    const infraLegal = (matchedProp && (matchedProp.infra_legal_fees !== undefined || matchedProp.infrastructure_charge !== undefined))
-      ? parsePriceToNumeric(matchedProp.infra_legal_fees || matchedProp.infrastructure_charge)
-      : (pBreakup.infrastructureStr && pBreakup.infrastructureStr !== 'N/A' && pBreakup.infrastructureStr !== '₹0' ? parsePriceToNumeric(pBreakup.infrastructureStr) : 0);
+    // Infra & Legal
+    const infraLegal = (ps.infrastructureCharge !== undefined || ps.legalCharge !== undefined)
+      ? ((ps.infrastructureCharge || 0) + (ps.legalCharge || 0))
+      : (pBreakup.infrastructureStr && pBreakup.infrastructureStr !== 'N/A' && pBreakup.infrastructureStr !== '₹0'
+          ? parsePriceToNumeric(pBreakup.infrastructureStr)
+          : parsePriceToNumeric(matchedProp?.legal_doc_charge ?? matchedProp?.infra_legal_fees ?? matchedProp?.infrastructure_charge ?? 0));
 
     const brokeragePct = ps.brokeragePct !== undefined ? ps.brokeragePct : (matchedProp?.brokerage_pct !== undefined ? parsePct(matchedProp.brokerage_pct, 0) : 0);
-    const brokerage = brokeragePct === 0 ? 0 : ((matchedProp && (matchedProp.brokerage_charge !== undefined || matchedProp.brokerage !== undefined))
-      ? parsePriceToNumeric(matchedProp.brokerage_charge || matchedProp.brokerage)
-      : (ps.brokerageCharge || (pBreakup.brokerageStr && pBreakup.brokerageStr !== 'N/A' && !pBreakup.brokerageStr.includes('Zero') ? parsePriceToNumeric(pBreakup.brokerageStr) : 0)));
+    const brokerage = brokeragePct === 0 ? 0 : (ps.brokerageCharge !== undefined
+      ? ps.brokerageCharge
+      : ((matchedProp && (matchedProp.brokerage_charge !== undefined || matchedProp.brokerage !== undefined))
+          ? parsePriceToNumeric(matchedProp.brokerage_charge || matchedProp.brokerage)
+          : (pBreakup.brokerageStr && pBreakup.brokerageStr !== 'N/A' && !pBreakup.brokerageStr.includes('Zero') ? parsePriceToNumeric(pBreakup.brokerageStr) : 0)));
 
     const discountAmount = ps.discountAmount !== undefined && ps.discountAmount > 0
       ? ps.discountAmount
       : (pBreakup.discountStr && pBreakup.discountStr !== 'N/A' ? parsePriceToNumeric(pBreakup.discountStr) : 0);
 
-    const unitNotes = propSnap.unitNumber
-      ? `${propSnap.unitNumber}${propSnap.floor ? ', ' + propSnap.floor : ''}${propSnap.facing ? ', ' + propSnap.facing : ''}`
-      : (matchedProp ? `${matchedProp.unit || 'A-504'}, ${matchedProp.floor ? matchedProp.floor + 'th Floor' : '5th Floor'}, ${matchedProp.facing || 'East Facing'}` : 'A-504, 5th Floor, EAST');
+    const unitNotes = formatCostSheetTowerUnit(propSnap, matchedProp, true);
 
     const gstPct = ps.gstPct !== undefined ? ps.gstPct : (basePrice < 4500000 ? 1 : 5);
 
@@ -6866,86 +6683,8 @@ export default function App() {
     });
   };
 
-  // Master Individual Cost Sheets Array with LocalStorage Persistence
-  const [individualCostSheets, setIndividualCostSheets] = useState<any[]>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_indiv_cost_sheets_v7_clean');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.map((cs: any) => {
-            if (!cs) return cs;
-            const ps = cs.pricingSnapshot || {};
-            const propSnap = cs.propertySnapshot || {};
-            const pBreakup = cs.formattedPriceBreakup || {};
-            const baseNum = ps.basePrice || (pBreakup.basePriceStr ? parseFloat(String(pBreakup.basePriceStr).replace(/,/g, '').replace(/[^\d.]/g, '')) : 0) || cs.base_price || 0;
-            const superNum = parseFloat(String(propSnap.superBuiltupArea || propSnap.super_builtup_area || propSnap.builtupArea || propSnap.carpetArea || '').replace(/,/g, '').replace(/[^\d.]/g, '')) || 0;
-            const correctRate = (baseNum > 0 && superNum > 0) ? Math.round(baseNum / superNum) : (ps.ratePerSqft || 0);
-            const correctRateStr = correctRate > 0 ? `₹${correctRate.toLocaleString('en-IN')}/Sq.Ft.` : (pBreakup.ratePerSqftStr || 'N/A');
-
-            const floorNum = ps.floorRise !== undefined ? ps.floorRise : parsePriceToNumeric(pBreakup.floorRiseStr || 0);
-            const plcNum = ps.plc !== undefined ? ps.plc : parsePriceToNumeric(pBreakup.plcStr || 0);
-            const parkNum = ps.parkingCharge !== undefined ? ps.parkingCharge : parsePriceToNumeric(pBreakup.parkingStr || 0);
-            const clubNum = ps.clubCharge !== undefined ? ps.clubCharge : parsePriceToNumeric(pBreakup.clubStr || 0);
-            const maintNum = ps.maintenance !== undefined ? ps.maintenance : parsePriceToNumeric(pBreakup.maintenanceStr || 0);
-            const infraNum = ps.infrastructureCharge !== undefined ? ps.infrastructureCharge : parsePriceToNumeric(pBreakup.infrastructureStr || 0);
-            const discNum = ps.discountAmount !== undefined ? ps.discountAmount : parsePriceToNumeric(pBreakup.discountStr || 0);
-
-            const calculatedSubtotal = Math.max(0, (baseNum + floorNum + plcNum + parkNum + clubNum + maintNum + infraNum) - discNum);
-            const subtotalBeforeTax = ps.subtotalBeforeTax || calculatedSubtotal || baseNum;
-
-            const gstPct = ps.gstPct !== undefined ? ps.gstPct : 0;
-            const stampDutyPct = ps.stampDutyPct !== undefined ? ps.stampDutyPct : 5;
-            const registrationPct = ps.registrationPct !== undefined ? ps.registrationPct : 1;
-            const brokFee = ps.brokerageCharge !== undefined ? ps.brokerageCharge : 0;
-
-            const gstAmt = subtotalBeforeTax > 0 ? Math.round(subtotalBeforeTax * (gstPct / 100)) : 0;
-            const stampDutyAmt = subtotalBeforeTax > 0 ? Math.round(subtotalBeforeTax * (stampDutyPct / 100)) : 0;
-            const regAmt = subtotalBeforeTax > 0 ? Math.round(subtotalBeforeTax * (registrationPct / 100)) : 0;
-            const totalCost = subtotalBeforeTax + gstAmt + stampDutyAmt + regAmt + brokFee;
-
-            return {
-              ...cs,
-              pricingSnapshot: {
-                ...ps,
-                basePrice: baseNum,
-                ratePerSqft: correctRate,
-                subtotalBeforeTax: subtotalBeforeTax,
-                gstPct: gstPct,
-                gstAmount: gstAmt,
-                stampDutyPct: stampDutyPct,
-                stampDutyAmount: stampDutyAmt,
-                registrationPct: registrationPct,
-                registrationAmount: regAmt,
-                totalEstimatedCost: totalCost
-              },
-              formattedPriceBreakup: {
-                ...pBreakup,
-                ratePerSqftStr: correctRateStr,
-                subtotalStr: formatIndianRupees(subtotalBeforeTax),
-                gstStr: gstAmt > 0 ? `${formatIndianRupees(gstAmt)} (${gstPct}%)` : `₹0 (${gstPct}%)`,
-                stampDutyStr: stampDutyAmt > 0 ? `${formatIndianRupees(stampDutyAmt)} (${stampDutyPct}%)` : `₹0 (${stampDutyPct}%)`,
-                registrationStr: regAmt > 0 ? `${formatIndianRupees(regAmt)} (${registrationPct}%)` : `₹0 (${registrationPct}%)`,
-                totalEstimatedCostStr: formatIndianRupees(totalCost)
-              }
-            };
-          });
-        }
-      }
-    } catch (e) {
-      console.error('Error reading individual cost sheets from localStorage:', e);
-    }
-
-    return [];
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(individualCostSheets));
-    } catch (e) {
-      console.error('Error saving individual cost sheets to localStorage:', e);
-    }
-  }, [individualCostSheets]);
+  // Master Individual Cost Sheets Array (Live from MongoDB Atlas, no localStorage cache)
+  const [individualCostSheets, setIndividualCostSheets] = useState<any[]>([]);
 
   const downloadCostSheetPDF = (costSheet: any) => {
     if (!costSheet) return;
@@ -7018,9 +6757,6 @@ export default function App() {
 
     setIndividualCostSheets((prev: any[]) => {
       const updated = prev.map(c => c.costSheetId === costSheet.costSheetId ? { ...c, status: 'SENT_TO_CUSTOMER' } : c);
-      try {
-        localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(updated));
-      } catch (e) {}
       if (syncAllToMongoDB) {
         syncAllToMongoDB({ cost_sheets: updated });
       }
@@ -7071,23 +6807,8 @@ export default function App() {
       }
     });
 
-    const currentMax = numbers.length > 0 ? Math.max(...numbers) : 0;
-    try {
-      const savedWatermark = localStorage.getItem('swaramayi_max_costsheet_seq');
-      if (savedWatermark) {
-        const val = parseInt(savedWatermark, 10);
-        if (!isNaN(val) && val > 0 && val <= currentMax + 3) {
-          numbers.push(val);
-        }
-      }
-    } catch (e) {}
-
     const maxVal = numbers.length > 0 ? Math.max(...numbers) : 0;
     const nextVal = maxVal + 1 + offset;
-
-    try {
-      localStorage.setItem('swaramayi_max_costsheet_seq', String(nextVal));
-    } catch (e) {}
 
     return `COST-SHEET-2026-${String(nextVal).padStart(6, '0')}`;
   };
@@ -7119,6 +6840,28 @@ export default function App() {
     const radiusVal = matchingReq?.radiusKm || matchingReq?.radius_km || selectedCust?.radius_km || selectedCust?.radiusKm || 2;
     const possVal = prop?.possession_status || matchingReq?.possessionStatus || 'Ready to Move';
 
+    const linkedCust = (customers || []).find((c: any) =>
+      (c.customer_number && custId && c.customer_number === custId) ||
+      (cleanMob && cleanMob.length >= 7 && c.mobile && String(c.mobile).replace(/\D/g, '') === cleanMob)
+    );
+    const custForMatch = {
+      ...(linkedCust || {}),
+      ...(selectedCust || {}),
+      ...(matchingReq || {}),
+      carpet_area_min: matchingReq?.carpet_area_min || matchingReq?.super_builtup_area_min || selectedCust?.carpet_area_min || linkedCust?.carpet_area_min,
+      carpet_area_max: matchingReq?.carpet_area_max || matchingReq?.super_builtup_area_max || selectedCust?.carpet_area_max || linkedCust?.carpet_area_max,
+      super_builtup_area_min: matchingReq?.super_builtup_area_min || matchingReq?.carpet_area_min || selectedCust?.super_builtup_area_min || linkedCust?.super_builtup_area_min,
+      super_builtup_area_max: matchingReq?.super_builtup_area_max || matchingReq?.carpet_area_max || selectedCust?.super_builtup_area_max || linkedCust?.super_builtup_area_max,
+      avoided_floors: matchingReq?.avoided_floors || matchingReq?.non_preferred_floor || selectedCust?.avoided_floors || linkedCust?.avoided_floors,
+      preferred_floors: matchingReq?.preferred_floors || matchingReq?.floor_pref || selectedCust?.preferred_floors || linkedCust?.preferred_floors
+    };
+    const computedMatch = (matchingReq || selectedCust || linkedCust) && typeof calculatePropertyMatchScore === 'function'
+      ? calculatePropertyMatchScore(custForMatch, prop)
+      : null;
+    const resolvedMatchScore = (typeof prop.matchTotal === 'number' && prop.matchTotal > 0)
+      ? prop.matchTotal
+      : (computedMatch && typeof computedMatch.total === 'number' && computedMatch.total > 0 ? computedMatch.total : 85);
+
     return {
       id: costSheetId,
       costSheetId: costSheetId,
@@ -7126,6 +6869,7 @@ export default function App() {
       versionNumber: versionNum,
       customerId: custId,
       matchId: matchId,
+      matchScore: resolvedMatchScore,
       propertyId: prop.id || propCode,
       propertyCode: propCode,
       status: 'GENERATED',
@@ -7149,10 +6893,16 @@ export default function App() {
         latitude: prop.latitude || '22.722361° N',
         longitude: prop.longitude || '88.493403° E',
         bhk: prop.configuration || '3BHK',
-        floor: prop.floor ? (String(prop.floor).toLowerCase().includes('floor') ? String(prop.floor) : `${prop.floor}th Floor`) : (prop.floor_no ? (String(prop.floor_no).toLowerCase().includes('floor') ? String(prop.floor_no) : `${prop.floor_no}th Floor`) : (prop.unit_floor ? String(prop.unit_floor) : '')),
+        floor: formatFloorOrdinal(prop.floor_num || prop.floor_number || prop.floor || prop.floor_no || prop.unit_floor || ''),
         tower: prop.tower || prop.tower_block || '',
         block: prop.block || '',
         unitNumber: prop.unit || prop.unit_number || prop.unit_no || '',
+        towerUnit: formatCostSheetTowerUnit({
+          tower: prop.tower || prop.tower_block || '',
+          block: prop.block || '',
+          floor: formatFloorOrdinal(prop.floor_num || prop.floor_number || prop.floor || prop.floor_no || prop.unit_floor || ''),
+          unitNumber: prop.unit || prop.unit_number || prop.unit_no || ''
+        }, prop),
         carpetArea: prop.carpet_area ? (typeof prop.carpet_area === 'number' ? `${prop.carpet_area.toLocaleString('en-IN')} Sq.Ft.` : String(prop.carpet_area)) : `${Math.round(parseSqftToNumeric(prop.super_builtup_area || prop.builtup_area || 1200) * 0.78).toLocaleString('en-IN')} Sq.Ft.`,
         builtupArea: prop.builtup_area ? (typeof prop.builtup_area === 'number' ? `${prop.builtup_area.toLocaleString('en-IN')} Sq.Ft.` : String(prop.builtup_area)) : `${parseSqftToNumeric(prop.super_builtup_area || 1200).toLocaleString('en-IN')} Sq.Ft.`,
         superBuiltupArea: prop.super_builtup_area ? (typeof prop.super_builtup_area === 'number' ? `${prop.super_builtup_area.toLocaleString('en-IN')} Sq.Ft.` : String(prop.super_builtup_area)) : `${parseSqftToNumeric(prop.carpet_area || 1200).toLocaleString('en-IN')} Sq.Ft.`,
@@ -7166,25 +6916,50 @@ export default function App() {
         ratePerSqft: calculated.ratePerSqftStr
       },
 
-      customerSnapshot: {
-        customerId: custId,
-        customerName: matchingReq?.customerName || selectedCust?.name || selectedCust?.full_name || 'Customer',
-        mobile: matchingReq?.mobile || selectedCust?.mobile || '',
-        alternateMobile: matchingReq?.alternateMobile || '',
-        email: matchingReq?.email || selectedCust?.email || `${(matchingReq?.customerName || selectedCust?.name || 'customer').toLowerCase().replace(/\s+/g, '.')}@gmail.com`,
-        address: matchingReq?.preferredArea ? `${matchingReq.preferredArea}, Kolkata` : 'Kolkata, West Bengal',
-        preferredLocation: matchingReq?.preferredArea || prop?.locality || 'Barasat, Kolkata',
-        preferredBhk: matchingReq?.configuration || prop?.configuration || '2BHK',
-        budget: matchingReq?.budget || '₹25,00,000 - ₹50,00,000',
-        purpose: matchingReq?.purpose || 'Self / End Use',
-        assignedSalesperson: matchingReq?.assignedExecutive || selectedCust?.assigned_salesperson || selectedCust?.assigned_to || (users[0]?.full_name ? `${users[0].full_name} (${users[0].role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'})` : 'Avishek Das (Super Admin)')
-      },
+      customerSnapshot: (() => {
+        const formatBudgetDisplay = (obj: any): string => {
+          if (!obj) return '';
+          if (obj.budgetRange && String(obj.budgetRange).trim()) return String(obj.budgetRange).trim();
+          if (obj.budget && String(obj.budget).trim()) return String(obj.budget).trim();
+          const bMin = obj.budget_min;
+          const bMax = obj.budget_max;
+          if (bMin || bMax) {
+            const minUnit = obj.budget_min_unit || obj.budget_unit || 'Lakhs';
+            const maxUnit = obj.budget_max_unit || obj.budget_unit || 'Lakhs';
+            if (bMin && bMax) {
+              return minUnit === maxUnit ? `₹${bMin} – ₹${bMax} ${maxUnit}` : `₹${bMin} ${minUnit} – ₹${bMax} ${maxUnit}`;
+            }
+            return `₹${bMin || bMax} ${bMin ? minUnit : maxUnit}`;
+          }
+          return '';
+        };
+        const resolvedBudget = formatBudgetDisplay(matchingReq) || formatBudgetDisplay(linkedCust) || formatBudgetDisplay(selectedCust) || 'As per Requirement';
+        const resolvedPurpose = matchingReq?.transactionType || matchingReq?.requirementType || matchingReq?.purpose || prop?.transaction_type || linkedCust?.purpose || selectedCust?.purpose || 'Buy / Outright Purchase';
+        const resolvedRequirement = matchingReq?.requirement || `${displayBhkVal} (${String(resolvedPurpose).toUpperCase()})`;
+        const resolvedPrefLoc = matchingReq?.preferredArea || linkedCust?.preferred_location || selectedCust?.preferred_location || prop?.locality || '';
+
+        return {
+          customerId: custId,
+          customerName: matchingReq?.customerName || selectedCust?.name || selectedCust?.full_name || linkedCust?.full_name || 'Customer',
+          mobile: matchingReq?.mobile || selectedCust?.mobile || linkedCust?.mobile || '',
+          alternateMobile: matchingReq?.alternateMobile || linkedCust?.alternate_mobile || '',
+          email: matchingReq?.email || selectedCust?.email || linkedCust?.email || `${(matchingReq?.customerName || selectedCust?.name || 'customer').toLowerCase().replace(/\s+/g, '.')}@gmail.com`,
+          address: resolvedPrefLoc ? `${resolvedPrefLoc}, Kolkata` : 'Kolkata, West Bengal',
+          preferredLocation: resolvedPrefLoc || prop?.locality || 'Kolkata',
+          preferredBhk: displayBhkVal,
+          budget: resolvedBudget,
+          budgetRange: resolvedBudget,
+          requirement: resolvedRequirement,
+          purpose: resolvedPurpose,
+          assignedSalesperson: matchingReq?.assignedExecutive || selectedCust?.assigned_salesperson || selectedCust?.assigned_to || (users[0]?.full_name ? `${users[0].full_name} (${users[0].role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'})` : 'Avishek Das (Super Admin)')
+        };
+      })(),
 
       matchSnapshot: {
         matchId: matchId,
         matchDate: matchingReq?.date || new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-        matchScore: prop.matchTotal || 85,
-        matchRank: 'Top Recommended Match',
+        matchScore: resolvedMatchScore,
+        matchRank: resolvedMatchScore >= 90 ? 'Top Recommended Match' : (resolvedMatchScore >= 75 ? 'High Compatibility Match' : 'Qualified Match'),
         radiusKm: radiusVal,
         matchFactors: [
           '✓ Preferred Location',
@@ -7205,6 +6980,7 @@ export default function App() {
         maintenance: calculated.maintenanceNum,
         infrastructureCharge: calculated.infraNum,
         legalCharge: calculated.infraNum,
+        lawyerCharge: parsePriceToNumeric(prop.lawyer_charge || prop.lawyer_fee || prop.legal_verification_charge || 0),
         documentationCharge: 5000,
         otherCharges: 0,
         discountAmount: calculated.discountAmount || 0,
@@ -7229,6 +7005,13 @@ export default function App() {
         infrastructureStr: calculated.infrastructureStr,
         subtotalStr: calculated.subtotalStr,
         legalStr: calculated.infrastructureStr,
+        lawyerStr: (() => {
+          const rawLaw = prop.lawyer_charge || prop.lawyer_fee || prop.legal_verification_charge;
+          const numLaw = parsePriceToNumeric(rawLaw || 0);
+          if (numLaw > 0) return formatIndianRupees(numLaw);
+          if (rawLaw && typeof rawLaw === 'string' && rawLaw.trim()) return rawLaw.trim();
+          return 'Included in Flat Price';
+        })(),
         otherStr: 'N/A',
         discountStr: calculated.discountStr || 'N/A',
         gstStr: calculated.gstStr,
@@ -7300,9 +7083,6 @@ export default function App() {
 
     setIndividualCostSheets(prev => {
       const updated = [newCostSheet, ...prev];
-      try {
-        localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(updated));
-      } catch (e) {}
       if (syncAllToMongoDB) {
         syncAllToMongoDB({ cost_sheets: updated });
       }
@@ -7387,8 +7167,16 @@ export default function App() {
       return;
     }
 
-    const selectedProps = properties.filter(p => selectedPropertyIds.includes(p.property_code));
     const currentReq = resolveCurrentMatchingReq(selectedMatchingId);
+    const selectedProps = properties
+      .filter(p => selectedPropertyIds.includes(p.property_code))
+      .map(p => {
+        const res = currentReq ? calculatePropertyMatchScore(currentReq, p) : null;
+        return {
+          ...p,
+          matchTotal: (res && res.total > 0) ? res.total : p.matchTotal
+        };
+      });
 
     setShowBulkCostSheetConfirmModal({
       open: true,
@@ -7408,7 +7196,8 @@ export default function App() {
     const custId = matchingReq?.customerNumber || selectedCust?.customer_number || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : `SRM-CUS-2026-000999`);
     const matchId = matchingReq?.requestId || selectedMatchingId || (cleanMob ? `SRM-MAT-2026-${cleanMob.slice(-6)}` : `SRM-MAT-2026-000999`);
 
-    selectedProps.forEach((prop, idx) => {
+    let createdOffset = 0;
+    selectedProps.forEach((prop) => {
       const propCode = prop.property_code || prop.id;
 
       // Check duplicate
@@ -7419,7 +7208,8 @@ export default function App() {
       }
 
       const calculated = calculateIndividualCostSheet(prop);
-      const nextId = generateNextIndividualCostSheetCode(idx);
+      const nextId = generateNextIndividualCostSheetCode(createdOffset);
+      createdOffset += 1;
 
       const sheetObj = createCostSheetObject(prop, matchingReq, calculated, nextId, 1);
       createdSheets.push(sheetObj);
@@ -7430,9 +7220,6 @@ export default function App() {
     if (newOnly.length > 0) {
       setIndividualCostSheets(prev => {
         const updated = [...newOnly, ...prev];
-        try {
-          localStorage.setItem('swaramayi_indiv_cost_sheets_v7_clean', JSON.stringify(updated));
-        } catch (e) {}
         if (syncAllToMongoDB) {
           syncAllToMongoDB({ cost_sheets: updated });
         }
@@ -7568,6 +7355,7 @@ export default function App() {
     if (form.revRegPct !== origPs.registrationPct) changedFields.push('Registration Fee Rate');
     if (form.customerName && form.customerName !== (costSheet.customerSnapshot?.customerName || costSheet.customerName)) changedFields.push('Customer Name');
     if (form.customerMobile && form.customerMobile !== (costSheet.customerSnapshot?.mobile || costSheet.mobile)) changedFields.push('Customer Mobile');
+    if (form.revUnitNotes && form.revUnitNotes !== formatCostSheetTowerUnit(costSheet.propertySnapshot, undefined, true)) changedFields.push('Unit & Floor Notes');
 
     const superAreaNum = parseSqftToNumeric(costSheet.propertySnapshot?.superBuiltupArea || costSheet.propertySnapshot?.super_builtup_area || costSheet.propertySnapshot?.builtupArea || costSheet.propertySnapshot?.carpetArea || 1250);
     const ratePerSqft = superAreaNum > 0 ? Math.round(form.revBasePrice / superAreaNum) : 4000;
@@ -7592,7 +7380,7 @@ export default function App() {
       },
       propertySnapshot: {
         ...costSheet.propertySnapshot,
-        unitNumber: form.revUnitNotes || costSheet.propertySnapshot?.unitNumber
+        towerUnit: form.revUnitNotes || costSheet.propertySnapshot?.towerUnit
       },
       pricingSnapshot: {
         ...origPs,
@@ -7604,6 +7392,7 @@ export default function App() {
         clubCharge: form.revClub,
         maintenance: form.revMaintenance,
         infrastructureCharge: form.revInfraLegal,
+        legalCharge: 0,
         brokeragePct: brokPct,
         brokerageCharge: finalBrokNum,
         discountAmount: form.revDiscount,
@@ -7768,9 +7557,9 @@ export default function App() {
         }
         return cs;
       });
-      try {
-        localStorage.setItem('swaramayi_individual_cost_sheets_v7_clean', JSON.stringify(updated));
-      } catch (e) { console.error(e); }
+      if (syncAllToMongoDB) {
+        syncAllToMongoDB({ cost_sheets: updated });
+      }
       return updated;
     });
 
@@ -7896,9 +7685,9 @@ export default function App() {
         });
       }
 
-      try {
-        localStorage.setItem('swaramayi_individual_cost_sheets_v7_clean', JSON.stringify(updated));
-      } catch (e) { console.error(e); }
+      if (syncAllToMongoDB) {
+        syncAllToMongoDB({ cost_sheets: updated });
+      }
       return updated;
     });
 
@@ -7983,6 +7772,8 @@ export default function App() {
         customers: [],
         leads: [],
         cost_sheets: [],
+        cost_sheet_shares: [],
+        followups: [],
         agreements: [],
         bookings: [],
         invoices: [],
@@ -8061,7 +7852,7 @@ export default function App() {
   // --------------------------------------------------------------------------
   // SAVE QUALIFICATION DRAFT HANDLER (PERMANENT PERSISTENCE FOR STEPS 1 TO 8)
   // --------------------------------------------------------------------------
-  const handleSaveQualificationDraft = () => {
+  const handleSaveQualificationDraft = async () => {
     const targetMobile = (newCustomerForm.mobile || newCustomerForm.phone || newLeadForm.mobile || '').replace(/[^0-9]/g, '');
     const targetCustCode = newCustomerForm.customer_number;
     const custName = newCustomerForm.name || newLeadForm.customer_name || 'Inbound Prospect Draft';
@@ -8081,7 +7872,11 @@ export default function App() {
     );
 
     const leadNum = existingLead ? existingLead.lead_number : `SRM-LD-2026-000${leadsList.length + 101}`;
-    const finalCustomerCode = targetCustCode || (existingCustomer ? existingCustomer.customer_number : generateNextCustomerCode());
+    const previewCusCode = generateNextCustomerCode();
+    let finalCustomerCode = existingLead?.customer_number || existingCustomer?.customer_number || targetCustCode;
+    if (!finalCustomerCode || (!existingLead && !existingCustomer && finalCustomerCode === previewCusCode)) {
+      finalCustomerCode = await reserveNextCodeFromBackend('customer');
+    }
     const todayStr = new Date().toISOString().split('T')[0];
 
     const draftLeadObj = {
@@ -8302,7 +8097,7 @@ export default function App() {
   };
 
   // 8. AGREEMENTS VAULT & CATEGORY STATES
-  const [agreementCategory, setAgreementCategory] = useState<'customer' | 'developer'>('customer');
+  const [agreementCategory, setAgreementCategory] = useState<string>('customer');
   const [showCreateDevAgreementModal, setShowCreateDevAgreementModal] = useState<boolean>(false);
   const [newDevAgreementForm, setNewDevAgreementForm] = useState({
     developer_name: '',
@@ -8328,25 +8123,11 @@ export default function App() {
   const [devProjectOtpVerified, setDevProjectOtpVerified] = useState<boolean>(false);
   const [devProjectMobile, setDevProjectMobile] = useState<string>('');
   const [devProjectAltMobile, setDevProjectAltMobile] = useState<string>('');
-  const [verifiedDevProjectsList, setVerifiedDevProjectsList] = useState<any[]>(() => {
-    try {
-      const saved = localStorage.getItem('swaramayi_verified_dev_projects_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch (e) {
-      console.error('Error loading verified dev projects:', e);
-    }
-    return [];
-  });
-
+  // Developer 1-Time OTP Verified Projects (Live from MongoDB Atlas, no localStorage)
+  const [verifiedDevProjectsList, setVerifiedDevProjectsList] = useState<any[]>([]);
+  const verifiedDevProjectsRef = useRef<any[]>([]);
   useEffect(() => {
-    try {
-      localStorage.setItem('swaramayi_verified_dev_projects_v1', JSON.stringify(verifiedDevProjectsList));
-    } catch (e) {
-      console.error('Error saving verified dev projects to localStorage:', e);
-    }
+    verifiedDevProjectsRef.current = verifiedDevProjectsList;
   }, [verifiedDevProjectsList]);
 
   const [invoices, setInvoices] = useState<any[]>([]);
@@ -8362,12 +8143,102 @@ export default function App() {
   const getBackendApiUrl = (endpoint: string) => {
     if (typeof window !== 'undefined') {
       if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
-        return `http://localhost:5000${endpoint}`;
+        return `http://${window.location.hostname}:5000${endpoint}`;
       }
       return endpoint;
     }
     return endpoint;
   };
+
+  // Hydrate authenticated session & UI preferences from MongoDB via HttpOnly cookie
+  useEffect(() => {
+    const checkSession = async () => {
+      if (typeof window === 'undefined') return;
+      const p = window.location.pathname.toLowerCase();
+      const isPublicOrExplicitAuth =
+        p.startsWith('/login') ||
+        p.startsWith('/forgot') ||
+        p.startsWith('/pay') ||
+        window.location.search.includes('inv=') ||
+        window.location.search.includes('pay_inv=');
+
+      if (isPublicOrExplicitAuth) {
+        setAuthChecking(false);
+        return;
+      }
+
+      try {
+        const res = await fetch(getBackendApiUrl(`/api/v1/auth/me?_t=${Date.now()}`), {
+          credentials: 'include',
+          cache: 'no-store'
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json.status === 'SUCCESS' && json.user) {
+            setLoggedInUser(json.user);
+            setCurrentRole(json.current_role || json.user.role || 'SUPER_ADMIN');
+            if (json.ui_preferences?.active_tab) {
+              setActiveTab(json.ui_preferences.active_tab as any);
+            }
+            if (json.ui_preferences?.theme_mode === 'light' || json.ui_preferences?.theme_mode === 'dark') {
+              setThemeMode(json.ui_preferences.theme_mode);
+            }
+            hasHydratedPreferencesRef.current = true;
+            setIsLoggedIn(true);
+            return;
+          }
+        }
+        hasHydratedPreferencesRef.current = false;
+        setIsLoggedIn(false);
+        setLoggedInUser(null);
+      } catch (err) {
+        console.warn('Session check warning:', err);
+        hasHydratedPreferencesRef.current = false;
+        setIsLoggedIn(false);
+        setLoggedInUser(null);
+      } finally {
+        setAuthChecking(false);
+      }
+    };
+    checkSession();
+  }, []);
+
+  // Persist activeTab, themeMode & currentRole changes to MongoDB per user/session
+  useEffect(() => {
+    if (!isLoggedIn || !hasHydratedPreferencesRef.current) return;
+    const timer = setTimeout(() => {
+      fetch(getBackendApiUrl('/api/v1/auth/preferences'), {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          active_tab: activeTab,
+          theme_mode: themeMode,
+          current_role: currentRole
+        })
+      }).catch(err => console.warn('Preference sync warning:', err));
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [isLoggedIn, activeTab, themeMode, currentRole]);
+
+  const handleLogout = React.useCallback(async () => {
+    hasHydratedPreferencesRef.current = false;
+    try {
+      await fetch(getBackendApiUrl('/api/v1/auth/logout'), {
+        method: 'POST',
+        credentials: 'include'
+      });
+    } catch (err) {
+      console.warn('Logout API warning:', err);
+    }
+    setIsLoggedIn(false);
+    setLoggedInUser(null);
+    setCurrentRole('SUPER_ADMIN');
+    setCurrentPath('/login');
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', '/login');
+    }
+  }, []);
 
   const syncAllToMongoDB = React.useCallback(async (overrideData?: any) => {
     try {
@@ -8382,6 +8253,7 @@ export default function App() {
 
       if (Array.isArray(overrideData.properties)) payload.properties = sanitizePropertyRecords(overrideData.properties);
       if (Array.isArray(overrideData.developers)) payload.developers = overrideData.developers;
+      if (Array.isArray(overrideData.verified_dev_projects)) payload.verified_dev_projects = overrideData.verified_dev_projects;
       if (Array.isArray(overrideData.customers)) payload.customers = overrideData.customers;
       if (Array.isArray(overrideData.leads)) payload.leads = overrideData.leads;
       if (Array.isArray(overrideData.bookings)) payload.bookings = overrideData.bookings;
@@ -8390,6 +8262,18 @@ export default function App() {
       if (Array.isArray(overrideData.pva_agreements)) payload.pva_agreements = overrideData.pva_agreements;
       if (Array.isArray(overrideData.project_visit_agreements)) payload.pva_agreements = overrideData.project_visit_agreements;
       if (Array.isArray(overrideData.cost_sheets)) payload.cost_sheets = overrideData.cost_sheets;
+      if (Array.isArray(overrideData.cost_sheet_shares)) payload.cost_sheet_shares = overrideData.cost_sheet_shares;
+      if (Array.isArray(overrideData.followups)) payload.followups = overrideData.followups;
+      if (Array.isArray(overrideData.property_units)) payload.property_units = overrideData.property_units;
+      if (overrideData.parking_stock_config && typeof overrideData.parking_stock_config === 'object') {
+        payload.parking_stock_config = overrideData.parking_stock_config;
+      }
+      if (overrideData.project_parking_stock && typeof overrideData.project_parking_stock === 'object') {
+        payload.project_parking_stock = overrideData.project_parking_stock;
+      }
+      if (Array.isArray(overrideData.role_permissions)) payload.role_permissions = overrideData.role_permissions;
+      if (Array.isArray(overrideData.custom_roles)) payload.custom_roles = overrideData.custom_roles;
+      if (Array.isArray(overrideData.notifications)) payload.notifications = overrideData.notifications;
       if (Array.isArray(overrideData.matching_requests)) payload.matching_requests = overrideData.matching_requests;
       const incomingVisits = Array.isArray(overrideData.site_visits)
         ? overrideData.site_visits
@@ -8413,23 +8297,44 @@ export default function App() {
         return;
       }
 
-      await fetch(apiUrl, {
+      const syncRes = await fetch(apiUrl, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      console.log('⚡ Explicit user change successfully committed to MongoDB Atlas!');
+      if (!syncRes.ok) {
+        const errTxt = await syncRes.text().catch(() => '');
+        console.error('❌ MongoDB Sync Failed:', syncRes.status, errTxt);
+      } else {
+        console.log('⚡ Explicit user change successfully committed to MongoDB Atlas!');
+      }
     } catch (err) {
       console.warn('MongoDB Live Sync Warning:', err);
     }
   }, []);
 
-  // Load live records from MongoDB Atlas Cluster on launch
+  const handleSetVerifiedDevProjectsList: React.Dispatch<React.SetStateAction<any[]>> = React.useCallback((updater) => {
+    const next = typeof updater === 'function' ? updater(verifiedDevProjectsRef.current) : updater;
+    verifiedDevProjectsRef.current = next;
+    setVerifiedDevProjectsList(next);
+    syncAllToMongoDB({ verified_dev_projects: next });
+  }, [syncAllToMongoDB]);
+
+  // Load live records from MongoDB Atlas Cluster on launch (once authenticated or on public pay route)
   useEffect(() => {
+    const isPayRoute = typeof window !== 'undefined' && (
+      window.location.pathname.startsWith('/pay') ||
+      window.location.search.includes('inv=') ||
+      window.location.search.includes('pay_inv=')
+    );
+    if (!isLoggedIn && !isPayRoute) return;
+
     const loadFromMongoDB = async () => {
       try {
         const apiUrl = getBackendApiUrl(`/api/v1/crm/sync?_t=${Date.now()}`);
         const res = await fetch(apiUrl, {
+          credentials: 'include',
           cache: 'no-store',
           headers: {
             'Cache-Control': 'no-cache, no-store, must-revalidate',
@@ -8624,169 +8529,38 @@ export default function App() {
               const cleanCostSheets = mData.cost_sheets.filter((c: any) => c && typeof c === 'object' && !isItemInRecycledSet(c, recycledSet));
               setIndividualCostSheets(cleanCostSheets);
             }
+            if (Array.isArray(mData.cost_sheet_shares)) {
+              setCostSheetShares(mData.cost_sheet_shares);
+            }
+            if (Array.isArray(mData.followups)) {
+              setFollowups(mData.followups);
+            }
+            if (Array.isArray(mData.property_units)) {
+              setPropertyUnits(mData.property_units);
+            }
+            if (mData.parking_stock_config && typeof mData.parking_stock_config === 'object') {
+              setParkingStockConfig(mData.parking_stock_config);
+            }
+            if (mData.project_parking_stock && typeof mData.project_parking_stock === 'object') {
+              setProjectParkingStockMap(mData.project_parking_stock);
+            }
+            if (Array.isArray(mData.role_permissions) && mData.role_permissions.length > 0) {
+              setRolePermissions(mData.role_permissions);
+            }
+            if (Array.isArray(mData.custom_roles) && mData.custom_roles.length > 0) {
+              setCustomRoles(mData.custom_roles);
+            }
+            if (Array.isArray(mData.notifications)) {
+              setSystemNotifications(mData.notifications.filter((n: any) => n && n.id !== 'NOTIF-SEED-1' && n.customer_name !== 'Bishwajit Pandey'));
+            }
             if (Array.isArray(mData.pva_agreements)) {
               setProjectVisitAgreements(mData.pva_agreements);
             }
 
-            // Re-align and heal local watermarks to match live MongoDB records (preventing rogue jumps like 24)
-            try {
-              let maxCus = 0;
-              (cleanDeduped || []).forEach((c: any) => {
-                const match = String(c.customer_number || '').match(/SRM-CUS-(?:20\d{2}-)?(\d+)/i);
-                if (match) {
-                  const val = parseInt(match[1], 10);
-                  if (!isNaN(val) && val > maxCus && val < 1000) maxCus = val;
-                }
-              });
-              localStorage.setItem('swaramayi_max_customer_seq', String(maxCus));
-
-              let maxMat = 0;
-              (cleanMatching || []).forEach((m: any) => {
-                const match = String(m.matchingId || m.requestId || m.id || '').match(/SRM-MAT-(?:20\d{2}-)?(\d+)/i);
-                if (match) {
-                  const val = parseInt(match[1], 10);
-                  if (!isNaN(val) && val > maxMat && val < 1000) maxMat = val;
-                }
-              });
-              localStorage.setItem('swaramayi_max_matching_seq', String(maxMat));
-
-              let maxCs = 0;
-              (cleanCostSheets || []).forEach((cs: any) => {
-                const match = String(cs.costSheetId || cs.id || '').match(/COST-SHEET-(?:20\d{2}-)?(\d+)/i);
-                if (match) {
-                  const val = parseInt(match[1], 10);
-                  if (!isNaN(val) && val > maxCs && val < 1000) maxCs = val;
-                }
-              });
-              localStorage.setItem('swaramayi_max_costsheet_seq', String(maxCs));
-
-              let maxVis = 0;
-              (cleanVisits || []).forEach((v: any) => {
-                const match = String(v.visitId || v.visitScheduleId || v.id || '').match(/SRM-VS-(?:20\d{2}-)?(\d+)/i);
-                if (match) {
-                  const val = parseInt(match[1], 10);
-                  if (!isNaN(val) && val > maxVis && val < 1000) maxVis = val;
-                }
-              });
-              localStorage.setItem('swaramayi_max_visit_seq', String(maxVis));
-
-              // Re-align Booking watermark
-              let maxBkg = 0;
-              (cleanBookings || []).forEach((b: any) => {
-                const match = String(b.booking_code || b.bookingCode || '').match(/SRM-BKG-(?:20\d{2}-)?(\d+)/i);
-                if (match) {
-                  const val = parseInt(match[1], 10);
-                  if (!isNaN(val) && val > maxBkg && val < 100000 && val !== 87 && val !== 188) maxBkg = val;
-                }
-              });
-              // Booking sequencing is derived dynamically from live records, no localStorage tracking
-
-              // Re-align Invoice watermarks
-              let maxInv = 0;
-              let maxDevInv = 0;
-              (dedupedInvoices || []).forEach((i: any) => {
-                const num = String(i.invoice_number || '');
-                const mCust = num.match(/SRM-INV-(?:20\d{2}-)?(\d+)/i);
-                if (mCust && !num.includes('DEV')) {
-                  const val = parseInt(mCust[1], 10);
-                  if (!isNaN(val) && val > maxInv && val < 100000 && val !== 88 && val !== 188) maxInv = val;
-                }
-                const mDev = num.match(/SRM-DEV-INV-(?:20\d{2}-)?(\d+)/i);
-                if (mDev) {
-                  const val = parseInt(mDev[1], 10);
-                  if (!isNaN(val) && val > maxDevInv && val < 100000 && val !== 88 && val !== 188) maxDevInv = val;
-                }
-              });
-              localStorage.setItem('swaramayi_max_invoice_seq', String(maxInv));
-              localStorage.setItem('swaramayi_max_dev_invoice_seq', String(maxDevInv));
-
-              // Re-align Agreement & PVA watermarks
-              let maxAgr = 0;
-              (mData.agreements || []).forEach((a: any) => {
-                const match = String(a.agreement_code || '').match(/SRM-AGR-DEV-(?:20\d{2}-)?(\d+)/i);
-                if (match) {
-                  const val = parseInt(match[1], 10);
-                  if (!isNaN(val) && val > maxAgr && val < 100000 && val !== 595101) maxAgr = val;
-                }
-              });
-              localStorage.setItem('swaramayi_max_dev_agr_seq', String(maxAgr));
-
-              let maxPva = 0;
-              (mData.pva_agreements || []).forEach((p: any) => {
-                const match = String(p.projectVisitAgreementId || p.pvaId || p.agreement_code || '').match(/SRM-PVA-(?:20\d{2}-)?(\d+)/i);
-                if (match) {
-                  const val = parseInt(match[1], 10);
-                  if (!isNaN(val) && val > maxPva && val < 100000) maxPva = val;
-                }
-              });
-              // PVA sequencing is derived dynamically from live records, no localStorage tracking
-
-              // Re-align Property watermark
-              let maxProp = 0;
-              (sanitizedProps || []).forEach((p: any) => {
-                const match = String(p.property_code || '').match(/SRM-PROP-(?:20\d{2}-)?(\d+)/i);
-                if (match) {
-                  const val = parseInt(match[1], 10);
-                  if (!isNaN(val) && val > maxProp && val < 100000) maxProp = val;
-                }
-              });
-              localStorage.setItem('swaramayi_max_property_seq', String(maxProp));
-
-              // Re-align Developer watermark
-              let maxDev = 0;
-              (mData.developers || []).forEach((d: any) => {
-                const match = String(d.id || '').match(/SRM-DEV-(?:20\d{2}-)?(\d+)/i) || String(d.id || '').match(/DEV-(\d+)/i);
-                if (match) {
-                  const val = parseInt(match[1], 10);
-                  if (!isNaN(val) && val > maxDev && val < 1000) maxDev = val;
-                }
-              });
-              (activeRecycled || []).forEach((r: any) => {
-                const checkStr = `${r.id || ''} ${r.originalData?.id || ''}`;
-                const match = checkStr.match(/SRM-DEV-(?:20\d{2}-)?(\d+)/i) || checkStr.match(/DEV-(\d+)/i);
-                if (match) {
-                  const val = parseInt(match[1], 10);
-                  if (!isNaN(val) && val > maxDev && val < 1000) maxDev = val;
-                }
-              });
-              try {
-                const curDevSaved = parseInt(localStorage.getItem('swaramayi_max_dev_seq') || '0', 10);
-                if (!isNaN(curDevSaved) && curDevSaved > maxDev && curDevSaved < 1000) maxDev = curDevSaved;
-              } catch (e) {}
-              localStorage.setItem('swaramayi_max_dev_seq', String(maxDev));
-
-              // Re-align Project watermark
-              let maxProj = 0;
-              (sanitizedProps || []).forEach((p: any) => {
-                const match = String(p.project_id || p.code || p.id || '').match(/SRM-PROJ-(?:20\d{2}-)?(\d+)/i);
-                if (match) {
-                  const val = parseInt(match[1], 10);
-                  if (!isNaN(val) && val > maxProj && val < 1000 && val !== 88) maxProj = val;
-                }
-              });
-              (mData.developers || []).forEach((d: any) => {
-                (d.projects || []).forEach((proj: any) => {
-                  const match = String(proj.code || proj.id || '').match(/SRM-PROJ-(?:20\d{2}-)?(\d+)/i);
-                  if (match) {
-                    const val = parseInt(match[1], 10);
-                    if (!isNaN(val) && val > maxProj && val < 1000 && val !== 88) maxProj = val;
-                  }
-                });
-              });
-              (activeRecycled || []).forEach((r: any) => {
-                const checkStr = `${r.id || ''} ${r.originalData?.code || ''} ${r.originalData?.id || ''}`;
-                const match = checkStr.match(/SRM-PROJ-(?:20\d{2}-)?(\d+)/i);
-                if (match) {
-                  const val = parseInt(match[1], 10);
-                  if (!isNaN(val) && val > maxProj && val < 1000 && val !== 88) maxProj = val;
-                }
-              });
-              try {
-                const curProjSaved = parseInt(localStorage.getItem('swaramayi_max_project_seq') || '0', 10);
-                if (!isNaN(curProjSaved) && curProjSaved > maxProj && curProjSaved < 1000 && curProjSaved !== 88) maxProj = curProjSaved;
-              } catch (e) {}
-              localStorage.setItem('swaramayi_max_project_seq', String(maxProj));
-            } catch (e) {}
+            // Hydrate in-memory sequence counter snapshot directly from MongoDB (no localStorage)
+            if (mData.counters) {
+              setCounterSnapshot(mData.counters);
+            }
             if (Array.isArray(mData.sourcing_requests)) {
               setSourcingRequests(mData.sourcing_requests);
             }
@@ -8882,7 +8656,29 @@ export default function App() {
 
                 setDevelopers(cleanDevs);
                 syncAllToMongoDB({ developers: cleanDevs });
+
+                if (Array.isArray(mData.verified_dev_projects) && mData.verified_dev_projects.length > 0) {
+                  setVerifiedDevProjectsList(mData.verified_dev_projects);
+                } else {
+                  const derivedVerified: any[] = [];
+                  cleanDevs.forEach((d: any) => {
+                    (d.projects || []).forEach((proj: any) => {
+                      if (proj && (proj.otp_verified || proj.devProjectOtpVerified)) {
+                        derivedVerified.push({
+                          developer: d.name || proj.developer || 'Builder',
+                          project: proj.title || proj.project_name || 'Project',
+                          mobile: d.mobile || 'Registered Mobile',
+                          verifiedAt: proj.verified_at || 'Synced from MongoDB',
+                          hash: proj.otp_hash || 'SHA256-DEV-OTP-VERIFIED'
+                        });
+                      }
+                    });
+                  });
+                  setVerifiedDevProjectsList(derivedVerified);
+                }
               } catch (e) {}
+            } else if (Array.isArray(mData.verified_dev_projects)) {
+              setVerifiedDevProjectsList(mData.verified_dev_projects);
             }
             if (Array.isArray(mData.users) && mData.users.length > 0) {
               const cleanUsers = mData.users.filter((u: any) => u && typeof u === 'object');
@@ -8902,7 +8698,7 @@ export default function App() {
       }
     };
     loadFromMongoDB();
-  }, []);
+  }, [isLoggedIn]);
 
   // Note: All writes to MongoDB Atlas are dispatched explicitly on user actions (Create/Update/Delete)
   const [rawSelectedAgreement, setSelectedAgreement] = useState<any>(null);
@@ -9478,7 +9274,7 @@ export default function App() {
     }
   };
 
-  const [billingInvoiceCategory, setBillingInvoiceCategory] = useState<'CUSTOMER' | 'DEVELOPER'>('CUSTOMER');
+  const [billingInvoiceCategory, setBillingInvoiceCategory] = useState<string>('CUSTOMER');
   const [showCreateInvoiceModal, setShowCreateInvoiceModal] = useState<boolean>(false);
   const [showPrintInvoiceModal, setShowPrintInvoiceModal] = useState<{ open: boolean; invoice: any } | null>(null);
   const [invoiceTemplateTheme, setInvoiceTemplateTheme] = useState<'SAND' | 'NAVY'>('SAND');
@@ -9495,7 +9291,7 @@ export default function App() {
   };
 
 
-  const [createInvoiceForm, setCreateInvoiceForm] = useState({
+  const [createInvoiceForm, setCreateInvoiceForm] = useState<any>({
     invoice_category: 'CUSTOMER',
     branch_name: 'Head Office (Kolkata)',
     property_code: '',
@@ -9535,7 +9331,7 @@ export default function App() {
 
   useEffect(() => {
     const activeBranch = getCurrentUserBranch();
-    setCreateInvoiceForm(prev => ({ ...prev, branch_name: activeBranch }));
+    setCreateInvoiceForm((prev: any) => ({ ...prev, branch_name: activeBranch }));
   }, [currentRole, users, branches]);
 
   const [bankDetails, setBankDetails] = useState<any[]>([]);
@@ -9562,7 +9358,7 @@ export default function App() {
   };
 
   // Forms
-  const [newUserForm, setNewUserForm] = useState({ username: '', full_name: '', email: '', password: '', mobile: '', role: 'SALES_EXEC', branch_name: 'Kolkata Branch', department: 'Sales Operations', team_name: 'Kolkata Expansion Team', manager_name: 'Avishek Das (Super Admin)' });
+  const [newUserForm, setNewUserForm] = useState<any>({ username: '', full_name: '', email: '', password: '', mobile: '', role: 'SALES_EXEC', branch_name: 'Kolkata Branch', department: 'Sales Operations', team_name: 'Kolkata Expansion Team', manager_name: 'Avishek Das (Super Admin)' });
   const [showUserModalPassword, setShowUserModalPassword] = useState<boolean>(false);
   const [editingUser, setEditingUser] = useState<any | null>(null);
 
@@ -9576,7 +9372,7 @@ export default function App() {
   const [dynamicUserAuditLogs, setDynamicUserAuditLogs] = useState<any[]>([]);
 
   const handleOpenSecurityAuditModal = (userObj: any) => {
-    const targetUser = userObj || currentUser;
+    const targetUser = userObj || loggedInUser;
     const username = targetUser?.username || targetUser?.full_name || 'User';
     const role = targetUser?.role || 'ADMIN';
     const branch = targetUser?.branch_name || 'Kolkata Branch';
@@ -10422,7 +10218,7 @@ export default function App() {
         const result = await detectLocalityFromCoords(lat, lng);
         const fetchedAddress = result.fullAddress || result.locality || '';
 
-        setNewPropertyForm(prev => ({
+        setNewPropertyForm((prev: any) => ({
           ...prev,
           latitude: lat,
           longitude: lng,
@@ -10445,7 +10241,7 @@ export default function App() {
         const result = await detectLocalityFromCoords(fallbackLat, fallbackLng);
         const fetchedAddress = result.fullAddress || result.locality || '';
 
-        setNewPropertyForm(prev => ({
+        setNewPropertyForm((prev: any) => ({
           ...prev,
           latitude: prev.latitude || fallbackLat,
           longitude: prev.longitude || fallbackLng,
@@ -10521,8 +10317,8 @@ export default function App() {
       setUsers(updated);
 
       const host = window.location.hostname || 'localhost';
-      fetch((typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) ? `http://localhost:5000/api/v1/security/users/${encodeURIComponent(id)}` : `/api/v1/security/users/${encodeURIComponent(id)}`, { method: 'DELETE' })
-        .catch(() => fetch(`/api/v1/security/users/${encodeURIComponent(id)}`, { method: 'DELETE' }))
+      fetch((typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) ? `http://${window.location.hostname}:5000/api/v1/security/users/${encodeURIComponent(id)}` : `/api/v1/security/users/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'include' })
+        .catch(() => fetch(`/api/v1/security/users/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'include' }))
         .catch(err => console.error('Delete User DB Sync Error:', err));
 
       syncAllToMongoDB({ users: updated });
@@ -10657,8 +10453,8 @@ export default function App() {
     setBranches(updated);
 
     const host = window.location.hostname || 'localhost';
-    fetch((typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) ? `http://localhost:5000/api/v1/security/branches/${encodeURIComponent(branchId)}` : `/api/v1/security/branches/${encodeURIComponent(branchId)}`, { method: 'DELETE' })
-      .catch(() => fetch(`/api/v1/security/branches/${encodeURIComponent(branchId)}`, { method: 'DELETE' }))
+    fetch((typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) ? `http://${window.location.hostname}:5000/api/v1/security/branches/${encodeURIComponent(branchId)}` : `/api/v1/security/branches/${encodeURIComponent(branchId)}`, { method: 'DELETE', credentials: 'include' })
+      .catch(() => fetch(`/api/v1/security/branches/${encodeURIComponent(branchId)}`, { method: 'DELETE', credentials: 'include' }))
       .catch(err => console.error('Delete Branch DB Sync Error:', err));
 
     syncAllToMongoDB({ branches: updated });
@@ -10678,8 +10474,8 @@ export default function App() {
       setBranches(updatedBranches);
 
       const host = window.location.hostname || 'localhost';
-      fetch((typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) ? `http://localhost:5000/api/v1/security/teams/${encodeURIComponent(teamId)}` : `/api/v1/security/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE' })
-        .catch(() => fetch(`/api/v1/security/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE' }))
+      fetch((typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) ? `http://${window.location.hostname}:5000/api/v1/security/teams/${encodeURIComponent(teamId)}` : `/api/v1/security/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE', credentials: 'include' })
+        .catch(() => fetch(`/api/v1/security/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE', credentials: 'include' }))
         .catch(err => console.error('Delete Team DB Sync Error:', err));
 
       syncAllToMongoDB({ teams: updatedTeams, branches: updatedBranches });
@@ -10688,13 +10484,25 @@ export default function App() {
   };
 
 
-  const handleCreateCustomerSubmit = (e?: React.FormEvent) => {
+  const handleCreateCustomerSubmit = async (e?: React.FormEvent) => {
     if (e && e.preventDefault) e.preventDefault();
     if (leadIntakeStep < 9) {
       setLeadIntakeStep(prev => Math.min(9, prev + 1));
       return;
     }
-    const newCustNumber = newCustomerForm.customer_number || generateNextCustomerCode();
+    const previewCusCode = generateNextCustomerCode();
+    const cleanMobileCheck = (newCustomerForm.mobile || newCustomerForm.phone || '').replace(/\D/g, '');
+    const existingCustMatch = (customers || []).find((c: any) =>
+      (newCustomerForm.customer_number && c.customer_number === newCustomerForm.customer_number) ||
+      (cleanMobileCheck && cleanMobileCheck.length >= 7 && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobileCheck)
+    );
+    const existingLeadMatch = activeEditingLeadId
+      ? (leadsList || []).find((l: any) => l.id === activeEditingLeadId || l.lead_number === activeEditingLeadId)
+      : undefined;
+    let newCustNumber = existingCustMatch?.customer_number || existingLeadMatch?.customer_number || newCustomerForm.customer_number;
+    if (!newCustNumber || (!existingCustMatch && !existingLeadMatch && newCustNumber === previewCusCode)) {
+      newCustNumber = await reserveNextCodeFromBackend('customer');
+    }
     const custName = newCustomerForm.name || 'New Customer Master';
     const newC = {
       id: `CUS-${Date.now()}`,
@@ -10759,8 +10567,8 @@ export default function App() {
       return updated;
     });
 
-    // Generate unique sequential Matching ID
-    const matchingId = generateNextMatchingCode();
+    // Generate unique sequential Matching ID atomically from MongoDB
+    const matchingId = await reserveNextCodeFromBackend('matching');
 
     const newMatchingRecord = {
       id: matchingId,
@@ -10849,6 +10657,36 @@ export default function App() {
 
   const handleCreatePropertySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanAddr = (v: any) =>
+      String(v || '')
+        .replace(/,\s*Greater Kolkata\b/gi, '')
+        .replace(/^Greater Kolkata,\s*/gi, '')
+        .replace(/^Greater Kolkata$/gi, '')
+        .trim();
+    const isGenericAddrVal = (v: any) => {
+      const low = cleanAddr(v).toLowerCase();
+      return !low || ['greater kolkata', 'kolkata', 'n/a', 'na', 'locality hub'].includes(low);
+    };
+
+    let resolvedLoc = cleanAddr(newPropertyForm.locality || editingProperty?.locality || '');
+    let resolvedFullAddr = cleanAddr(newPropertyForm.full_address || editingProperty?.full_address || '');
+    const propLat = String(newPropertyForm.latitude || editingProperty?.latitude || '').trim();
+    const propLng = String(newPropertyForm.longitude || editingProperty?.longitude || '').trim();
+
+    if (propLat && propLng && (isGenericAddrVal(resolvedLoc) || isGenericAddrVal(resolvedFullAddr))) {
+      try {
+        const gpsRes = await detectLocalityFromCoords(propLat, propLng);
+        const gpsFull = cleanAddr(gpsRes?.fullAddress || '');
+        const gpsLoc = cleanAddr(gpsRes?.locality || '');
+        if (isGenericAddrVal(resolvedFullAddr) && gpsFull) resolvedFullAddr = gpsFull;
+        if (isGenericAddrVal(resolvedLoc)) {
+          resolvedLoc = (!isGenericAddrVal(gpsLoc) ? gpsLoc.split(',')[0].trim() : '') || (gpsFull ? gpsFull.split(',')[0].trim() : '') || resolvedLoc;
+        }
+      } catch (_e) {}
+    }
+    if (!resolvedFullAddr && resolvedLoc) resolvedFullAddr = resolvedLoc;
+    if (!resolvedLoc && resolvedFullAddr) resolvedLoc = resolvedFullAddr.split(',')[0].trim();
+
     if (editingProperty && editingProperty.id) {
       const updatedProps = properties.map(p => p.id === editingProperty.id ? {
         ...p,
@@ -10860,8 +10698,9 @@ export default function App() {
         developer_id: newPropertyForm.developer_id || p.developer_id || 'SRM-DEV-2026-000001',
         developer_mobile: devProjectMobile || newPropertyForm.developer_mobile || p.developer_mobile || '9883395102',
         developer_alt_mobile: devProjectAltMobile || newPropertyForm.developer_alt_mobile || p.developer_alt_mobile || '7044293951',
-        locality: newPropertyForm.locality || p.locality,
-        full_address: newPropertyForm.full_address || p.full_address || newPropertyForm.locality || p.locality,
+        locality: resolvedLoc || cleanAddr(p.locality),
+        full_address: resolvedFullAddr || cleanAddr(p.full_address) || resolvedLoc || cleanAddr(p.locality),
+        address: resolvedFullAddr || cleanAddr(p.address || p.full_address) || resolvedLoc,
         property_type: newPropertyForm.property_type || p.property_type,
         configuration: newPropertyForm.configuration || p.configuration || p.bhk || p.config || '',
         carpet_area: newPropertyForm.carpet_area || p.carpet_area,
@@ -10927,7 +10766,11 @@ export default function App() {
       return;
     }
 
-    const newPropCode = newPropertyForm.property_code || generateNextPropertyCode();
+    const previewPropCode = generateNextPropertyCode();
+    let newPropCode = newPropertyForm.property_code;
+    if (!newPropCode || newPropCode === previewPropCode) {
+      newPropCode = await reserveNextCodeFromBackend('property');
+    }
     const newP = {
       ...newPropertyForm,
       id: `PROP-${Date.now()}`,
@@ -10937,8 +10780,9 @@ export default function App() {
       developer_id: newPropertyForm.developer_id || '',
       developer_mobile: devProjectMobile || newPropertyForm.developer_mobile || '',
       developer_alt_mobile: devProjectAltMobile || newPropertyForm.developer_alt_mobile || '',
-      locality: newPropertyForm.locality || '',
-      full_address: newPropertyForm.full_address || newPropertyForm.locality || '',
+      locality: resolvedLoc || '',
+      full_address: resolvedFullAddr || resolvedLoc || '',
+      address: resolvedFullAddr || resolvedLoc || '',
       configuration: newPropertyForm.configuration || '',
       carpet_area: newPropertyForm.carpet_area || '',
       super_builtup_area: newPropertyForm.super_builtup_area || '',
@@ -11073,21 +10917,18 @@ export default function App() {
 
     // 3. Do not create new project visit agreement on visit done.
     // If an existing PVA was already created (e.g. during OTP verification), update its completion status.
-    let updatedPvas: any[] = [];
-    setProjectVisitAgreements(prev => {
-      updatedPvas = (prev || []).map(p => {
-        const isMatch = (v.visitScheduleId && (p.visitScheduleId === v.visitScheduleId || p.visitId === v.visitScheduleId)) ||
-                        (v.visitId && (p.visitScheduleId === v.visitId || p.visitId === v.visitId)) ||
-                        (p.customerId === fullCustNo && p.projectTitle === propTitle);
-        return isMatch ? { ...p, status: 'VISIT_COMPLETED', whatsappConfirmed: true, developerWhatsapp: devPhone } : p;
-      });
-      return updatedPvas;
+    const updatedPvas: any[] = (projectVisitAgreements || []).map(p => {
+      const isMatch = (v.visitScheduleId && (p.visitScheduleId === v.visitScheduleId || p.visitId === v.visitScheduleId)) ||
+                      (v.visitId && (p.visitScheduleId === v.visitId || p.visitId === v.visitId)) ||
+                      (p.customerId === fullCustNo && p.projectTitle === propTitle);
+      return isMatch ? { ...p, status: 'VISIT_COMPLETED', whatsappConfirmed: true, developerWhatsapp: devPhone } : p;
     });
+    setProjectVisitAgreements(updatedPvas);
 
     if (syncAllToMongoDB) {
       syncAllToMongoDB({
         site_visits: updatedScheduledVisits,
-        pva_agreements: updatedPvas
+        ...(updatedPvas.length > 0 ? { pva_agreements: updatedPvas } : {})
       });
     }
 
@@ -11122,17 +10963,18 @@ export default function App() {
     return matchesQuery && matchesLocality && matchesBhk && matchesPriority;
   });
 
-  // Advanced 8-Criteria Real Estate Property Matching Algorithm (Weighted Matching Index - WMI)
+  // Advanced 9-Criteria Real Estate Property Matching Algorithm (Weighted Matching Index - WMI)
   const calculatePropertyMatchScore = (customer: any, property: any) => {
     let breakdown = {
-      bud: 18,                 // 1. Min-Max Budget Range (25%)
-      loc: 20,                 // 2. Location & Locality Hub (20%)
-      bhk: 15,                 // 3. BHK Configuration (15%)
-      sqft: 10,                // 4. Square Feet Area (10%)
-      possession_facing: 10,   // 5. Possession & Vastu Facing (10%)
-      floor_pref: 5,           // 6. Floor Preference (5%)
-      type: 5,                 // 7. Property Category Type (5%)
-      condition: 5             // 8. Property Condition & Furnishing (5%)
+      bud: 0,                 // 1. Min-Max Budget Range (20%)
+      loc: 0,                 // 2. Location & Locality Hub (20%)
+      bhk: 0,                 // 3. BHK Configuration (15%)
+      sqft: 0,                // 4. Square Feet Area (10%)
+      possession_facing: 0,   // 5. Possession & Vastu Facing (10%)
+      floor_pref: 0,          // 6. Floor Preference (5%)
+      type: 0,                // 7. Property Category Type (5%)
+      condition: 0,           // 8. Property Condition & Furnishing (5%)
+      parking: 0              // 9. Parking Requirement (10%)
     };
     let isStrictMatch = true;
     const mismatchReasons: string[] = [];
@@ -11202,7 +11044,7 @@ export default function App() {
       return { min: minBud || 0, max: maxBud || 99999 };
     };
 
-    // --- 1. BUDGET CHECK (25%) ---
+    // --- 1. BUDGET CHECK (20%) ---
     const totalBaseWithOthersStr = computeTotalBaseWithOtherCharges(property);
     const propPriceLakhs = parseSingleValToLakhs(
       totalBaseWithOthersStr && totalBaseWithOthersStr !== '₹0'
@@ -11213,67 +11055,89 @@ export default function App() {
 
     if (propPriceLakhs > 0) {
       if (minBud > 0 || maxBud < 99999) {
-        let flexPct = 0.15;
+        let flexPct = 0.05;
         const flexStr = (customer?.budget_flexibility || '').toLowerCase();
         if (flexStr.includes('strict') || flexStr.includes('0%')) flexPct = 0.00;
         else if (flexStr.includes('5%')) flexPct = 0.05;
         else if (flexStr.includes('10%')) flexPct = 0.10;
+        else if (flexStr.includes('15%')) flexPct = 0.15;
         else if (flexStr.includes('open') || flexStr.includes('no limit')) flexPct = 0.50;
 
         const effectiveMin = minBud > 0 ? minBud * (1 - flexPct) : 0;
         const effectiveMax = maxBud < 99999 ? maxBud * (1 + flexPct) : 99999;
 
         if (propPriceLakhs >= minBud && propPriceLakhs <= maxBud) {
-          breakdown.bud = 25;
-        } else if (propPriceLakhs >= effectiveMin && propPriceLakhs <= effectiveMax) {
-          breakdown.bud = 18;
+          breakdown.bud = 20;
+        } else if (flexPct > 0 && propPriceLakhs >= effectiveMin && propPriceLakhs <= effectiveMax) {
+          breakdown.bud = 14;
         } else {
-          breakdown.bud = 18; // Partial compatibility score
+          breakdown.bud = 0;
+          isStrictMatch = false;
+          mismatchReasons.push(`Budget Mismatch: Property ₹${propPriceLakhs.toFixed(2)}L outside ₹${minBud}L–₹${maxBud}L`);
         }
       } else {
-        breakdown.bud = 25;
+        breakdown.bud = 20;
       }
     } else {
-      breakdown.bud = 18;
+      breakdown.bud = 0;
+      isStrictMatch = false;
+      mismatchReasons.push('Budget Mismatch: Property price unavailable');
     }
 
     // --- 2. LOCATION CHECK (20%) ---
-    const custLocStr = [
-      customer?.preferredArea, 
-      customer?.preferred_location, 
-      customer?.secondary_areas, 
-      customer?.locality, 
-      customer?.city
-    ].filter(Boolean).join(' ').toLowerCase();
+    const normalizeLoc = (val: string) =>
+      String(val || '')
+        .toLowerCase()
+        .replace(/barrackpur/g, 'barrackpore')
+        .replace(/madhamgram/g, 'madhyamgram')
+        .replace(/ch?amp?adali|chapadali/g, 'champadali')
+        .replace(/dumdum/g, 'dum dum')
+        .replace(/bidhan\s*nagar|salt\s*lake/g, 'salt lake')
+        .replace(/rajarhat\s*new\s*town/g, 'new town')
+        .replace(/\s+/g, ' ')
+        .trim();
 
-    if (custLocStr.trim().length > 0) {
-      const prefLocs = custLocStr
-        .split(/[\/,–—|,]\s*|\s+to\s+/)
-        .map((s: string) => s.replace(/\(.*?\)/g, '').trim().toLowerCase())
+    const UMBRELLA_LOC_TOKENS = new Set([
+      'kolkata', 'greater kolkata', 'west bengal', 'bengal', 'india',
+      'north 24 parganas', 'south 24 parganas', 'radius', 'hub', 'city'
+    ]);
+
+    const extractLocTokens = (raw: string): string[] => {
+      const tokens = String(raw || '')
+        .split(/[\/,–—|]\s*|\s+to\s+/)
+        .map(s => normalizeLoc(s.replace(/\(.*?\)/g, '')))
         .filter(s => s.length >= 2 && s !== 'radius:');
+      const specific = tokens.filter(t => !UMBRELLA_LOC_TOKENS.has(t));
+      return specific.length > 0 ? specific : tokens;
+    };
 
-      const propLoc = (property?.locality || '').toLowerCase().trim();
-      const propAddress = (property?.full_address || property?.address || '').toLowerCase().trim();
-      const propCity = (property?.city || '').toLowerCase().trim();
-      const propTitle = (property?.title || '').toLowerCase().trim();
+    const primaryLocRaw = [customer?.preferredArea, customer?.preferred_location, customer?.locality].filter(Boolean).join(', ');
+    const secondaryLocRaw = [customer?.secondary_areas, customer?.secondaryAreas].filter(Boolean).join(', ');
+    const primaryTokens = extractLocTokens(primaryLocRaw);
+    const secondaryTokens = extractLocTokens(secondaryLocRaw).filter(t => !primaryTokens.includes(t));
 
-      const isGreaterKolkataRegion = (s: string) => 
-        s.includes('kolkata') || s.includes('barasat') || s.includes('madhyamgram') || 
-        s.includes('duttapukur') || s.includes('barrackpore') || s.includes('barackpur') || 
-        s.includes('24 parganas') || s.includes('west bengal') || s.includes('bengal');
+    const propLocClean = normalizeLoc(String(property?.locality || '').replace(/greater kolkata/gi, ''));
+    const propAddrClean = normalizeLoc(String(property?.full_address || property?.address || '').replace(/greater kolkata/gi, ''));
+    const propSearchClean = normalizeLoc(String(property?.resolvedSearchText || ''));
+    const propTitleClean = normalizeLoc(String(property?.title || ''));
+    const combinedPropLoc = [propLocClean, propAddrClean, propSearchClean, propTitleClean].filter(Boolean).join(' ');
 
-      const matches = prefLocs.some((loc: string) => 
-        propLoc.includes(loc) || loc.includes(propLoc) || 
-        propAddress.includes(loc) || loc.includes(propAddress) ||
-        propCity.includes(loc) || loc.includes(propCity) ||
-        propTitle.includes(loc) ||
-        (isGreaterKolkataRegion(loc) && isGreaterKolkataRegion(propAddress || propLoc))
-      );
+    if (primaryTokens.length > 0 || secondaryTokens.length > 0) {
+      const tokenMatchesProp = (tok: string) =>
+        combinedPropLoc.includes(tok) ||
+        (propLocClean.length >= 3 && tok.includes(propLocClean));
 
-      if (matches) {
+      const matchesPrimary = primaryTokens.some(tokenMatchesProp);
+      const matchesSecondary = secondaryTokens.some(tokenMatchesProp);
+
+      if (matchesPrimary) {
         breakdown.loc = 20;
+      } else if (matchesSecondary) {
+        breakdown.loc = 14;
       } else {
-        breakdown.loc = 20;
+        breakdown.loc = 0;
+        isStrictMatch = false;
+        mismatchReasons.push(`Location Mismatch: Requested ${primaryTokens.join(', ') || secondaryTokens.join(', ')}, Property is ${property?.locality || property?.full_address || 'Unknown'}`);
       }
     } else {
       breakdown.loc = 20;
@@ -11284,16 +11148,14 @@ export default function App() {
     const propBhkStr = (property?.configuration || property?.bhk || '').toUpperCase().replace(/\s+/g, '');
 
     if (custBhkStr.trim().length > 0 && propBhkStr.trim().length > 0) {
-      const requestedBhks = custBhkStr.split(/[\/,|]/).map(b => b.trim()).filter(Boolean);
+      const requestedBhks = custBhkStr.split(/[\/,|]/).map((b: string) => b.trim()).filter(Boolean);
 
-      const matchesBhk = requestedBhks.some(reqBhk => {
+      const matchesBhk = requestedBhks.some((reqBhk: string) => {
         if (!reqBhk) return false;
-        return propBhkStr === reqBhk || 
-          propBhkStr.includes(reqBhk) || 
-          reqBhk.includes(propBhkStr) ||
-          (reqBhk.includes('2') && propBhkStr.includes('2')) ||
-          (reqBhk.includes('3') && propBhkStr.includes('3')) ||
-          (reqBhk.includes('1') && propBhkStr.includes('1'));
+        const reqNum = reqBhk.match(/(\d+)/)?.[1];
+        const propNum = propBhkStr.match(/(\d+)/)?.[1];
+        if (reqNum && propNum) return reqNum === propNum;
+        return propBhkStr === reqBhk || propBhkStr.includes(reqBhk) || reqBhk.includes(propBhkStr);
       });
 
       if (matchesBhk) {
@@ -11308,21 +11170,215 @@ export default function App() {
     }
 
     // --- 4. SQUARE FEET AREA MATCH (10%) ---
-    breakdown.sqft = 10;
+    const parseAreaNum = (v: any): number => {
+      if (v === undefined || v === null || v === '') return 0;
+      const num = parseFloat(String(v).replace(/,/g, '').replace(/[^0-9.]/g, ''));
+      return isNaN(num) || num <= 0 ? 0 : num;
+    };
+    let reqMinArea = parseAreaNum(customer?.super_builtup_area_min || customer?.carpet_area_min);
+    let reqMaxArea = parseAreaNum(customer?.super_builtup_area_max || customer?.carpet_area_max);
+    if (reqMinArea === 0 && reqMaxArea === 0 && customer?.carpetArea) {
+      const areaParts = String(customer.carpetArea).split(/[-–—]|to/i).map(parseAreaNum).filter(n => n > 0);
+      if (areaParts.length >= 2) {
+        reqMinArea = Math.min(...areaParts);
+        reqMaxArea = Math.max(...areaParts);
+      } else if (areaParts.length === 1) {
+        reqMinArea = areaParts[0] * 0.85;
+        reqMaxArea = areaParts[0] * 1.15;
+      }
+    }
+    const propSuperArea = parseAreaNum(property?.super_builtup_area || property?.built_up_area_sqft || property?.area_sqft);
+    const propCarpetArea = parseAreaNum(property?.carpet_area);
+    const propArea = propSuperArea || propCarpetArea;
 
-    // --- 5. POSSESSION & VASTU FACING MATCH (10%) ---
-    breakdown.possession_facing = 10;
+    if (reqMinArea > 0 || reqMaxArea > 0) {
+      const low = reqMinArea > 0 ? reqMinArea : 0;
+      const high = reqMaxArea > 0 ? reqMaxArea : 999999;
+      if (propArea > 0) {
+        const inExactRange =
+          (propSuperArea > 0 && propSuperArea >= low && propSuperArea <= high) ||
+          (propCarpetArea > 0 && propCarpetArea >= low && propCarpetArea <= high);
+        const tolLow = low * 0.85;
+        const tolHigh = high < 999999 ? high * 1.15 : 999999;
+        const inTolRange =
+          (propSuperArea > 0 && propSuperArea >= tolLow && propSuperArea <= tolHigh) ||
+          (propCarpetArea > 0 && propCarpetArea >= tolLow && propCarpetArea <= tolHigh);
+
+        if (inExactRange) {
+          breakdown.sqft = 10;
+        } else if (inTolRange) {
+          breakdown.sqft = 6;
+        } else {
+          breakdown.sqft = 0;
+          isStrictMatch = false;
+          mismatchReasons.push(`Area Mismatch: Requested ${low}–${high} Sq.Ft, Property is ${propArea} Sq.Ft`);
+        }
+      } else {
+        breakdown.sqft = 5;
+      }
+    } else {
+      breakdown.sqft = 10;
+    }
+
+    // --- 5. POSSESSION & VASTU FACING MATCH (10% = 5% Possession + 5% Facing) ---
+    let possScore = 5;
+    const custPoss = String(customer?.possessionStatus || customer?.possession_status || '').toLowerCase().trim();
+    const propPoss = String(property?.possession_status || property?.possession || '').toLowerCase().trim();
+    if (custPoss && !custPoss.includes('any') && !custPoss.includes('all') && propPoss) {
+      const isCustReady = custPoss.includes('ready') || custPoss.includes('rtm') || custPoss.includes('immediate');
+      const isPropReady = propPoss.includes('ready') || propPoss.includes('rtm') || propPoss.includes('immediate');
+      const isCustUC = custPoss.includes('construction') || custPoss.includes('upcoming');
+      const isPropUC = propPoss.includes('construction') || propPoss.includes('upcoming');
+      if ((isCustReady && isPropReady) || (isCustUC && isPropUC) || custPoss === propPoss) {
+        possScore = 5;
+      } else {
+        possScore = 0;
+      }
+    }
+
+    let facingScore = 5;
+    const custFacing = String(customer?.facing || '').toLowerCase().replace(/facing/g, '').trim();
+    const propFacing = String(property?.facing || '').toLowerCase().replace(/facing/g, '').trim();
+    if (custFacing && !custFacing.includes('any') && !custFacing.includes('open') && propFacing) {
+      if (propFacing === custFacing || propFacing.includes(custFacing) || custFacing.includes(propFacing)) {
+        facingScore = 5;
+      } else {
+        const dirs = ['north', 'south', 'east', 'west'];
+        const sharedDir = dirs.some(d => custFacing.includes(d) && propFacing.includes(d));
+        facingScore = sharedDir ? 3 : 0;
+      }
+    }
+    breakdown.possession_facing = possScore + facingScore;
 
     // --- 6. FLOOR PREFERENCE MATCH (5%) ---
-    breakdown.floor_pref = 5;
+    const avoidedRaw = String(customer?.avoided_floors || customer?.non_preferred_floor || '').toLowerCase();
+    const preferredRaw = String(customer?.preferred_floors || customer?.floor_pref || '').toLowerCase();
+    const rawPropFloor = String(property?.floor_num ?? property?.floor_number ?? property?.unit_floor ?? property?.floor_no ?? property?.floor ?? '').trim().toLowerCase();
+    const totalFloorsStr = String(property?.total_floors || '').trim();
+    const maxFloorMatch = totalFloorsStr.match(/g\+(\d+)/i) || totalFloorsStr.match(/(\d+)/);
+    const maxFloorNum = maxFloorMatch ? parseInt(maxFloorMatch[1], 10) : null;
+    const propFloorNum = rawPropFloor === 'g' || rawPropFloor === 'ground' ? 0 : parseInt(rawPropFloor.replace(/[^\d-]/g, ''), 10);
+
+    if (avoidedRaw || preferredRaw) {
+      if (rawPropFloor) {
+        const isGround = rawPropFloor === 'g' || rawPropFloor === 'ground' || propFloorNum === 0;
+        const isBasement = rawPropFloor.includes('b') || (!isNaN(propFloorNum) && propFloorNum < 0);
+        const isTop = rawPropFloor.includes('top') || rawPropFloor.includes('penthouse') || (maxFloorNum !== null && !isNaN(propFloorNum) && propFloorNum >= maxFloorNum);
+
+        const hitsAvoided =
+          (avoidedRaw.includes('ground') && isGround) ||
+          (avoidedRaw.includes('basement') && isBasement) ||
+          ((avoidedRaw.includes('top') || avoidedRaw.includes('penthouse')) && isTop) ||
+          (!isNaN(propFloorNum) && propFloorNum > 0 && new RegExp(`\\b${propFloorNum}(?:st|nd|rd|th)?\\b`).test(avoidedRaw));
+
+        if (hitsAvoided) {
+          breakdown.floor_pref = 0;
+          isStrictMatch = false;
+          mismatchReasons.push(`Avoided Floor Mismatch: Unit is on floor "${rawPropFloor}"`);
+        } else if (preferredRaw) {
+          const hitsPref =
+            (preferredRaw.includes('ground') && isGround) ||
+            (preferredRaw.includes('top') && isTop) ||
+            (!isNaN(propFloorNum) && propFloorNum > 0 && new RegExp(`\\b${propFloorNum}(?:st|nd|rd|th)?\\b`).test(preferredRaw)) ||
+            (preferredRaw.includes('low') && !isNaN(propFloorNum) && propFloorNum >= 1 && propFloorNum <= 2) ||
+            (preferredRaw.includes('mid') && !isNaN(propFloorNum) && propFloorNum >= 2 && propFloorNum <= 4) ||
+            (preferredRaw.includes('high') && !isNaN(propFloorNum) && propFloorNum >= 4);
+          breakdown.floor_pref = hitsPref ? 5 : 2;
+        } else {
+          breakdown.floor_pref = 5;
+        }
+      } else {
+        breakdown.floor_pref = 3; // Floor number not recorded on unit
+      }
+    } else {
+      breakdown.floor_pref = 5;
+    }
 
     // --- 7. PROPERTY CATEGORY TYPE MATCH (5%) ---
-    breakdown.type = 5;
+    const normalizeCat = (v: string) => {
+      const s = String(v || '').toLowerCase();
+      if (s.includes('flat') || s.includes('apartment')) return 'FLAT';
+      if (s.includes('villa') || s.includes('bungalow') || s.includes('house')) return 'VILLA';
+      if (s.includes('plot') || s.includes('land')) return 'PLOT';
+      if (s.includes('commercial') || s.includes('office') || s.includes('shop')) return 'COMMERCIAL';
+      if (s.includes('duplex')) return 'DUPLEX';
+      if (s.includes('penthouse')) return 'PENTHOUSE';
+      return s.trim();
+    };
+    const custCat = normalizeCat(customer?.property_type || customer?.propertyType || '');
+    const propCat = normalizeCat(property?.property_type || property?.type || '');
+    if (custCat && propCat && !custCat.includes('any')) {
+      if (custCat === propCat) {
+        breakdown.type = 5;
+      } else {
+        breakdown.type = 0;
+        isStrictMatch = false;
+        mismatchReasons.push(`Category Mismatch: Requested ${customer?.property_type || customer?.propertyType}, Property is ${property?.property_type || property?.type}`);
+      }
+    } else {
+      breakdown.type = 5;
+    }
 
     // --- 8. PROPERTY CONDITION & FURNISHING MATCH (5%) ---
-    breakdown.condition = 5;
+    const custCond = String(customer?.property_condition || customer?.condition || customer?.furnishing || '').toLowerCase().trim();
+    const propCond = String(property?.condition || property?.property_condition || property?.furnishing || '').toLowerCase().trim();
+    if (custCond && !custCond.includes('any')) {
+      if (propCond) {
+        breakdown.condition = (propCond.includes(custCond) || custCond.includes(propCond)) ? 5 : 0;
+      } else {
+        breakdown.condition = 3;
+      }
+    } else {
+      breakdown.condition = 5;
+    }
 
-    const total = isStrictMatch ? Math.min(100, breakdown.bud + breakdown.loc + breakdown.bhk + breakdown.sqft + breakdown.possession_facing + breakdown.floor_pref + breakdown.type + breakdown.condition) : 0;
+    // --- 9. PARKING REQUIREMENT MATCH (10%) ---
+    const custParking = String(customer?.parking || customer?.parking_type || '').toLowerCase().trim();
+    if (!custParking || custParking.includes('not required') || custParking.includes('no parking') || custParking === 'none' || custParking.includes('any')) {
+      breakdown.parking = 10;
+    } else {
+      const covCap = Number(property?.total_covered_parking_capacity || 0);
+      const openCap = Number(property?.total_open_parking_capacity || 0);
+      const evCap = Number(property?.total_ev_parking_capacity || 0);
+      const parkPrice = Number(String(property?.parking_price || property?.car_parking_charge || 0).replace(/[^0-9.]/g, '')) || 0;
+      const parkStr = String(property?.car_parking || property?.parking || property?.parking_required || '').toLowerCase();
+
+      const explicitlyNoParking = parkStr === 'no' || parkStr.includes('not available') || parkStr.includes('none');
+      const hasAnyParking = !explicitlyNoParking && (
+        covCap > 0 || openCap > 0 || evCap > 0 || parkPrice > 0 ||
+        parkStr.includes('yes') || parkStr.includes('covered') || parkStr.includes('open') || parkStr.includes('ev') || parkStr.includes('available')
+      );
+
+      if (!hasAnyParking) {
+        breakdown.parking = 0;
+        isStrictMatch = false;
+        mismatchReasons.push(`Parking Mismatch: Customer requested ${customer?.parking || customer?.parking_type}, Property has no parking`);
+      } else if (custParking.includes('covered') && (covCap > 0 || parkStr.includes('covered'))) {
+        breakdown.parking = 10;
+      } else if (custParking.includes('ev') && (evCap > 0 || parkStr.includes('ev'))) {
+        breakdown.parking = 10;
+      } else if (custParking.includes('open') && (openCap > 0 || parkStr.includes('open'))) {
+        breakdown.parking = 10;
+      } else {
+        breakdown.parking = 7;
+      }
+    }
+
+    const total = Math.min(
+      100,
+      Math.round(
+        breakdown.bud +
+          breakdown.loc +
+          breakdown.bhk +
+          breakdown.sqft +
+          breakdown.possession_facing +
+          breakdown.floor_pref +
+          breakdown.type +
+          breakdown.condition +
+          breakdown.parking
+      )
+    );
+
     return { 
       total, 
       breakdown, 
@@ -11366,7 +11422,6 @@ export default function App() {
         users={users}
         onUpdateUsers={async (updatedUsers) => {
           setUsers(updatedUsers);
-          await syncAllToMongoDB({ users: updatedUsers });
         }}
         onBackToLogin={(prefilledEmail) => {
           setIsForgotPassword(false);
@@ -11384,10 +11439,30 @@ export default function App() {
     );
   }
 
+  if (authChecking) {
+    return (
+      <div style={{
+        minHeight: '100vh',
+        width: '100vw',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: '#090d16',
+        color: '#e2e8f0',
+        fontFamily: 'system-ui, -apple-system, sans-serif',
+        gap: '12px'
+      }}>
+        <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#38bdf8' }}>SWARAMAYI ENTERPRISE CRM</div>
+        <div style={{ fontSize: '0.85rem', color: '#94a3b8' }}>Verifying active MongoDB session...</div>
+      </div>
+    );
+  }
+
   const isLoginPage = !isLoggedIn || currentPath.toLowerCase().startsWith('/login');
 
   if (isLoginPage) {
-    const handleDoLogin = (overrideEmail?: string, overrideRole?: string) => {
+    const handleDoLogin = async (overrideEmail?: string) => {
       const emailToTest = (overrideEmail || loginEmail || '').trim().toLowerCase();
       const passToTest = (loginPassword || '').trim();
 
@@ -11401,64 +11476,46 @@ export default function App() {
         return;
       }
 
-      // Check against registered users in database
-      const matchedUser = users.find(u => 
-        (u.email && u.email.trim().toLowerCase() === emailToTest) || 
-        (u.username && u.username.trim().toLowerCase() === emailToTest)
-      );
-
-      const isSuperAdmin = emailToTest === 'avishek@swaramayi.info' || emailToTest === 'admin@swaramayi.com';
-
-      if (!matchedUser && !isSuperAdmin) {
-        setLoginErrorMsg(`❌ Access Denied: User '${emailToTest}' is NOT registered in the system database. Access strictly prohibited.`);
-        return;
-      }
-
-      const expectedPassword = matchedUser?.password || (isSuperAdmin ? 'Swaramayi@2026' : '');
-
-      const isPasswordValid = 
-        passToTest === expectedPassword ||
-        passToTest.toLowerCase() === expectedPassword.toLowerCase() ||
-        (isSuperAdmin && (
-          passToTest === 'swaramayi2026' || 
-          passToTest.toLowerCase() === 'swaramayi2026' || 
-          passToTest === 'admin' ||
-          passToTest === 'avishek@123' ||
-          passToTest.toLowerCase() === 'avishek@123'
-        ));
-
-      if (!isPasswordValid) {
-        setLoginErrorMsg(`❌ Access Denied: Incorrect password provided for '${emailToTest}'. Default password is Swaramayi@2026.`);
-        return;
-      }
-
-      // Valid credentials provided
-      const activeUser = matchedUser || (isSuperAdmin ? users.find(u => u.role === 'SUPER_ADMIN') : null) || {
-        id: 'USR-01',
-        username: 'Avishek Das (Super Admin)',
-        full_name: 'Avishek Das',
-        email: 'avishek@swaramayi.info',
-        role: 'SUPER_ADMIN',
-        designation: 'Managing Director & Founder',
-        branch_name: 'Head Office (Kolkata)',
-        department: 'Executive Board',
-        team_name: 'Corporate Leadership Squad',
-        manager_name: 'Self',
-        is_active: true,
-        user_status: 'ACTIVE'
-      };
-
-      setLoggedInUser(activeUser);
-      setCurrentRole(activeUser.role || 'SUPER_ADMIN');
-
+      setLoginLoading(true);
       setLoginErrorMsg('');
-      setIsLoggedIn(true);
-      setCurrentPath('/');
-      if (typeof window !== 'undefined') {
-        sessionStorage.setItem('swaramayi_is_logged_in', 'true');
-        sessionStorage.setItem('swaramayi_logged_in_user_v2', JSON.stringify(activeUser));
-        localStorage.removeItem('swaramayi_is_logged_in');
-        window.history.pushState({}, '', '/');
+      try {
+        const res = await fetch(getBackendApiUrl('/api/v1/auth/login'), {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: emailToTest,
+            password: passToTest,
+            rememberMe
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.status !== 'SUCCESS' || !data.user) {
+          setLoginErrorMsg(`❌ ${data.message || 'Authentication failed. Please check your credentials.'}`);
+          return;
+        }
+
+        const activeUser = data.user;
+        setLoggedInUser(activeUser);
+        setCurrentRole(data.current_role || activeUser.role || 'SUPER_ADMIN');
+        if (data.ui_preferences?.active_tab) {
+          setActiveTab(data.ui_preferences.active_tab as any);
+        }
+        if (data.ui_preferences?.theme_mode === 'light' || data.ui_preferences?.theme_mode === 'dark') {
+          setThemeMode(data.ui_preferences.theme_mode);
+        }
+        hasHydratedPreferencesRef.current = true;
+        setLoginPassword('');
+        setLoginErrorMsg('');
+        setIsLoggedIn(true);
+        setCurrentPath('/');
+        if (typeof window !== 'undefined') {
+          window.history.pushState({}, '', '/');
+        }
+      } catch (err: any) {
+        setLoginErrorMsg(`❌ Unable to reach authentication server: ${err?.message || 'Network error'}`);
+      } finally {
+        setLoginLoading(false);
       }
     };
 
@@ -11612,7 +11669,12 @@ export default function App() {
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
                   <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: isLight ? '#64748b' : '#94a3b8', cursor: 'pointer', fontWeight: '700' }}>
-                    <input type="checkbox" defaultChecked style={{ accentColor: '#0284c7' }} /> Remember me
+                    <input
+                      type="checkbox"
+                      checked={rememberMe}
+                      onChange={(e) => setRememberMe(e.target.checked)}
+                      style={{ accentColor: '#0284c7' }}
+                    /> Remember me
                   </label>
                   <a 
                     href="#forgot" 
@@ -11632,9 +11694,10 @@ export default function App() {
 
                 <button 
                   type="submit" 
-                  style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '14px', borderRadius: '10px', fontWeight: '900', fontSize: '0.95rem', cursor: 'pointer', boxShadow: '0 4px 14px rgba(2, 132, 199, 0.35)', marginTop: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
+                  disabled={loginLoading}
+                  style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '14px', borderRadius: '10px', fontWeight: '900', fontSize: '0.95rem', cursor: loginLoading ? 'wait' : 'pointer', opacity: loginLoading ? 0.75 : 1, boxShadow: '0 4px 14px rgba(2, 132, 199, 0.35)', marginTop: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
                 >
-                  <Key size={18} /> SECURE LOGIN TO ENTERPRISE OS
+                  <Key size={18} /> {loginLoading ? 'AUTHENTICATING SESSION...' : 'SECURE LOGIN TO ENTERPRISE OS'}
                 </button>
 
               </form>
@@ -11771,14 +11834,7 @@ export default function App() {
           {/* 17. Logout */}
           <button onClick={() => {
     if (isMobile) setIsMobileSidebarOpen(false);
-    setIsLoggedIn(false);
-    setCurrentPath('/login');
-    if (typeof window !== 'undefined') {
-                  sessionStorage.removeItem('swaramayi_is_logged_in');
-                  sessionStorage.removeItem('swaramayi_current_role');
-      localStorage.removeItem('swaramayi_is_logged_in');
-      window.history.pushState({}, '', '/login');
-    }
+    handleLogout();
   }} style={{ display: 'flex', alignItems: 'center', gap: '12px', width: '100%', padding: '10px 14px', borderRadius: '8px', background: 'rgba(239, 68, 68, 0.15)', color: '#ef4444', border: '1px solid rgba(239, 68, 68, 0.35)', fontSize: '0.875rem', fontWeight: '800', cursor: 'pointer', textAlign: 'left', marginTop: '12px' }}>
             <LogOut size={18} /> <span>🔒 Logout & Sign In</span>
           </button>
@@ -11869,13 +11925,14 @@ export default function App() {
                 style={{ background: 'transparent', border: 'none', color: isLight ? '#0f172a' : '#ffffff', outline: 'none', fontSize: '0.85rem', width: '100%', fontWeight: '700' }}
               />
               {searchQuery && (
-                <X 
-                  size={16} 
-                  color="#94a3b8" 
-                  style={{ cursor: 'pointer', flexShrink: 0 }} 
-                  onClick={() => { setSearchQuery(''); setIsSearchFocused(false); }}
-                  title="Clear Search"
-                />
+                <span title="Clear Search" style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+                  <X 
+                    size={16} 
+                    color="#94a3b8" 
+                    style={{ cursor: 'pointer', flexShrink: 0 }} 
+                    onClick={() => { setSearchQuery(''); setIsSearchFocused(false); }}
+                  />
+                </span>
               )}
             </div>
 
@@ -11958,7 +12015,7 @@ export default function App() {
                             borderRadius: '8px',
                             display: 'flex',
                             alignItems: 'center',
-                            justify: 'space-between',
+                            justifyContent: 'space-between',
                             gap: '12px',
                             cursor: 'pointer',
                             marginBottom: '4px',
@@ -12088,7 +12145,11 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => {
-                                setSystemNotifications(prev => prev.filter(n => n.id !== notif.id));
+                                setSystemNotifications(prev => {
+                                  const next = prev.filter(n => n.id !== notif.id);
+                                  syncAllToMongoDB({ notifications: next });
+                                  return next;
+                                });
                               }}
                               style={{ background: 'rgba(239, 68, 68, 0.2)', color: '#ef4444', border: '1px solid #ef4444', padding: '4px 8px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '800', cursor: 'pointer' }}
                             >
@@ -12103,7 +12164,10 @@ export default function App() {
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '8px', gap: '8px' }}>
                     <button
                       type="button"
-                      onClick={() => setSystemNotifications([])}
+                      onClick={() => {
+                        setSystemNotifications([]);
+                        syncAllToMongoDB({ notifications: [] });
+                      }}
                       style={{ background: 'none', border: 'none', color: '#ef4444', fontSize: '0.72rem', fontWeight: '800', cursor: 'pointer' }}
                     >
                       Clear All Alerts
@@ -12111,16 +12175,7 @@ export default function App() {
                     {isMobile && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setIsLoggedIn(false);
-                          setCurrentPath('/login');
-                          if (typeof window !== 'undefined') {
-                            sessionStorage.removeItem('swaramayi_is_logged_in');
-                            sessionStorage.removeItem('swaramayi_current_role');
-                            localStorage.removeItem('swaramayi_is_logged_in');
-                            window.history.pushState({}, '', '/login');
-                          }
-                        }}
+                        onClick={() => handleLogout()}
                         style={{ background: 'rgba(239, 68, 68, 0.2)', color: '#ef4444', border: '1px solid #ef4444', padding: '4px 8px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: '800', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}
                       >
                         <LogOut size={12} /> Logout
@@ -12308,18 +12363,7 @@ export default function App() {
             )}
             {!isMobile && (
               <button 
-                onClick={() => {
-                  setIsLoggedIn(false);
-                  setLoggedInUser(null);
-                  setCurrentPath('/login');
-                  if (typeof window !== 'undefined') {
-                    sessionStorage.removeItem('swaramayi_is_logged_in');
-                    sessionStorage.removeItem('swaramayi_current_role');
-                    sessionStorage.removeItem('swaramayi_logged_in_user_v2');
-                    localStorage.removeItem('swaramayi_is_logged_in');
-                    window.history.pushState({}, '', '/login');
-                  }
-                }} 
+                onClick={() => handleLogout()} 
                 title="Logout / Switch Account" 
                 style={{ 
                   background: 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)', 
@@ -12346,16 +12390,7 @@ export default function App() {
           {isMobile && (
             <div style={{ width: '100%', display: 'flex', justifyContent: 'flex-start', marginTop: '2px' }}>
               <button 
-                onClick={() => {
-                  setIsLoggedIn(false);
-                  setCurrentPath('/login');
-                  if (typeof window !== 'undefined') {
-                    sessionStorage.removeItem('swaramayi_is_logged_in');
-                    sessionStorage.removeItem('swaramayi_current_role');
-                    localStorage.removeItem('swaramayi_is_logged_in');
-                    window.history.pushState({}, '', '/login');
-                  }
-                }} 
+                onClick={() => handleLogout()} 
                 title="Logout / Switch Account" 
                 style={{ 
                   width: '48%',
@@ -13822,6 +13857,8 @@ export default function App() {
               setActiveRoleSubTab={setActiveRoleSubTab}
               customRoles={customRoles}
               setCustomRoles={setCustomRoles}
+              rolePermissions={rolePermissions}
+              setRolePermissions={setRolePermissions}
               currentRole={currentRole}
               setCurrentRole={setCurrentRole}
               userRoleScopeSearchQuery={userRoleScopeSearchQuery}
@@ -13871,6 +13908,10 @@ export default function App() {
               setDevelopers={setDevelopers}
               propertyUnits={propertyUnits}
               setPropertyUnits={setPropertyUnits}
+              parkingStockConfig={parkingStockConfig}
+              setParkingStockConfig={setParkingStockConfig}
+              projectParkingStockMap={projectParkingStockMap}
+              setProjectParkingStockMap={setProjectParkingStockMap}
               projectVisitAgreements={projectVisitAgreements}
               editingProperty={editingProperty}
               newPropertyForm={newPropertyForm}
@@ -13880,7 +13921,7 @@ export default function App() {
               devProjectAltMobile={devProjectAltMobile}
               setDevProjectAltMobile={setDevProjectAltMobile}
               verifiedDevProjectsList={verifiedDevProjectsList}
-              setVerifiedDevProjectsList={setVerifiedDevProjectsList}
+              setVerifiedDevProjectsList={handleSetVerifiedDevProjectsList}
               devProjectOtpVerified={devProjectOtpVerified}
               setDevProjectOtpVerified={setDevProjectOtpVerified}
               devProjectOtpSent={devProjectOtpSent}
@@ -13888,7 +13929,7 @@ export default function App() {
               devProjectOtpInput={devProjectOtpInput}
               setDevProjectOtpInput={setDevProjectOtpInput}
               isCapturingGps={isCapturingGps}
-              gpsCaptureStatus={gpsCaptureStatus}
+              gpsCaptureStatus={gpsCaptureStatus || ''}
               setGpsCaptureStatus={setGpsCaptureStatus}
               handleCaptureCurrentGpsLocation={handleCaptureCurrentGpsLocation}
               detectLocalityFromCoords={detectLocalityFromCoords}
@@ -14137,6 +14178,10 @@ export default function App() {
               recycledItems={recycledItems}
               setUpdateReqForm={setUpdateReqForm}
               setShowUpdateRequirementModal={setShowUpdateRequirementModal}
+              matchingRequestsQueue={matchingRequestsQueue}
+              calculatePropertyMatchScore={calculatePropertyMatchScore}
+              followups={followups}
+              setFollowups={setFollowups}
             />
           )}
 
@@ -14203,6 +14248,8 @@ export default function App() {
               recycledItems={recycledItems}
               users={users}
               generateNextBookingCode={generateNextBookingCode}
+              followups={followups}
+              setFollowups={setFollowups}
             />
           )}
 
@@ -14244,7 +14291,7 @@ export default function App() {
               customRoles={customRoles}
               isLight={isLight}
               windowWidth={windowWidth}
-              profileToastMessage={profileToastMessage}
+              profileToastMessage={profileToastMessage || ''}
               handleStartEditProfile={handleStartEditProfile}
               handleOpenSecurityAuditModal={handleOpenSecurityAuditModal}
               loggedInUser={loggedInUser}
@@ -14292,6 +14339,8 @@ export default function App() {
               recycledItems={recycledItems}
               bookings={bookings}
               setBookings={setBookings}
+              individualCostSheets={individualCostSheets}
+              properties={properties}
               syncAllToMongoDB={syncAllToMongoDB}
               setActiveTab={setActiveTab}
               generateNextBookingCode={generateNextBookingCode}
@@ -14441,8 +14490,8 @@ export default function App() {
 
             <form onSubmit={async (e) => {
               e.preventDefault();
-              const newId = `AGR-DEV-${Date.now().toString().slice(-4)}`;
-              const newCode = generateNextAgreementCode(true);
+              const newCode = await reserveNextCodeFromBackend('dev_agr');
+              const newId = newCode || `AGR-DEV-${Date.now()}`;
               const fullTitle = `Channel Partner Agreement — ${newDevAgreementForm.project_name} (${newDevAgreementForm.developer_name})`;
 
               const newAgreement = {
@@ -14463,21 +14512,11 @@ export default function App() {
                 signed_at: new Date().toLocaleString()
               };
 
-              const updatedAgreements = [newAgreement, ...agreements];
+              const updatedAgreements = [newAgreement, ...(agreements || [])];
               setAgreements(updatedAgreements);
               setAgreementCategory('developer');
               setShowCreateDevAgreementModal(false);
 
-              // Directly persist to MongoDB Atlas with immediate network fetch
-              try {
-                await fetch(getBackendApiUrl('/api/v1/crm/sync'), {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ agreements: updatedAgreements })
-                });
-              } catch (err) {
-                console.warn('Direct agreement fetch sync error:', err);
-              }
               if (syncAllToMongoDB) {
                 await syncAllToMongoDB({ agreements: updatedAgreements });
               }
@@ -14893,19 +14932,53 @@ export default function App() {
         const custName = cust.customerName || cs.customerName || 'Valued Customer';
         const custMobile = cust.mobile || cs.mobile || '91-9593193209';
         const custId = cust.customerId || cust.customerNumber || cs.customerId || 'SRM-CUS-2026-000192';
-        const custEmail = cust.email || `${custName.toLowerCase().replace(/[^a-z0-9]/g, '.')}37@gmail.com`;
-        const preferredLoc = cust.preferredLocation || prop.locality || cs.locality || 'Madhyamgram, Kolkata';
-        const budgetRange = cust.budgetRange || '₹25 Lakhs - ₹50 Lakhs';
+        const matchId = match.matchId || cs.matchId || 'SRM-MAT-2026-710021';
+        const liveViewCust = (customers || []).find((c: any) =>
+          (c.customer_number && custId && c.customer_number === custId) ||
+          (c.id && custId && c.id === custId)
+        );
+        const liveViewMatch = (matchingRequestsQueue || []).find((m: any) =>
+          (m.requestId && matchId && m.requestId === matchId) ||
+          (m.customerNumber && custId && m.customerNumber === custId)
+        );
+        const formatViewBudget = (obj: any): string => {
+          if (!obj) return '';
+          if (obj.budgetRange && String(obj.budgetRange).trim()) return String(obj.budgetRange).trim();
+          if (obj.budget && String(obj.budget).trim()) return String(obj.budget).trim();
+          const bMin = obj.budget_min;
+          const bMax = obj.budget_max;
+          if (bMin || bMax) {
+            const minUnit = obj.budget_min_unit || obj.budget_unit || 'Lakhs';
+            const maxUnit = obj.budget_max_unit || obj.budget_unit || 'Lakhs';
+            if (bMin && bMax) {
+              return minUnit === maxUnit ? `₹${bMin} – ₹${bMax} ${maxUnit}` : `₹${bMin} ${minUnit} – ₹${bMax} ${maxUnit}`;
+            }
+            return `₹${bMin || bMax} ${bMin ? minUnit : maxUnit}`;
+          }
+          return '';
+        };
+
+        const custEmail = cust.email || liveViewCust?.email || `${custName.toLowerCase().replace(/[^a-z0-9]/g, '.')}37@gmail.com`;
+        const preferredLoc = cust.preferredLocation || liveViewMatch?.preferredArea || liveViewCust?.preferred_location || prop.locality || cs.locality || '';
+        const budgetRange = cust.budgetRange || formatViewBudget(liveViewMatch) || formatViewBudget(liveViewCust) || cust.budget || 'As per Requirement';
         
         const propTitle = prop.propertyTitle || prop.projectName || cs.propertyTitle || 'Selected Property';
         const devName = prop.developerName || cs.developerName || 'Partner Developer Builder';
-        const locality = prop.locality || cs.locality || 'AGARPARA';
-        const bhk = prop.bhk || prop.configuration || cs.bhk || '3BHK';
-        const reqStr = cust.requirement || `${bhk} (BUY / OUTRIGHT PURCHASE)`;
+        const locality = prop.locality || cs.locality || 'N/A';
+        const bhk = prop.bhk || prop.configuration || cs.bhk || '2BHK';
 
         const propCategory = prop.property_type || prop.propertyType || cs.propertyType || 'Flat / Apartment';
         const propCode = prop.propertyCode || cs.propertyCode || cs.propertyId || 'SRM-PROP-2026-000437';
-        const towerUnit = prop.unitNo || prop.towerUnit || 'Tower A, 5th Floor, Unit A-504';
+        const matchedViewProp = properties.find((p: any) => p.property_code === propCode || p.id === propCode);
+        const rawReqPurpose = cust.purpose && cust.purpose !== 'Self / End Use'
+          ? cust.purpose
+          : (liveViewMatch?.transactionType || liveViewMatch?.requirementType || matchedViewProp?.transaction_type || cust.purpose || liveViewCust?.purpose || 'Buy / Outright Purchase');
+        const reqStr = cust.requirement || `${bhk} (${String(rawReqPurpose).toUpperCase()})`;
+        const towerUnit = formatCostSheetTowerUnit(prop, matchedViewProp);
+        const floorRiseLabel = formatFloorOrdinal(
+          prop.floor || prop.floor_num || prop.floor_number || prop.unit_floor ||
+          matchedViewProp?.floor_num || matchedViewProp?.floor_number || matchedViewProp?.floor || ''
+        );
         
         const superAreaRaw = prop.superBuiltupArea || prop.super_builtup_area || cs.superBuiltupArea || '1150';
         const superAreaNum = parseFloat(String(superAreaRaw).replace(/,/g, '').replace(/[^\d.]/g, '')) || 1150;
@@ -14914,7 +14987,6 @@ export default function App() {
         const carpetAreaRaw = prop.carpetArea || (superAreaNum ? (superAreaNum * 0.75) : 862.5);
         const carpetAreaStr = typeof carpetAreaRaw === 'number' ? `${carpetAreaRaw.toLocaleString('en-IN')} Sq.Ft.` : (String(carpetAreaRaw).includes('Sq.Ft.') ? String(carpetAreaRaw) : `${carpetAreaRaw} Sq.Ft.`);
 
-        const matchId = match.matchId || cs.matchId || 'SRM-MAT-2026-710021';
         const matchScore = match.matchScore || cs.matchScore || 100;
         const salesExec = cs.preparedBy || cs.prepared_by || cs.salesExec || cs.sales_exec || cs.salesExecutive || cs.sales_executive || cs.createdBy || cs.created_by || cs.assignedSalesperson || cs.assigned_salesperson || cust.preparedBy || cust.assignedSalesperson || cust.assigned_salesperson || cust.salesExecutive || cust.executive_name || cust.assigned_to || match.assignedSalesperson || match.assigned_salesperson || match.salesExecutive || 'Priya Nair (Sales Exec)';
         // Format cost sheet creation date & time in local timezone (e.g. 13 Oct 2026 01:26 PM)
@@ -14983,7 +15055,13 @@ export default function App() {
         const regAmtNum = regPct > 0 ? Math.round(subtotalNum * (regPct / 100)) : 0;
         const regStr = regAmtNum > 0 ? `${formatIndianRupees(regAmtNum)} (${regPct}%)` : `₹0 (${regPct}%)`;
 
-        const lawyerStr = pb.lawyerStr || 'Included in Flat Price';
+        const lawyerChargeNum = pricing.lawyerCharge !== undefined
+          ? pricing.lawyerCharge
+          : parsePriceToNumeric(matchedViewProp?.lawyer_charge || matchedViewProp?.lawyer_fee || matchedViewProp?.legal_verification_charge || 0);
+        const lawyerStr = pb.lawyerStr ||
+          (lawyerChargeNum > 0 ? formatIndianRupees(lawyerChargeNum) : '') ||
+          (pb.legalStr && pb.legalStr !== 'N/A' && pb.legalStr !== infraStr ? pb.legalStr : '') ||
+          'Included in Flat Price';
         const brokChargeNum = pricing.brokerageCharge !== undefined ? pricing.brokerageCharge : parsePriceToNumeric(pb.brokerageStr || 0);
         const brokPct = pricing.brokeragePct !== undefined ? pricing.brokeragePct : 0;
         const brokStr = brokChargeNum > 0 ? `${formatIndianRupees(brokChargeNum)}${brokPct > 0 ? ` (${brokPct}%)` : ''}` : (pb.brokerageStr || '0% (Zero Brokerage for Buyer)');
@@ -14991,7 +15069,21 @@ export default function App() {
         const totalEstNum = subtotalNum + gstAmtNum + stampAmtNum + regAmtNum + (brokChargeNum > 0 ? brokChargeNum : 0);
         const totalEstStr = formatIndianRupees(totalEstNum);
 
-        const facingPossession = prop.facingPossession || 'North-East Facing • Ready to Move';
+        const dynamicFacing = prop.facing || matchedViewProp?.facing || '';
+        const dynamicPossession = prop.possessionStatus || prop.handoverDate || matchedViewProp?.possession_status || matchedViewProp?.handover_month_year || '';
+        const facingPossession = prop.facingPossession || ([dynamicFacing, dynamicPossession].filter(Boolean).join(' • ') || 'N/A');
+
+        const dynamicRadiusVal = match.radiusKm || liveViewMatch?.radiusKm || liveViewMatch?.radius_km || liveViewCust?.radius_km || 2;
+        const dynamicMatchPoss = dynamicPossession || 'Ready to Move';
+        const dynamicMatchFactors: string[] = (Array.isArray(match.matchFactors) && match.matchFactors.length > 0)
+          ? match.matchFactors
+          : [
+              '✓ Preferred Location',
+              `✓ Within ${dynamicRadiusVal} KM Radius`,
+              '✓ Within Budget',
+              `✓ ${bhk} Satisfied`,
+              `✓ ${dynamicMatchPoss}`
+            ];
 
         return (
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.88)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', justifyContent: 'center', zIndex: 2200, padding: windowWidth <= 640 ? '8px' : '16px', overflowY: 'auto' }}>
@@ -15323,21 +15415,11 @@ export default function App() {
                     </div>
 
                     <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                      <span style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', borderRadius: '4px', padding: '2px 7px', fontSize: '0.74rem', fontWeight: '800' }}>
-                        ✓ Preferred Location
-                      </span>
-                      <span style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', borderRadius: '4px', padding: '2px 7px', fontSize: '0.74rem', fontWeight: '800' }}>
-                        ✓ Within 10 KM Radius
-                      </span>
-                      <span style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', borderRadius: '4px', padding: '2px 7px', fontSize: '0.74rem', fontWeight: '800' }}>
-                        ✓ Within Budget
-                      </span>
-                      <span style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', borderRadius: '4px', padding: '2px 7px', fontSize: '0.74rem', fontWeight: '800' }}>
-                        ✓ {bhk} Satisfied
-                      </span>
-                      <span style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', borderRadius: '4px', padding: '2px 7px', fontSize: '0.74rem', fontWeight: '800' }}>
-                        ✓ Ready-to-Move
-                      </span>
+                      {dynamicMatchFactors.map((factor, fIdx) => (
+                        <span key={fIdx} style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', borderRadius: '4px', padding: '2px 7px', fontSize: '0.74rem', fontWeight: '800' }}>
+                          {factor.startsWith('✓') ? factor : `✓ ${factor}`}
+                        </span>
+                      ))}
                     </div>
                   </div>
 
@@ -15376,7 +15458,7 @@ export default function App() {
                             </tr>
 
                             <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
-                              <td style={{ padding: '4px 12px' }}>2. Floor Rise Charge (Floor 5th Floor)</td>
+                              <td style={{ padding: '4px 12px' }}>2. Floor Rise Charge{floorRiseLabel ? ` (${floorRiseLabel})` : ''}</td>
                               <td style={{ padding: '4px 12px', textAlign: 'right', color: '#64748b' }}>{floorRiseStr}</td>
                             </tr>
 
@@ -16519,8 +16601,8 @@ export default function App() {
                 </thead>
                 <tbody>
                   {(() => {
-                    const devList = (developerMasterList && developerMasterList.length > 0)
-                      ? developerMasterList.map((d: any) => ({
+                    const devList = (developers && developers.length > 0)
+                      ? developers.map((d: any) => ({
                           dev: d.name || 'Partner Builder',
                           introduced: (properties || []).filter((p: any) => p.developer === d.name).length || 1,
                           verified: 1,
@@ -17028,24 +17110,40 @@ export default function App() {
               <button onClick={() => setShowNewBookingModal(false)} style={{ background: 'transparent', border: 'none', color: isLight ? '#64748b' : '#94a3b8', fontSize: '1.2rem', cursor: 'pointer', fontWeight: '900' }}>✕</button>
             </div>
 
-            <form onSubmit={(e) => {
+            <form onSubmit={async (e) => {
               e.preventDefault();
               const newBkgCode = generateNextBookingCode();
               const tokAmt = Number(newBookingForm.token_amount || 500000);
               const agrValNum = Number(newBookingForm.agreement_value || 8400000);
-              const brokAmt = agrValNum * 0.02;
+              const brokAmt = Math.round(agrValNum * 0.02);
+
+              const cleanMob = String(newBookingForm.customer_mobile || '').replace(/\D/g, '').slice(-10);
+              const matchedCust = (customers || []).find((c: any) =>
+                (newBookingForm.customer_number && c.customer_number === newBookingForm.customer_number) ||
+                (cleanMob && c.mobile && String(c.mobile).replace(/\D/g, '').slice(-10) === cleanMob) ||
+                (newBookingForm.customer_name && (c.name || c.full_name || '').toLowerCase() === newBookingForm.customer_name.toLowerCase())
+              );
+              const matchedProp = (properties || []).find((p: any) =>
+                (newBookingForm.property_title && (p.title || '').toLowerCase() === newBookingForm.property_title.toLowerCase()) ||
+                (newBookingForm.project_name && (p.title || '').toLowerCase().includes(newBookingForm.project_name.toLowerCase()))
+              );
+              const resolvedCustNum = newBookingForm.customer_number || matchedCust?.customer_number || '';
+              const resolvedPropCode = matchedProp?.property_code || matchedProp?.id || '';
 
               const newBkgObj = {
-                id: `BKG-${Date.now()}`,
+                id: newBkgCode || `BKG-${Date.now()}`,
                 booking_code: newBkgCode,
                 customer_name: newBookingForm.customer_name,
-                customer_number: newBookingForm.customer_number || '',
+                customer_number: resolvedCustNum,
                 customer_mobile: newBookingForm.customer_mobile,
                 project_name: newBookingForm.project_name,
-                developer_name: newBookingForm.developer_name,
-                property_title: newBookingForm.property_title,
+                developer_name: newBookingForm.developer_name || matchedProp?.developer || '',
+                property_title: newBookingForm.property_title || newBookingForm.project_name,
+                property_code: resolvedPropCode,
+                propertyCode: resolvedPropCode,
                 tower_unit: newBookingForm.tower_unit,
                 agreement_value: '₹' + agrValNum.toLocaleString('en-IN'),
+                agreement_value_num: agrValNum,
                 token_amount: tokAmt,
                 payment_mode: newBookingForm.payment_mode,
                 payment_ref: newBookingForm.payment_ref,
@@ -17057,9 +17155,13 @@ export default function App() {
                 status: 'CONFIRMED'
               };
 
-              setBookings([newBkgObj, ...bookings]);
+              const updatedBookings = [newBkgObj, ...(bookings || [])];
+              setBookings(updatedBookings);
               setShowNewBookingModal(false);
-              alert(`🎉 Property Unit Booking ${newBkgCode} registered & unit locked successfully!`);
+              if (syncAllToMongoDB) {
+                await syncAllToMongoDB({ bookings: updatedBookings });
+              }
+              alert(`🎉 Property Unit Booking ${newBkgCode} registered & saved to MongoDB successfully!`);
             }} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               
               <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
@@ -17263,7 +17365,7 @@ export default function App() {
                 {/* LOGO BESIDE COMPANY NAME */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '2px' }}>
                   <div style={{ background: activeT.logoBg || '#ffffff', border: `2px solid ${activeT.logoBorder || '#fde047'}`, padding: '4px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', width: '46px', height: '46px', boxShadow: '0 2px 8px rgba(0,0,0,0.12)', flexShrink: 0 }}>
-                    <img src="/swaramayi-logo.png" alt="Swaramayi Logo" style={{ width: '36px', height: '36px', objectFit: 'contain' }} onError={(e) => { (e.target as HTMLElement).src = '/logo.png'; }} />
+                    <img src="/swaramayi-logo.png" alt="Swaramayi Logo" style={{ width: '36px', height: '36px', objectFit: 'contain' }} onError={(e) => { (e.target as HTMLImageElement).src = '/logo.png'; }} />
                   </div>
 
                   <h1 style={{ fontSize: '1.45rem', fontWeight: '900', color: '#0f172a', margin: 0, letterSpacing: '-0.3px', textTransform: 'uppercase' }}>
@@ -17477,7 +17579,7 @@ export default function App() {
                     🏦 OFFICIAL BANK ACCOUNT DETAILS FOR ALLOTMENT SETTLEMENT
                   </span>
                   <div style={{ fontWeight: '800', color: activeT.footerText, fontSize: '0.8rem', marginTop: '3px' }}>
-                    {(bankDetails && bankDetails[0]?.bank_name) || 'HDFC Bank'} • A/C: <span style={{ fontFamily: 'monospace' }}>{(bankDetails && bankDetails[0]?.account_number) || '50200018942109'}</span> • IFSC: <span style={{ fontFamily: 'monospace' }}>{(bankDetails && bankDetails[0]?.ifsc_code) || 'HDFC0000128'}</span> • UPI ID: {(bankDetails && bankDetails[0]?.upi_id) || 'swaramayi@hdfcbank'}
+                    {(bankDetails && bankDetails[0]?.bank_name) || 'KOTAK Bank'} • A/C: <span style={{ fontFamily: 'monospace' }}>{(bankDetails && bankDetails[0]?.account_number) || '7950182077'}</span> • IFSC: <span style={{ fontFamily: 'monospace' }}>{(bankDetails && bankDetails[0]?.ifsc_code) || 'KKBK0000323'}</span> • UPI ID: {(bankDetails && bankDetails[0]?.upi_id) || '9432328947@kotak'}
                   </div>
                 </div>
 
@@ -17538,10 +17640,10 @@ export default function App() {
               <button onClick={() => setShowCreateInvoiceModal(false)} style={{ background: 'transparent', border: 'none', color: isLight ? '#64748b' : '#94a3b8', fontSize: '1.2rem', cursor: 'pointer', fontWeight: '900' }}>✕</button>
             </div>
 
-            <form onSubmit={(e) => {
+            <form onSubmit={async (e) => {
               e.preventDefault();
               const isDev = createInvoiceForm.invoice_category === 'DEVELOPER';
-              const invNum = generateNextInvoiceCode(isDev);
+              const invNum = await reserveNextCodeFromBackend(isDev ? 'dev_invoice' : 'invoice');
               const taxVal = Number(createInvoiceForm.taxable_value || 200000);
               const applyGst = createInvoiceForm.apply_gst !== false;
               const cgstRate = applyGst && createInvoiceForm.cgst_rate !== undefined && createInvoiceForm.cgst_rate !== '' ? Number(createInvoiceForm.cgst_rate) : (applyGst ? 9 : 0);
@@ -17586,10 +17688,10 @@ export default function App() {
                 sgst_rate: `${sgstRate}%`,
                 sgst_amount: sgst,
                 total_invoice_amount: totalInv,
-                bank_name: createInvoiceForm.bank_name || 'HDFC Bank',
-                bank_account_number: createInvoiceForm.bank_account_number || '50200018942109',
-                bank_ifsc_code: createInvoiceForm.bank_ifsc_code || 'HDFC0000128',
-                bank_upi_id: createInvoiceForm.bank_upi_id || 'swaramayi@hdfcbank',
+                bank_name: createInvoiceForm.bank_name || (bankDetails && bankDetails[0]?.bank_name) || 'KOTAK Bank',
+                bank_account_number: createInvoiceForm.bank_account_number || (bankDetails && bankDetails[0]?.account_number) || '7950182077',
+                bank_ifsc_code: createInvoiceForm.bank_ifsc_code || (bankDetails && bankDetails[0]?.ifsc_code) || 'KKBK0000323',
+                bank_upi_id: createInvoiceForm.bank_upi_id || (bankDetails && bankDetails[0]?.upi_id) || '9432328947@kotak',
                 payment_status: 'UNPAID_PENDING',
                 created_date: new Date().toISOString().split('T')[0]
               };
@@ -17935,7 +18037,7 @@ export default function App() {
                       onChange={(e) => {
                         const val = e.target.value;
                         if (!val) return;
-                        const matchDev = (developerMasterList || []).find((d: any) => d.name === val);
+                        const matchDev = (developers || []).find((d: any) => d.name === val);
                         if (matchDev) {
                           setCreateInvoiceForm({
                             ...createInvoiceForm,
@@ -17955,7 +18057,7 @@ export default function App() {
                       style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #22c55e', color: '#4ade80', padding: '7px 10px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '800' }}
                     >
                       <option value="">-- Select Developer / Builder Entity --</option>
-                      {(developerMasterList || []).map((d: any, idx: number) => (
+                      {(developers || []).map((d: any, idx: number) => (
                         <option key={idx} value={d.name}>🏢 {d.name}</option>
                       ))}
                     </select>
@@ -18338,7 +18440,7 @@ export default function App() {
                           disabled={!isSuperAdmin}
                           value={createInvoiceForm.bank_name ?? ''} 
                           onChange={(e) => isSuperAdmin && setCreateInvoiceForm({ ...createInvoiceForm, bank_name: e.target.value })} 
-                          placeholder="HDFC Bank" 
+                          placeholder="KOTAK Bank" 
                           style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
                         />
                       </div>
@@ -18350,7 +18452,7 @@ export default function App() {
                           disabled={!isSuperAdmin}
                           value={createInvoiceForm.bank_account_number ?? ''} 
                           onChange={(e) => isSuperAdmin && setCreateInvoiceForm({ ...createInvoiceForm, bank_account_number: e.target.value })} 
-                          placeholder="50200018942109" 
+                          placeholder="7950182077" 
                           style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
                         />
                       </div>
@@ -18367,7 +18469,7 @@ export default function App() {
                             const clean = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 11);
                             setCreateInvoiceForm({ ...createInvoiceForm, bank_ifsc_code: clean });
                           }} 
-                          placeholder="HDFC0000128" 
+                          placeholder="KKBK0000323" 
                           style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
                         />
                       </div>
@@ -18379,7 +18481,7 @@ export default function App() {
                           disabled={!isSuperAdmin}
                           value={createInvoiceForm.bank_upi_id ?? ''} 
                           onChange={(e) => isSuperAdmin && setCreateInvoiceForm({ ...createInvoiceForm, bank_upi_id: e.target.value })} 
-                          placeholder="swaramayi@hdfcbank" 
+                          placeholder="9432328947@kotak" 
                           style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
                         />
                       </div>
@@ -18757,7 +18859,7 @@ export default function App() {
                 {/* LOGO BESIDE COMPANY NAME */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '2px', flexWrap: 'nowrap' }}>
                   <div style={{ background: activeT.logoBg || '#ffffff', border: `2px solid ${activeT.logoBorder || '#fde047'}`, padding: '4px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', width: '42px', height: '42px', boxShadow: '0 2px 8px rgba(0,0,0,0.12)', flexShrink: 0 }}>
-                    <img src="/swaramayi-logo.png" alt="Swaramayi Logo" style={{ width: '32px', height: '32px', objectFit: 'contain' }} onError={(e) => { (e.target as HTMLElement).src = '/logo.png'; }} />
+                    <img src="/swaramayi-logo.png" alt="Swaramayi Logo" style={{ width: '32px', height: '32px', objectFit: 'contain' }} onError={(e) => { (e.target as HTMLImageElement).src = '/logo.png'; }} />
                   </div>
 
                   <h1 style={{ fontSize: '1.2rem', fontWeight: '900', color: activeT.headerTitle || '#0f172a', margin: 0, letterSpacing: '-0.3px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
@@ -18807,100 +18909,107 @@ export default function App() {
 
               {/* TWO-COLUMN INFORMATIONAL CARDS */}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
-                
-                {/* CARD 1: CUSTOMER / BILLING DETAILS */}
-                <div style={{ background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.78rem' }}>
-                  <div style={{ borderBottom: `1px solid ${activeT.cardBorder}`, paddingBottom: '4px', marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ fontSize: '0.9rem' }}>👤</span>
-                    <strong style={{ color: activeT.cardTitle, fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>CUSTOMER & BILLING DETAILS</strong>
-                  </div>
+                {(() => {
+                  const isDevInvoice = showPrintInvoiceModal.invoice.invoice_category === 'DEVELOPER';
+                  const customerBillingCard = (
+                    <div key="customer-billing" style={{ background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.78rem' }}>
+                      <div style={{ borderBottom: `1px solid ${activeT.cardBorder}`, paddingBottom: '4px', marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span style={{ fontSize: '0.9rem' }}>👤</span>
+                        <strong style={{ color: activeT.cardTitle, fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>CUSTOMER & BILLING DETAILS</strong>
+                      </div>
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Issuing Branch:</span>
-                    <strong style={{ color: activeT.cardTitle }}>{showPrintInvoiceModal.invoice.branch_name || 'Kolkata Branch'}</strong>
-                  </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Issuing Branch:</span>
+                        <strong style={{ color: activeT.cardTitle }}>{showPrintInvoiceModal.invoice.branch_name || 'Kolkata Branch'}</strong>
+                      </div>
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Billed To:</span>
-                    <strong style={{ color: '#0f172a' }}>{showPrintInvoiceModal.invoice.customer_name}</strong>
-                  </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Billed To:</span>
+                        <strong style={{ color: '#0f172a' }}>{showPrintInvoiceModal.invoice.customer_name}</strong>
+                      </div>
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Customer ID:</span>
-                    <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>{showPrintInvoiceModal.invoice.customer_number || 'N/A'}</span>
-                  </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Customer ID:</span>
+                        <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>{showPrintInvoiceModal.invoice.customer_number || 'N/A'}</span>
+                      </div>
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Contact Phone:</span>
-                    <strong>{showPrintInvoiceModal.invoice.customer_mobile || '+91 90490 12345'}</strong>
-                  </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Contact Phone:</span>
+                        <strong>{showPrintInvoiceModal.invoice.customer_mobile || '+91 90490 12345'}</strong>
+                      </div>
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Email Address:</span>
-                    <span>{showPrintInvoiceModal.invoice.customer_email || ''}</span>
-                  </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Email Address:</span>
+                        <span>{showPrintInvoiceModal.invoice.customer_email || ''}</span>
+                      </div>
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Place of Supply:</span>
-                    <strong>{showPrintInvoiceModal.invoice.place_of_supply || '36 - Telangana'}</strong>
-                  </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Place of Supply:</span>
+                        <strong>{showPrintInvoiceModal.invoice.place_of_supply || '36 - Telangana'}</strong>
+                      </div>
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>GSTIN / PAN:</span>
-                    <strong style={{ fontFamily: 'monospace' }}>{showPrintInvoiceModal.invoice.customer_gstin_pan || '36ABCDE1234F1Z5'}</strong>
-                  </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>GSTIN / PAN:</span>
+                        <strong style={{ fontFamily: 'monospace' }}>{showPrintInvoiceModal.invoice.customer_gstin_pan || '36ABCDE1234F1Z5'}</strong>
+                      </div>
 
-                  <div style={{ borderTop: `1px solid ${activeT.cardBorder}`, paddingTop: '4px', marginTop: '2px' }}>
-                    <span style={{ color: '#64748b', display: 'block', marginBottom: '1px' }}>Billing Address:</span>
-                    <div style={{ fontWeight: '600', color: '#1e293b' }}>{showPrintInvoiceModal.invoice.customer_address || 'Flat 402, Royal Heights, Jubilee Hills, Hyderabad - 500033'}</div>
-                  </div>
-                </div>
-
-                {/* CARD 2: PROPERTY & UNIT PARTICULARS */}
-                <div style={{ background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.78rem' }}>
-                  <div style={{ borderBottom: `1px solid ${activeT.cardBorder}`, paddingBottom: '4px', marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ fontSize: '0.9rem' }}>🏠</span>
-                    <strong style={{ color: activeT.cardTitle, fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>PROPERTY & UNIT PARTICULARS</strong>
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Property Code:</span>
-                    <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>{showPrintInvoiceModal.invoice.property_code || 'N/A'}</span>
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Property Title:</span>
-                    <strong style={{ color: '#0f172a' }}>{showPrintInvoiceModal.invoice.property_title}</strong>
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Developer / Builder:</span>
-                    <strong>{showPrintInvoiceModal.invoice.developer_name || ''}</strong>
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Configuration:</span>
-                    <span>{showPrintInvoiceModal.invoice.property_configuration || '3 BHK Luxury Apartment'}</span>
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Locality / City:</span>
-                    <span>{showPrintInvoiceModal.invoice.property_locality || '-'}</span>
-                  </div>
-
-                  <div style={{ borderTop: `1px solid ${activeT.cardBorder}`, paddingTop: '4px', marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: '#64748b' }}>Flat Base Price:</span>
-                      <span>₹{flatPriceNum.toLocaleString('en-IN')}</span>
+                      <div style={{ borderTop: `1px solid ${activeT.cardBorder}`, paddingTop: '4px', marginTop: '2px' }}>
+                        <span style={{ color: '#64748b', display: 'block', marginBottom: '1px' }}>Billing Address:</span>
+                        <div style={{ fontWeight: '600', color: '#1e293b' }}>{showPrintInvoiceModal.invoice.customer_address || 'Flat 402, Royal Heights, Jubilee Hills, Hyderabad - 500033'}</div>
+                      </div>
                     </div>
+                  );
 
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: '#64748b' }}>Agreement Value:</span>
-                      <strong style={{ color: activeT.cardTitle }}>₹{agreementValNum.toLocaleString('en-IN')}</strong>
+                  const propertyParticularsCard = (
+                    <div key="property-particulars" style={{ background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.78rem' }}>
+                      <div style={{ borderBottom: `1px solid ${activeT.cardBorder}`, paddingBottom: '4px', marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span style={{ fontSize: '0.9rem' }}>🏠</span>
+                        <strong style={{ color: activeT.cardTitle, fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>PROPERTY & UNIT PARTICULARS</strong>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Property Code:</span>
+                        <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>{showPrintInvoiceModal.invoice.property_code || 'N/A'}</span>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Property Title:</span>
+                        <strong style={{ color: '#0f172a' }}>{showPrintInvoiceModal.invoice.property_title}</strong>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Developer / Builder:</span>
+                        <strong>{showPrintInvoiceModal.invoice.developer_name || ''}</strong>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Configuration:</span>
+                        <span>{showPrintInvoiceModal.invoice.property_configuration || '3 BHK Luxury Apartment'}</span>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Locality / City:</span>
+                        <span>{showPrintInvoiceModal.invoice.property_locality || '-'}</span>
+                      </div>
+
+                      <div style={{ borderTop: `1px solid ${activeT.cardBorder}`, paddingTop: '4px', marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: '#64748b' }}>Flat Base Price:</span>
+                          <span>₹{flatPriceNum.toLocaleString('en-IN')}</span>
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: '#64748b' }}>Agreement Value:</span>
+                          <strong style={{ color: activeT.cardTitle }}>₹{agreementValNum.toLocaleString('en-IN')}</strong>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
+                  );
 
+                  return isDevInvoice
+                    ? [propertyParticularsCard, customerBillingCard]
+                    : [customerBillingCard, propertyParticularsCard];
+                })()}
               </div>
 
               {/* PARTICULARS & TAXABLE SERVICES TABLE */}
@@ -18985,10 +19094,10 @@ export default function App() {
                   </span>
                   <div style={{ fontWeight: '800', color: activeT.footerText, fontSize: '0.8rem', marginTop: '3px' }}>
                     {(() => {
-                      const bName = (bankDetails && bankDetails[0]?.bank_name) || showPrintInvoiceModal.invoice.bank_name || 'HDFC Bank';
-                      const bAcc = (bankDetails && bankDetails[0]?.account_number) || showPrintInvoiceModal.invoice.bank_account_number || '50200018942109';
-                      const bIfsc = (bankDetails && bankDetails[0]?.ifsc_code) || showPrintInvoiceModal.invoice.bank_ifsc_code || 'HDFC0000128';
-                      let bUpi = (bankDetails && bankDetails[0]?.upi_id) || showPrintInvoiceModal.invoice.bank_upi_id || 'swaramayi@hdfcbank';
+                      const bName = (bankDetails && bankDetails[0]?.bank_name) || showPrintInvoiceModal.invoice.bank_name || 'KOTAK Bank';
+                      const bAcc = (bankDetails && bankDetails[0]?.account_number) || showPrintInvoiceModal.invoice.bank_account_number || '7950182077';
+                      const bIfsc = (bankDetails && bankDetails[0]?.ifsc_code) || showPrintInvoiceModal.invoice.bank_ifsc_code || 'KKBK0000323';
+                      let bUpi = (bankDetails && bankDetails[0]?.upi_id) || showPrintInvoiceModal.invoice.bank_upi_id || '9432328947@kotak';
                       if (typeof bUpi === 'string' && /^\d{10}[a-zA-Z]+$/.test(bUpi.trim())) {
                         bUpi = bUpi.trim().replace(/^(\d{10})([a-zA-Z]+)$/, (_m: string, p1: string, p2: string) => p1 + '@' + p2);
                       }
@@ -19094,7 +19203,7 @@ export default function App() {
                     </button>
                     <button 
                       onClick={() => {
-                        setActiveTab('cost_sheet_sharing');
+                        setActiveTab('cost_sheet_share');
                         setShowAlternativePropertyModal(null);
                       }}
                       style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: '6px 12px', borderRadius: '6px', fontWeight: '800', fontSize: '0.72rem', cursor: 'pointer' }}

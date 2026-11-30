@@ -337,25 +337,55 @@ export const BookingManagementView: React.FC<BookingManagementViewProps> = ({
     return list;
   }, [bookings, recycledItems]);
 
-  const registeredDoneBookings = (allCombinedBookings || []).filter((b: any) => {
-    const hasActiveInvoice = invoices && Array.isArray(invoices) && invoices.some((inv: any) => 
-      (b.booking_code && inv.booking_code === b.booking_code) || 
-      (b.id && inv.booking_id === b.id) ||
-      (b.customer_number && inv.customer_number === b.customer_number)
-    );
-    if (hasActiveInvoice) return true;
+  const registeredDoneBookings = React.useMemo(() => {
+    const matched = (allCombinedBookings || []).filter((b: any) => {
+      const hasActiveInvoice = invoices && Array.isArray(invoices) && invoices.some((inv: any) => {
+        if (b.booking_code && inv.booking_code) {
+          return String(inv.booking_code).trim().toLowerCase() === String(b.booking_code).trim().toLowerCase();
+        }
+        if (b.id && inv.booking_id && String(inv.booking_id).trim().toLowerCase() === String(b.id).trim().toLowerCase()) {
+          return true;
+        }
+        return !b.booking_code && !inv.booking_code && Boolean(b.customer_number && inv.customer_number === b.customer_number);
+      });
+      if (hasActiveInvoice) return true;
 
-    // If invoices list exists in app state: a booking is registered ONLY if it has an active billing invoice
-    if (invoices && Array.isArray(invoices)) {
-      return false;
-    }
+      return (
+        b.approval_status === 'REGISTER_DONE' ||
+        b.status === 'REGISTER_DONE' ||
+        b.registered === true
+      );
+    });
 
-    return (
-      b.approval_status === 'REGISTER_DONE' || 
-      b.status === 'REGISTER_DONE' || 
-      b.registered === true
+    // Also include billed bookings present in invoices if missing from bookings array
+    const seenKeys = new Set<string>(
+      matched.flatMap((b: any) => [b.booking_code, b.customer_number].filter(Boolean).map((x: any) => String(x).toLowerCase()))
     );
-  });
+    const derivedFromInvoices: any[] = [];
+    (invoices || []).forEach((inv: any) => {
+      if (!inv) return;
+      const bCode = String(inv.booking_code || '').trim();
+      const cNum = String(inv.customer_number || '').trim();
+      const key = (bCode || cNum).toLowerCase();
+      if (!key || seenKeys.has(key)) return;
+      if (recycledItems && recycledItems.some((r: any) => r.id === bCode || r.originalData?.booking_code === bCode)) return;
+      seenKeys.add(key);
+      if (bCode) seenKeys.add(bCode.toLowerCase());
+      if (cNum) seenKeys.add(cNum.toLowerCase());
+      derivedFromInvoices.push({
+        id: bCode || `BKG-INV-${inv.id}`,
+        booking_code: bCode || `SRM-BKG-2026-INV`,
+        customer_name: inv.customer_name || 'Customer',
+        customer_number: cNum,
+        customer_mobile: inv.customer_mobile || '',
+        project_name: inv.property_title || '',
+        status: 'REGISTER_DONE',
+        registered: true
+      });
+    });
+
+    return [...matched, ...derivedFromInvoices];
+  }, [allCombinedBookings, invoices, recycledItems]);
 
   const pendingApprovalBookings = (allCombinedBookings || []).filter((b: any) => 
     b.approval_status === 'APPROVED_LOCKED' && b.approval_status !== 'REGISTER_DONE' && !b.registered && !registeredDoneBookings.some((rb: any) => rb.booking_code === b.booking_code)
@@ -543,7 +573,7 @@ export const BookingManagementView: React.FC<BookingManagementViewProps> = ({
                                   onRecycleItem({
                                     id: b.id || `BKG-${Date.now()}`,
                                     title: `Booking - ${b.customer_name || 'Client'} (${b.booking_code || b.id})`,
-                                    category: 'Agreement',
+                                    category: 'Booking',
                                     originalLocation: 'Booking & Allotment Vault',
                                     details: `Project: ${b.project_name || 'N/A'}, Unit: ${b.unit_number || 'N/A'}`,
                                     originalData: b

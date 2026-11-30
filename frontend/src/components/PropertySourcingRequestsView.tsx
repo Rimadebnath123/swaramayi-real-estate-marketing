@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { getCustomerUsedPropertyCodes } from './MatchingManagementView';
 import { LocationAutocompleteInput } from './LocationAutocompleteInput';
+import { reserveNextCodeFromBackend } from '../utils/sequenceService';
 
 interface PropertySourcingRequestsViewProps {
   isLight: boolean;
@@ -24,7 +25,11 @@ interface PropertySourcingRequestsViewProps {
   costSheetShares?: any[];
   scheduledVisits?: any[];
   onRecycleItem?: (itemData: any) => void;
+  recycledItems?: any[];
+  setRecycledItems?: React.Dispatch<React.SetStateAction<any[]>>;
   syncAllToMongoDB?: (overrideData?: any) => Promise<void> | void;
+  bankDetails?: any[];
+  setBankDetails?: React.Dispatch<React.SetStateAction<any[]>>;
 }
 
 export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsViewProps> = ({
@@ -87,55 +92,33 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
   });
 
   // Handle Create Sourcing Request
-  const handleCreateRequest = (e: React.FormEvent) => {
+  const handleCreateRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newRequestForm.customer_name || !newRequestForm.mobile) {
       alert('⚠️ Please enter Customer Name and Primary Mobile Phone!');
       return;
     }
 
-    const getNextCustomerCode = () => {
-      const allNums: number[] = [];
-      const extractNum = (str?: string) => {
-        if (!str || typeof str !== 'string') return;
-        const clean = str.trim();
-        const match = clean.match(/SRM-CUS-\d+-(\d+)/i) || clean.match(/SRM-CUS-(\d+)/i) || clean.match(/^CUS-(\d{1,6})$/i);
-        if (match) {
-          const val = parseInt(match[1], 10);
-          if (!isNaN(val) && val > 0 && val < 1000000) allNums.push(val);
-        } else if (/^\d{1,6}$/.test(clean)) {
-          const val = parseInt(clean, 10);
-          if (!isNaN(val) && val > 0 && val < 1000000) allNums.push(val);
-        }
-      };
-
-      (customers || []).forEach(c => {
-        if (!c) return;
-        extractNum(c.customer_number);
-        extractNum(c.customerNumber);
-        extractNum(c.customerId);
-        extractNum(c.id);
-      });
-
-      try {
-        const savedSeq = localStorage.getItem('swaramayi_max_customer_seq');
-        if (savedSeq) {
-          const seq = parseInt(savedSeq, 10);
-          if (!isNaN(seq) && seq > 0 && seq < 1000000) allNums.push(seq);
-        }
-      } catch (e) {}
-
-      const maxVal = allNums.length > 0 ? Math.max(...allNums) : 0;
-      const nextVal = maxVal + 1;
-      try {
-        localStorage.setItem('swaramayi_max_customer_seq', String(nextVal));
-      } catch (e) {}
-
-      return `SRM-CUS-2026-${String(nextVal).padStart(6, '0')}`;
+    const allCusNums: number[] = [];
+    const extractCusNum = (str?: string) => {
+      if (!str || typeof str !== 'string') return;
+      const match = str.trim().match(/SRM-CUS-\d+-(\d+)/i) || str.trim().match(/SRM-CUS-(\d+)/i) || str.trim().match(/^CUS-(\d{1,6})$/i);
+      if (match) {
+        const val = parseInt(match[1], 10);
+        if (!isNaN(val) && val > 0 && val < 1000000) allCusNums.push(val);
+      }
     };
+    (customers || []).forEach(c => {
+      if (!c) return;
+      extractCusNum(c.customer_number);
+      extractCusNum(c.customerNumber);
+      extractCusNum(c.customerId);
+      extractCusNum(c.id);
+    });
+    const maxCusVal = allCusNums.length > 0 ? Math.max(...allCusNums) : 0;
 
     const nextId = `SRM-SRC-2026-${String(sourcingRequests.length + 1).padStart(6, '0')}`;
-    const nextCustCode = getNextCustomerCode();
+    const nextCustCode = await reserveNextCodeFromBackend('customer', maxCusVal);
 
     const newReqObj = {
       id: nextId,

@@ -436,8 +436,10 @@ export async function smartSearch(req: AuthRequest, res: Response) {
 import { 
   syncToMongoDB, loadDataFromMongoDB, PropertyModel, DeveloperModel, 
   CustomerModel, LeadModel, AgreementModel, ProjectVisitAgreementModel, CostSheetModel, 
-  InvoiceModel, SiteVisitModel, MatchingRequestModel, SourcingRequestModel, VisitFeedbackModel, RecycleBinModel
+  InvoiceModel, SiteVisitModel, MatchingRequestModel, SourcingRequestModel, VisitFeedbackModel, RecycleBinModel,
+  AgencyBankDetailModel, getCountersSnapshot, reserveNextSequenceCodes, VALID_SEQUENCE_TYPES, SequenceType
 } from '../db/mongoPersistence.js';
+import { resolveAndPersistLocationAsync, cleanAddressText, isGenericLocation } from '../utils/locationResolver.js';
 
 let lastAtlasBackgroundSync = 0;
 let isAtlasBackgroundSyncing = false;
@@ -452,6 +454,15 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
 
   // HIGH-PERFORMANCE SERVING: If in-memory store is already hydrated, serve immediately in <10ms!
   if (!force && dbStore.data && Array.isArray(dbStore.data.properties) && dbStore.data.properties.length > 0) {
+    // Always fetch latest agency_bank_details from MongoDB so external/updated bank details are never stale
+    try {
+      const freshBankDetails = await AgencyBankDetailModel.find({}).lean();
+      if (Array.isArray(freshBankDetails) && freshBankDetails.length > 0) {
+        (dbStore.data as any).agency_bank_details = freshBankDetails;
+        (dbStore.data as any).bank_details = freshBankDetails;
+      }
+    } catch (_e) {}
+
     const now = Date.now();
     // Non-blocking background sync every 60 seconds to ensure fresh data without holding up the user
     if (now - lastAtlasBackgroundSync > 60000 && !isAtlasBackgroundSyncing) {
@@ -473,6 +484,58 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
           if (Array.isArray(mongoData.visit_feedbacks)) {
             (dbStore.data as any).visit_feedbacks = mongoData.visit_feedbacks as any;
           }
+          if (Array.isArray(mongoData.agency_bank_details)) {
+            (dbStore.data as any).agency_bank_details = mongoData.agency_bank_details as any;
+            (dbStore.data as any).bank_details = mongoData.agency_bank_details as any;
+          }
+          if (Array.isArray(mongoData.invoices)) {
+            dbStore.data.invoices = mongoData.invoices as any;
+          }
+          if (Array.isArray(mongoData.cost_sheets)) {
+            (dbStore.data as any).cost_sheets = mongoData.cost_sheets as any;
+          }
+          if (Array.isArray(mongoData.cost_sheet_shares)) {
+            (dbStore.data as any).cost_sheet_shares = mongoData.cost_sheet_shares as any;
+          }
+          if (Array.isArray(mongoData.followups)) {
+            dbStore.data.followups = mongoData.followups as any;
+          }
+          if (Array.isArray(mongoData.property_units)) {
+            dbStore.data.property_units = mongoData.property_units as any;
+          }
+          if (mongoData.parking_stock_config) {
+            (dbStore.data as any).parking_stock_config = mongoData.parking_stock_config;
+          }
+          if (mongoData.project_parking_stock) {
+            (dbStore.data as any).project_parking_stock = mongoData.project_parking_stock;
+          }
+          if (Array.isArray(mongoData.role_permissions) && mongoData.role_permissions.length > 0) {
+            dbStore.data.role_permissions = mongoData.role_permissions as any;
+          }
+          if (Array.isArray(mongoData.custom_roles)) {
+            (dbStore.data as any).custom_roles = mongoData.custom_roles as any;
+          }
+          if (Array.isArray(mongoData.notifications)) {
+            (dbStore.data as any).notifications = mongoData.notifications as any;
+          }
+          if (Array.isArray(mongoData.verified_dev_projects)) {
+            (dbStore.data as any).verified_dev_projects = mongoData.verified_dev_projects as any;
+          }
+          if (Array.isArray(mongoData.bookings)) {
+            dbStore.data.bookings = mongoData.bookings as any;
+          }
+          if (Array.isArray(mongoData.agreements)) {
+            dbStore.data.agreements = mongoData.agreements as any;
+          }
+          if (Array.isArray(mongoData.pva_agreements)) {
+            (dbStore.data as any).pva_agreements = mongoData.pva_agreements as any;
+          }
+          if (Array.isArray(mongoData.site_visits)) {
+            dbStore.data.site_visits = mongoData.site_visits as any;
+          }
+          if (Array.isArray(mongoData.matching_requests)) {
+            (dbStore.data as any).matching_requests = mongoData.matching_requests as any;
+          }
           lastAtlasBackgroundSync = Date.now();
         }
       }).catch(() => {}).finally(() => {
@@ -480,9 +543,13 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
       });
     }
 
+    const counters = await getCountersSnapshot(dbStore.data);
     return res.json({
       status: 'SUCCESS',
-      data: dbStore.data
+      data: {
+        ...dbStore.data,
+        counters
+      }
     });
   }
 
@@ -494,6 +561,16 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
     data.users = mongoData.users;
   } else if (data && Array.isArray(dbStore.data.users) && dbStore.data.users.length > 0) {
     data.users = dbStore.data.users;
+  }
+  if (mongoData && Array.isArray(mongoData.properties) && mongoData.properties.length > 0) {
+    dbStore.data.properties = mongoData.properties as any;
+    data.properties = mongoData.properties as any;
+  }
+  if (mongoData && Array.isArray(mongoData.agency_bank_details)) {
+    (dbStore.data as any).agency_bank_details = mongoData.agency_bank_details;
+    (dbStore.data as any).bank_details = mongoData.agency_bank_details;
+    (data as any).agency_bank_details = mongoData.agency_bank_details;
+    (data as any).bank_details = mongoData.agency_bank_details;
   }
   if (data && Array.isArray((dbStore.data as any).files)) {
     (data as any).files = (dbStore.data as any).files;
@@ -550,12 +627,25 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
       payload.site_visits = incomingVisits;
     }
     if (Array.isArray(payload.cost_sheets)) (dbStore.data as any).cost_sheets = payload.cost_sheets;
+    if (Array.isArray(payload.cost_sheet_shares)) (dbStore.data as any).cost_sheet_shares = payload.cost_sheet_shares;
+    if (Array.isArray(payload.followups)) dbStore.data.followups = payload.followups;
+    if (Array.isArray(payload.property_units)) dbStore.data.property_units = payload.property_units;
+    if (payload.parking_stock_config && typeof payload.parking_stock_config === 'object') {
+      (dbStore.data as any).parking_stock_config = payload.parking_stock_config;
+    }
+    if (payload.project_parking_stock && typeof payload.project_parking_stock === 'object') {
+      (dbStore.data as any).project_parking_stock = payload.project_parking_stock;
+    }
+    if (Array.isArray(payload.role_permissions)) dbStore.data.role_permissions = payload.role_permissions;
+    if (Array.isArray(payload.custom_roles)) (dbStore.data as any).custom_roles = payload.custom_roles;
+    if (Array.isArray(payload.notifications)) (dbStore.data as any).notifications = payload.notifications;
     if (Array.isArray(payload.matching_requests)) (dbStore.data as any).matching_requests = payload.matching_requests;
     if (Array.isArray(payload.pva_agreements)) (dbStore.data as any).pva_agreements = payload.pva_agreements;
     if (Array.isArray(payload.project_visit_agreements)) (dbStore.data as any).pva_agreements = payload.project_visit_agreements;
     if (Array.isArray(payload.sourcing_requests)) (dbStore.data as any).sourcing_requests = payload.sourcing_requests;
     if (Array.isArray(payload.visit_feedbacks)) (dbStore.data as any).visit_feedbacks = payload.visit_feedbacks;
     if (Array.isArray(payload.developers)) (dbStore.data as any).developers = payload.developers;
+    if (Array.isArray(payload.verified_dev_projects)) (dbStore.data as any).verified_dev_projects = payload.verified_dev_projects;
     if (Array.isArray(payload.rating_invites)) (dbStore.data as any).rating_invites = payload.rating_invites;
     if (Array.isArray(payload.files)) (dbStore.data as any).files = payload.files;
     if (Array.isArray(payload.agency_bank_details) || Array.isArray(payload.bank_details)) {
@@ -643,7 +733,10 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
 
     // SMART DELTA CLUSTER WRITE:
     // Only send new or updated properties to MongoDB Atlas, avoiding costly 600+ record bulkWrites
-    const mongoPayload = { ...payload };
+    const mongoPayload: any = { ...payload };
+    if (Array.isArray(payload.agency_bank_details) || Array.isArray(payload.bank_details)) {
+      mongoPayload._syncBankDetails = true;
+    }
     if (Array.isArray(payload.properties) && prevProperties.length > 0 && !payload.sync_all) {
       const prevMap = new Map<string, any>();
       prevProperties.forEach((p: any) => {
@@ -688,6 +781,55 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
       if (deltaProps.length > 0 && deltaProps.length < payload.properties.length) {
         mongoPayload.properties = deltaProps;
       }
+    }
+
+    // Ensure any properties being written to MongoDB have detailed resolved addresses persisted
+    if (Array.isArray(mongoPayload.properties) && mongoPayload.properties.length > 0) {
+      const enrichedMap = new Map<string, any>();
+      mongoPayload.properties = await Promise.all(
+        mongoPayload.properties.map(async (p: any) => {
+          const needsResolve =
+            isGenericLocation(p?.locality) ||
+            isGenericLocation(p?.full_address || p?.address) ||
+            String(p?.full_address || '').toLowerCase().includes('greater kolkata');
+          const nextP = needsResolve ? await resolveAndPersistLocationAsync(p) : {
+            ...p,
+            locality: cleanAddressText(p.locality),
+            full_address: cleanAddressText(p.full_address || p.address || p.locality),
+            address: cleanAddressText(p.address || p.full_address || p.locality)
+          };
+          const key = String(nextP.property_code || nextP.code || nextP.id || '');
+          if (key) enrichedMap.set(key.toUpperCase(), nextP);
+          return nextP;
+        })
+      );
+      if (Array.isArray(dbStore.data.properties) && enrichedMap.size > 0) {
+        dbStore.data.properties = dbStore.data.properties.map((p: any) => {
+          const k = String(p.property_code || p.code || p.id || '').toUpperCase();
+          return (k && enrichedMap.get(k)) || p;
+        });
+      }
+    }
+
+    // Ensure every developer project stored in MongoDB also has detailed resolved address fields
+    if (Array.isArray(mongoPayload.developers) && mongoPayload.developers.length > 0) {
+      mongoPayload.developers = await Promise.all(
+        mongoPayload.developers.map(async (dev: any) => {
+          if (!dev || !Array.isArray(dev.projects) || dev.projects.length === 0) return dev;
+          const updatedProjects = await Promise.all(
+            dev.projects.map(async (proj: any) => {
+              if (!proj || typeof proj !== 'object') return proj;
+              const needsResolve =
+                isGenericLocation(proj.locality) ||
+                isGenericLocation(proj.full_address || proj.address) ||
+                String(proj.full_address || '').toLowerCase().includes('greater kolkata');
+              return needsResolve ? await resolveAndPersistLocationAsync(proj) : proj;
+            })
+          );
+          return { ...dev, projects: updatedProjects };
+        })
+      );
+      (dbStore.data as any).developers = mongoPayload.developers;
     }
 
     await syncToMongoDB(mongoPayload);
@@ -1003,5 +1145,36 @@ export async function purgeAllRecycledItems(req: AuthRequest, res: Response) {
     status: 'SUCCESS',
     message: 'All recycled items permanently purged from MongoDB Atlas & CRM Database'
   });
+}
+
+export async function getNextSequenceCode(req: AuthRequest, res: Response) {
+  try {
+    const rawType = String(req.body?.type || req.query?.type || '').trim() as SequenceType;
+    const count = Math.max(1, Math.min(500, Number(req.body?.count || req.query?.count || 1) || 1));
+
+    if (!VALID_SEQUENCE_TYPES.includes(rawType)) {
+      return res.status(400).json({
+        status: 'ERROR',
+        message: `Invalid sequence type "${rawType}". Expected one of: ${VALID_SEQUENCE_TYPES.join(', ')}`
+      });
+    }
+
+    const result = await reserveNextSequenceCodes(rawType, count, dbStore.data);
+
+    return res.json({
+      status: 'SUCCESS',
+      type: rawType,
+      seq: result.seq,
+      startSeq: result.startSeq,
+      code: result.codes[0],
+      codes: result.codes
+    });
+  } catch (err: any) {
+    console.error('getNextSequenceCode Error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: err?.message || 'Failed to reserve sequence code'
+    });
+  }
 }
 

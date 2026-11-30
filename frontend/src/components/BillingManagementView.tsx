@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { CreditCard, Plus, Printer, Calendar, Link, CheckCircle2, Clock, Share2, Copy, Send, DollarSign, X, Edit3 } from 'lucide-react';
+import { PaginationControls, getPaginationSlice } from './PaginationControls';
 
 interface BillingManagementViewProps {
   isLight: boolean;
@@ -22,6 +23,8 @@ interface BillingManagementViewProps {
   properties?: any[];
   customers?: any[];
   onRecycleItem?: (itemData: any) => void;
+  recycledItems?: any[];
+  setRecycledItems?: React.Dispatch<React.SetStateAction<any[]>>;
   bankDetails?: any[];
   setBankDetails?: (val: any[]) => void;
 }
@@ -52,10 +55,10 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
 }) => {
   const isSuperAdmin = !currentRole || currentRole.toUpperCase().includes('SUPER') || currentRole.toUpperCase().includes('OWNER');
   const primaryBank = (bankDetails && bankDetails.length > 0) ? (bankDetails.find((b: any) => b.is_primary) || bankDetails[0]) : null;
-  const defaultBankName = primaryBank?.bank_name || 'HDFC Bank';
-  const defaultAccNo = primaryBank?.account_number || '50200018942109';
-  const defaultIfsc = (primaryBank?.ifsc_code || 'HDFC0000128').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 11);
-  const defaultUpi = primaryBank?.upi_id || 'swaramayi@hdfcbank';
+  const defaultBankName = primaryBank?.bank_name || 'KOTAK Bank';
+  const defaultAccNo = primaryBank?.account_number || '7950182077';
+  const defaultIfsc = (primaryBank?.ifsc_code || 'KKBK0000323').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 11);
+  const defaultUpi = primaryBank?.upi_id || '9432328947@kotak';
   const getCurrentUserBranch = () => {
     const matchedUser = (users || []).find((u: any) => u.role === currentRole) || (users || []).find((u: any) => u.id === 'USR-01') || (users || [])[0];
     if (matchedUser && matchedUser.branch_name) {
@@ -70,6 +73,12 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
   const [datePeriodFilter, setDatePeriodFilter] = useState<'ALL' | 'TODAY' | 'WEEK' | 'MONTH' | 'CUSTOM'>('ALL');
   const [startDateFilter, setStartDateFilter] = useState<string>('2026-08-01');
   const [endDateFilter, setEndDateFilter] = useState<string>('2026-08-31');
+  const [billingPageSize, setBillingPageSize] = useState<number>(100);
+  const [billingCurrentPage, setBillingCurrentPage] = useState<number>(1);
+
+  React.useEffect(() => {
+    setBillingCurrentPage(1);
+  }, [searchQuery, billingInvoiceCategory, datePeriodFilter, startDateFilter, endDateFilter]);
 
   // MODAL STATES
   const [showPaymentLinkModal, setShowPaymentLinkModal] = useState<any>(null);
@@ -194,14 +203,20 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
       updated_at: new Date().toISOString()
     }];
 
-    if (setBankDetails) setBankDetails(updatedBankList);
     setInvoices(updatedInvoices);
 
-    if (syncAllToMongoDB) {
+    if (isUserSuperAdmin) {
+      if (setBankDetails) setBankDetails(updatedBankList);
+      if (syncAllToMongoDB) {
+        syncAllToMongoDB({
+          invoices: updatedInvoices,
+          agency_bank_details: updatedBankList,
+          bank_details: updatedBankList
+        });
+      }
+    } else if (syncAllToMongoDB) {
       syncAllToMongoDB({
-        invoices: updatedInvoices,
-        agency_bank_details: updatedBankList,
-        bank_details: updatedBankList
+        invoices: updatedInvoices
       });
     }
 
@@ -340,6 +355,68 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
     }
     setShowRecordPaymentModal(null);
   };
+
+  const matchInvoiceEnhanced = React.useCallback((inv: any, q: string) => {
+    if (!q || !q.trim()) return true;
+    if (matchesSearchQuery(inv, q)) return true;
+
+    const query = q.trim().toLowerCase();
+    const custName = (inv.customer_name || '').toLowerCase();
+    const custNum = (inv.customer_number || '').toLowerCase();
+    const custMobile = (inv.customer_mobile || '').toLowerCase();
+    const propTitle = (inv.property_title || '').toLowerCase();
+    const devName = (inv.developer_name || '').toLowerCase();
+    const invNum = (inv.invoice_number || '').toLowerCase();
+    const costSheetCode = (inv.cost_sheet_code || inv.costSheetId || '').toLowerCase();
+    const bkgCode = (inv.booking_code || inv.booking_id || '').toLowerCase();
+
+    if (custName.includes(query) || custNum.includes(query) || custMobile.includes(query) || propTitle.includes(query) || devName.includes(query) || invNum.includes(query) || costSheetCode.includes(query) || bkgCode.includes(query)) {
+      return true;
+    }
+
+    const linkedBkg = (bookings || []).find((b: any) =>
+      b.booking_code === inv.booking_code || b.customer_number === inv.customer_number || b.id === inv.booking_id
+    );
+    if (linkedBkg && matchesSearchQuery(linkedBkg, q)) {
+      return true;
+    }
+
+    const linkedCust = (customers || []).find((c: any) =>
+      c.customer_number === inv.customer_number || (c.name && inv.customer_name && c.name.toLowerCase() === inv.customer_name.toLowerCase())
+    );
+    if (linkedCust && matchesSearchQuery(linkedCust, q)) {
+      return true;
+    }
+
+    return false;
+  }, [bookings, customers, matchesSearchQuery]);
+
+  const otherCategory = billingInvoiceCategory === 'DEVELOPER' ? 'CUSTOMER' : 'DEVELOPER';
+  const categoryInvoices = React.useMemo(
+    () => invoices.filter(i => (billingInvoiceCategory === 'DEVELOPER' ? i.invoice_category === 'DEVELOPER' : (i.invoice_category === 'CUSTOMER' || !i.invoice_category))),
+    [invoices, billingInvoiceCategory]
+  );
+  const otherCategoryInvoices = React.useMemo(
+    () => invoices.filter(i => (otherCategory === 'DEVELOPER' ? i.invoice_category === 'DEVELOPER' : (i.invoice_category === 'CUSTOMER' || !i.invoice_category))),
+    [invoices, otherCategory]
+  );
+  const filteredInvoices = React.useMemo(
+    () => categoryInvoices.filter(i => matchInvoiceEnhanced(i, searchQuery) && isDateInPeriod(i.created_date)),
+    [categoryInvoices, matchInvoiceEnhanced, searchQuery, datePeriodFilter, startDateFilter, endDateFilter]
+  );
+  const otherCategoryMatches = React.useMemo(
+    () => (searchQuery.trim() ? otherCategoryInvoices.filter(i => matchInvoiceEnhanced(i, searchQuery)) : []),
+    [otherCategoryInvoices, matchInvoiceEnhanced, searchQuery]
+  );
+  const { startIndex: billingStartIndex, endIndex: billingEndIndex } = getPaginationSlice(
+    filteredInvoices.length,
+    billingPageSize,
+    billingCurrentPage
+  );
+  const paginatedInvoices = React.useMemo(
+    () => filteredInvoices.slice(billingStartIndex, billingEndIndex),
+    [filteredInvoices, billingStartIndex, billingEndIndex]
+  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -498,48 +575,6 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
 
         {/* PERIOD METRICS SUMMARY RIBBON & CROSS-CATEGORY SEARCH BANNER */}
         {(() => {
-          const matchInvoiceEnhanced = (inv: any, q: string) => {
-            if (!q || !q.trim()) return true;
-            if (matchesSearchQuery(inv, q)) return true;
-
-            const query = q.trim().toLowerCase();
-            const custName = (inv.customer_name || '').toLowerCase();
-            const custNum = (inv.customer_number || '').toLowerCase();
-            const custMobile = (inv.customer_mobile || '').toLowerCase();
-            const propTitle = (inv.property_title || '').toLowerCase();
-            const devName = (inv.developer_name || '').toLowerCase();
-            const invNum = (inv.invoice_number || '').toLowerCase();
-            const costSheetCode = (inv.cost_sheet_code || inv.costSheetId || '').toLowerCase();
-            const bkgCode = (inv.booking_code || inv.booking_id || '').toLowerCase();
-
-            if (custName.includes(query) || custNum.includes(query) || custMobile.includes(query) || propTitle.includes(query) || devName.includes(query) || invNum.includes(query) || costSheetCode.includes(query) || bkgCode.includes(query)) {
-              return true;
-            }
-
-            const linkedBkg = (bookings || []).find((b: any) => 
-              b.booking_code === inv.booking_code || b.customer_number === inv.customer_number || b.id === inv.booking_id
-            );
-            if (linkedBkg && matchesSearchQuery(linkedBkg, q)) {
-              return true;
-            }
-
-            const linkedCust = (customers || []).find((c: any) => 
-              c.customer_number === inv.customer_number || (c.name && inv.customer_name && c.name.toLowerCase() === inv.customer_name.toLowerCase())
-            );
-            if (linkedCust && matchesSearchQuery(linkedCust, q)) {
-              return true;
-            }
-
-            return false;
-          };
-
-          const otherCategory = billingInvoiceCategory === 'DEVELOPER' ? 'CUSTOMER' : 'DEVELOPER';
-          const categoryInvoices = invoices.filter(i => (billingInvoiceCategory === 'DEVELOPER' ? i.invoice_category === 'DEVELOPER' : (i.invoice_category === 'CUSTOMER' || !i.invoice_category)));
-          const otherCategoryInvoices = invoices.filter(i => (otherCategory === 'DEVELOPER' ? i.invoice_category === 'DEVELOPER' : (i.invoice_category === 'CUSTOMER' || !i.invoice_category)));
-          
-          const filteredInvoices = categoryInvoices.filter(i => matchInvoiceEnhanced(i, searchQuery) && isDateInPeriod(i.created_date));
-          const otherCategoryMatches = searchQuery.trim() ? otherCategoryInvoices.filter(i => matchInvoiceEnhanced(i, searchQuery)) : [];
-
           const totalBilled = filteredInvoices.reduce((acc, curr) => acc + Number(curr.total_invoice_amount || 0), 0);
           const taxableRevenue = filteredInvoices.reduce((acc, curr) => acc + Number(curr.taxable_value || 0), 0);
           const gstCollected = filteredInvoices.reduce((acc, curr) => acc + (Number(curr.cgst_amount || 0) + Number(curr.sgst_amount || 0)), 0);
@@ -592,7 +627,22 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
       </div>
 
       {/* TABLE CONTAINER */}
-      <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '24px' }}>
+      <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+          <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>
+            {billingInvoiceCategory === 'DEVELOPER'
+              ? `🏢 Developer Brokerage Invoices (${filteredInvoices.length})`
+              : `👤 Customer Tax Invoices (${filteredInvoices.length})`}
+          </h3>
+          <PaginationControls
+            totalItems={filteredInvoices.length}
+            pageSize={billingPageSize}
+            onPageSizeChange={setBillingPageSize}
+            currentPage={billingCurrentPage}
+            onPageChange={setBillingCurrentPage}
+            isLight={isLight}
+          />
+        </div>
         <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
             <thead>
@@ -607,47 +657,21 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
               </tr>
             </thead>
             <tbody>
-              {(() => {
-                const matchInvoiceEnhanced = (inv: any, q: string) => {
-                  if (!q || !q.trim()) return true;
-                  if (matchesSearchQuery(inv, q)) return true;
-
-                  const query = q.trim().toLowerCase();
-                  const custName = (inv.customer_name || '').toLowerCase();
-                  const custNum = (inv.customer_number || '').toLowerCase();
-                  const custMobile = (inv.customer_mobile || '').toLowerCase();
-                  const propTitle = (inv.property_title || '').toLowerCase();
-                  const devName = (inv.developer_name || '').toLowerCase();
-                  const invNum = (inv.invoice_number || '').toLowerCase();
-                  const costSheetCode = (inv.cost_sheet_code || inv.costSheetId || '').toLowerCase();
-                  const bkgCode = (inv.booking_code || inv.booking_id || '').toLowerCase();
-
-                  if (custName.includes(query) || custNum.includes(query) || custMobile.includes(query) || propTitle.includes(query) || devName.includes(query) || invNum.includes(query) || costSheetCode.includes(query) || bkgCode.includes(query)) {
-                    return true;
-                  }
-
-                  const linkedBkg = (bookings || []).find((b: any) => 
-                    b.booking_code === inv.booking_code || b.customer_number === inv.customer_number || b.id === inv.booking_id
-                  );
-                  if (linkedBkg && matchesSearchQuery(linkedBkg, q)) {
-                    return true;
-                  }
-
-                  const linkedCust = (customers || []).find((c: any) => 
-                    c.customer_number === inv.customer_number || (c.name && inv.customer_name && c.name.toLowerCase() === inv.customer_name.toLowerCase())
-                  );
-                  if (linkedCust && matchesSearchQuery(linkedCust, q)) {
-                    return true;
-                  }
-
-                  return false;
-                };
-
-                return invoices
-                  .filter(i => (billingInvoiceCategory === 'DEVELOPER' ? i.invoice_category === 'DEVELOPER' : (i.invoice_category === 'CUSTOMER' || !i.invoice_category)))
-                  .filter(i => matchInvoiceEnhanced(i, searchQuery))
-                  .filter(i => isDateInPeriod(i.created_date))
-                  .map((i, rowIdx) => (
+              {paginatedInvoices.length === 0 ? (
+                <tr>
+                  <td colSpan={7} style={{ padding: '36px 16px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8' }}>
+                    <div style={{ fontSize: '1.05rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginBottom: '4px' }}>
+                      📭 No Invoices Found
+                    </div>
+                    <div style={{ fontSize: '0.8rem' }}>
+                      {billingInvoiceCategory === 'DEVELOPER'
+                        ? 'No developer brokerage invoices match the current filter.'
+                        : 'No customer tax invoices match the current filter.'}
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                paginatedInvoices.map((i, rowIdx) => (
                   <tr key={i.id ? `${i.id}-${rowIdx}` : `inv-${rowIdx}`} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
                     <td style={{ padding: '12px' }}>
                       <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900', background: 'rgba(56, 189, 248, 0.12)', border: '1px solid rgba(56, 189, 248, 0.3)', padding: '2px 8px', borderRadius: '6px', display: 'inline-block' }}>
@@ -1063,7 +1087,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                     </td>
                   </tr>
                 ))
-              })()}
+              )}
             </tbody>
           </table>
         </div>
@@ -1429,12 +1453,12 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                   <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px', alignItems: 'center', textAlign: 'center' }}>
                     <div style={{ background: '#ffffff', padding: '16px', borderRadius: '12px', border: '2px solid #22c55e', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px', boxShadow: '0 4px 12px rgba(0, 0, 0, 0.1)' }}>
                       <img 
-                        src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(`upi://pay?pa=${showCustomerPaymentPortal.bank_upi_id || ''}&pn=Swaramayi%20Real%20Estate&am=${showCustomerPaymentPortal.total_invoice_amount}&tr=${showCustomerPaymentPortal.invoice_number}`)}`} 
+                        src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(`upi://pay?pa=${(bankDetails && bankDetails[0]?.upi_id) || showCustomerPaymentPortal.bank_upi_id || defaultUpi}&pn=Swaramayi%20Real%20Estate&am=${showCustomerPaymentPortal.total_invoice_amount}&tr=${showCustomerPaymentPortal.invoice_number}`)}`} 
                         alt="UPI QR Code" 
                         style={{ width: '160px', height: '160px' }}
                       />
                       <span style={{ fontSize: '0.75rem', fontWeight: '900', color: '#0f172a', fontFamily: 'monospace' }}>
-                        VPA: {showCustomerPaymentPortal.bank_upi_id || 'N/A'}
+                        VPA: {(bankDetails && bankDetails[0]?.upi_id) || showCustomerPaymentPortal.bank_upi_id || defaultUpi}
                       </span>
                     </div>
 
@@ -1477,10 +1501,10 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                 {/* TAB 3: NET BANKING / NEFT */}
                 {portalPaymentTab === 'NEFT' && (
                   <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '16px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', fontSize: '0.82rem' }}>
-                    <div><strong>Beneficiary Bank:</strong> {showCustomerPaymentPortal.bank_name || 'N/A'}</div>
-                    <div><strong>Account Number:</strong> <span style={{ fontFamily: 'monospace', color: '#38bdf8' }}>{showCustomerPaymentPortal.bank_account_number || 'N/A'}</span></div>
-                    <div><strong>IFSC Code:</strong> <span style={{ fontFamily: 'monospace', color: '#38bdf8' }}>{showCustomerPaymentPortal.bank_ifsc_code || 'N/A'}</span></div>
-                    <div><strong>Account Name:</strong> Swaramayi Real Estate</div>
+                    <div><strong>Beneficiary Bank:</strong> {(bankDetails && bankDetails[0]?.bank_name) || showCustomerPaymentPortal.bank_name || defaultBankName}</div>
+                    <div><strong>Account Number:</strong> <span style={{ fontFamily: 'monospace', color: '#38bdf8' }}>{(bankDetails && bankDetails[0]?.account_number) || showCustomerPaymentPortal.bank_account_number || defaultAccNo}</span></div>
+                    <div><strong>IFSC Code:</strong> <span style={{ fontFamily: 'monospace', color: '#38bdf8' }}>{(bankDetails && bankDetails[0]?.ifsc_code) || showCustomerPaymentPortal.bank_ifsc_code || defaultIfsc}</span></div>
+                    <div><strong>Account Name:</strong> Swaramayi Real Estate Marketing</div>
                     <div style={{ gridColumn: 'span 2', fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8' }}>
                       Transfer amount via NEFT / RTGS / IMPS and click "Complete Secure Payment" below.
                     </div>

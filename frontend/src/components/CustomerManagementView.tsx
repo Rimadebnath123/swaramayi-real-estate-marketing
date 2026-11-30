@@ -2241,7 +2241,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                     borderRadius: '10px',
                     padding: '12px 16px',
                     display: 'flex',
-                    justify: 'space-between',
+                    justifyContent: 'space-between',
                     alignItems: 'center',
                     flexWrap: 'wrap',
                     gap: '12px'

@@ -22,7 +22,10 @@ import {
   getPublicAdvisorRatings,
   createPublicAdvisorRatingInvite,
   clearPublicAdvisorRatings,
-  deletePublicAdvisorRatingById
+  deletePublicAdvisorRatingById,
+  getPublicFavorites,
+  togglePublicFavorite,
+  clearPublicFavorites
 } from '../controllers/public.controller.js';
 
 const router = Router();
@@ -59,5 +62,10 @@ router.post('/files', createPublicFile);
 router.put('/files/:id', updatePublicFile);
 router.delete('/files/:id', deletePublicFile);
 router.get('/agents', getPublicAgents);
+
+// Public Website Visitor Favorites (MongoDB + HttpOnly cookie)
+router.get('/favorites', getPublicFavorites);
+router.post('/favorites/toggle', togglePublicFavorite);
+router.delete('/favorites', clearPublicFavorites);
 
 export default router;

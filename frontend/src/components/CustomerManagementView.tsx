@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, UserPlus, Trash2, Search, FileText, Printer, Download, X, Edit, Save, CheckCircle2 } from 'lucide-react';
+import { Plus, UserPlus, Trash2, Search, FileText, Printer, Download, X, Edit, Save, CheckCircle2, Eye } from 'lucide-react';
 
 interface CustomerManagementViewProps {
   currentRole?: string;
@@ -36,7 +36,6 @@ interface CustomerManagementViewProps {
   matchingRequestsQueue?: any[];
   openIdDetailsModal: (id: string, type: string) => void;
   maskPhone: (phone: string) => string;
-  handleStartEditCustomer: (cust: any) => void;
   setShowPvaDocumentModal: (val: any) => void;
   setShowViewIndividualCostSheetModal?: (val: any) => void;
   scheduledVisits?: any[];
@@ -98,7 +97,6 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   properties = [],
   openIdDetailsModal,
   maskPhone,
-  handleStartEditCustomer,
   setShowPvaDocumentModal,
   setShowViewIndividualCostSheetModal,
   setActiveTab,
@@ -117,6 +115,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   const [selectedCustomerIds, setSelectedCustomerIds] = useState<string[]>([]);
   const [editingCustomerRecord, setEditingCustomerRecord] = useState<any>(null);
   const [showEditCustomerDialog, setShowEditCustomerDialog] = useState(false);
+  const [viewingCustomerLeadRecord, setViewingCustomerLeadRecord] = useState<any>(null);
   const [editSuccessToast, setEditSuccessToast] = useState<string | null>(null);
 
   const salesExecOptions = React.useMemo(() => {
@@ -180,86 +179,479 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
 
   const [reassignExecInput, setReassignExecInput] = useState<string>('');
 
+  const PROPERTY_CATEGORY_OPTIONS = [
+    'Flat / Apartment (New / Builder)',
+    'Flat / Apartment (Resale)',
+    'Flat / Apartment (For Rent)',
+    'Semi Complex (New / Builder)',
+    'Semi Complex (Resale)',
+    'Semi Complex (For Rent)',
+    'Gated Villa (New / Builder)',
+    'Gated Villa (Resale)',
+    'Gated Villa (For Rent)',
+    'Independent House / Bungalow (New / Builder)',
+    'Independent House (Resale)',
+    'Independent House (For Rent)',
+    'Commercial Space (New / Builder)',
+    'Commercial Space (Resale)',
+    'Commercial Space (For Lease / Rent)',
+    'Commercial Shop / Showroom',
+    'Commercial Office Space',
+    'PG / Co-Living Space (For Rent)',
+    'Open Plot / Land (New / Builder)',
+    'Open Plot / Land (Resale)',
+    'Industrial Land / Warehouse'
+  ];
+
+  const GATED_AMENITY_OPTIONS = [
+    { label: '24/7 Power Backup', icon: '⚡' },
+    { label: 'Water Supply (24 Hours)', icon: '🚰' },
+    { label: '24/7 Security Guard', icon: '🛡️' },
+    { label: 'CCTV Cameras', icon: '📹' },
+    { label: 'High-Speed Elevators', icon: '🛗' },
+    { label: 'Backup Power Generator', icon: '⚡' },
+    { label: 'Fire Safety System', icon: '🧯' },
+    { label: 'Fitness Gymnasium', icon: '🏋️' },
+    { label: 'Swimming Pool', icon: '🏊' },
+    { label: 'Luxury Clubhouse', icon: '🏛️' },
+    { label: "Children's Play Area", icon: '🛝' },
+    { label: 'Multi-Sports Courts', icon: '🎾' },
+    { label: 'Jogging / Walking Track', icon: '🏃' },
+    { label: 'Landscaped Gardens', icon: '🌳' },
+    { label: 'Waste Management & STP', icon: '♻️' },
+    { label: 'EV Charging Stations', icon: '🔌' }
+  ];
+
+  const FLOOR_PREFERENCE_CHIPS = [
+    'Ground / Stilt',
+    '1st–3rd Floor',
+    '4th–7th Floor',
+    '8th–12th Floor',
+    '13th+ High-Rise',
+    'Top Floor / Penthouse',
+    'Any Floor'
+  ];
+
+  const AVOIDED_FLOOR_CHIPS = [
+    'Ground Floor',
+    '1st Floor',
+    '2nd Floor',
+    'Top Floor',
+    '13th Floor',
+    'None'
+  ];
+
+  const resolveMergedCustomerProfile = (c: any) => {
+    const cleanCustNo = String(c.customer_number || c.customer_id || c.id || '').trim().toLowerCase();
+    const cleanMob = String(c.mobile || c.phone || '').replace(/\D/g, '');
+    const cleanName = String(c.name || c.full_name || c.customer_name || '').trim().toLowerCase();
+
+    const matchesRecord = (rec: any) => {
+      if (!rec) return false;
+      const rCustNo = String(rec.customerNumber || rec.customerId || rec.customer_number || rec.customer_id || '').trim().toLowerCase();
+      if (cleanCustNo && rCustNo && rCustNo === cleanCustNo) return true;
+      const rMob = String(rec.mobile || rec.phone || rec.customerMobile || '').replace(/\D/g, '');
+      if (cleanMob && cleanMob.length >= 7 && rMob && rMob.length >= 7 && (rMob === cleanMob || rMob.endsWith(cleanMob) || cleanMob.endsWith(rMob))) return true;
+      const rName = String(rec.customerName || rec.customer_name || rec.name || rec.full_name || '').trim().toLowerCase();
+      if (cleanName && rName && rName === cleanName) return true;
+      return false;
+    };
+
+    const matchingLead = (leadsList || []).find(matchesRecord) || c.leadData || {};
+    const matchingReq = (matchingRequestsQueue || []).find(matchesRecord) || {};
+
+    const pick = (...vals: any[]) => {
+      for (const v of vals) {
+        if (Array.isArray(v)) {
+          if (v.length > 0) return v;
+        } else if (v !== undefined && v !== null && String(v).trim() !== '') {
+          return v;
+        }
+      }
+      return '';
+    };
+
+    const toDisplayList = (val: any): string[] => {
+      if (Array.isArray(val)) return val.map(x => String(x).trim()).filter(Boolean);
+      if (typeof val === 'string') return val.split(',').map(s => s.trim()).filter(Boolean);
+      return [];
+    };
+
+    const formatSingleBudget = (val: any, unit?: any) => {
+      if (val === undefined || val === null || String(val).trim() === '') return '';
+      const num = Number(val);
+      if (!Number.isNaN(num) && num >= 100000) {
+        if (num >= 10000000) return `₹${(num / 10000000).toFixed(2).replace(/\.00$/, '')} Cr`;
+        return `₹${(num / 100000).toFixed(2).replace(/\.00$/, '')} Lakhs`;
+      }
+      const cleanUnit = unit ? ` ${unit}` : '';
+      return `₹${val}${cleanUnit}`;
+    };
+
+    const toRupees = (val: any, unit?: any): number | '' => {
+      if (val === undefined || val === null || String(val).trim() === '') return '';
+      const num = Number(val);
+      if (Number.isNaN(num)) return '';
+      if (num >= 1000) return num;
+      const u = String(unit || '').toLowerCase();
+      if (u.includes('cr')) return Math.round(num * 10000000);
+      return Math.round(num * 100000);
+    };
+
+    const leadSource = pick(c.lead_source, c.source, matchingLead.lead_source, matchingLead.source, matchingReq.source);
+    const campaignId = pick(c.campaign_id, c.project_posting_id, c.posting_id, c.campaign, matchingLead.campaign_id, matchingLead.project_posting_id, matchingLead.campaign, matchingReq.campaign_id);
+    const searchedPropCode = pick(c.searched_property_code, c.utm_source, matchingLead.searched_property_code, matchingLead.utm_source, matchingReq.searched_property_code);
+    const referrer = pick(c.referrer, c.referral_name, c.referral_source, matchingLead.referrer, matchingLead.referral_name, matchingLead.referral_source, matchingReq.referral_name);
+
+    const callDisposition = pick(c.call_disposition, matchingLead.call_disposition, matchingLead.lead_status, c.lead_status, 'CONNECTED_INTERESTED');
+    const customerCode = pick(c.customer_number, c.customer_id, matchingLead.customer_number, matchingReq.customerNumber, c.id);
+    const leadNumber = pick(matchingLead.lead_number, c.lead_number, matchingReq.leadId);
+    const matchingId = pick(matchingReq.matchingId, matchingReq.requestId, c.matchingId, c.matching_id);
+
+    const fullName = pick(c.name, c.full_name, c.customer_name, matchingLead.customer_name, matchingLead.name, matchingReq.customerName);
+    const primaryMobile = pick(c.mobile, c.phone, matchingLead.mobile, matchingLead.phone, matchingReq.mobile);
+    const altMobile = pick(c.alternate_mobile, c.phone_alt, c.secondary_phone, c.alternateMobile, matchingLead.alternate_mobile, matchingLead.phone_alt, matchingLead.secondary_phone);
+    const whatsapp = pick(c.whatsapp, matchingLead.whatsapp, matchingReq.whatsapp);
+    const email = pick(c.email, matchingLead.email, matchingReq.email);
+    const language = pick(c.language, matchingLead.language, matchingReq.language);
+    const city = pick(c.city, matchingLead.city, matchingReq.city);
+    const locality = pick(c.locality, c.address, matchingLead.locality, matchingLead.address, matchingReq.locality);
+    const pincode = pick(c.pin_code, c.pincode, matchingLead.pin_code, matchingLead.pincode, matchingReq.pincode);
+    const followupDate = pick(c.followup_date, matchingLead.followup_date);
+    const followupTime = pick(c.followup_time, matchingLead.followup_time);
+    const followupRemarks = pick(c.followup_remarks, matchingLead.followup_remarks);
+
+    const investmentPurpose = pick(c.investment_purpose, c.purpose, matchingLead.investment_purpose, matchingLead.purpose, matchingReq.investment_purpose);
+    const propertyTypes = toDisplayList(pick(c.selected_property_types, c.property_type, c.propertyType, matchingLead.selected_property_types, matchingLead.property_type, matchingReq.property_type, matchingReq.propertyType));
+
+    const configuration = pick(c.configuration, c.bhk, matchingLead.configuration, matchingLead.bhk, matchingReq.configuration, matchingReq.bhk);
+    const possessionStatus = pick(c.possession_status, c.property_condition, c.possessionStatus, c.possession_preference, matchingLead.possession_status, matchingLead.property_condition, matchingLead.possession_preference, matchingReq.possessionStatus, matchingReq.possession_status);
+    const preferredFloors = toDisplayList(pick(c.preferred_floors, c.floor_pref, c.floor_preference, matchingLead.preferred_floors, matchingLead.floor_pref, matchingLead.floor_preference, matchingReq.preferred_floors, matchingReq.floor_pref));
+    const avoidedFloors = toDisplayList(pick(c.avoided_floors, c.non_preferred_floor, matchingLead.avoided_floors, matchingLead.non_preferred_floor, matchingReq.avoided_floors, matchingReq.non_preferred_floor));
+
+    const preferredArea = pick(c.preferredArea, c.preferred_location, matchingReq.preferredArea, matchingLead.preferredArea, matchingLead.preferred_location, locality);
+    const secondaryAreas = pick(c.secondary_areas, c.secondaryAreas, matchingReq.secondary_areas, matchingReq.secondaryAreas, matchingLead.secondary_areas, matchingLead.secondaryAreas);
+    const radiusKm = pick(c.radius_km, c.radiusKm, matchingLead.radius_km, matchingLead.radiusKm, matchingReq.radius_km);
+    const facing = pick(c.facing, matchingLead.facing, matchingReq.facing);
+
+    const budgetMinRaw = pick(c.budget_min, matchingLead.budget_min, matchingReq.budget_min);
+    const budgetMaxRaw = pick(c.budget_max, matchingLead.budget_max, matchingReq.budget_max);
+    const budgetMinUnit = pick(c.budget_min_unit, c.budget_unit, matchingLead.budget_min_unit, matchingLead.budget_unit, matchingReq.budget_min_unit, matchingReq.budget_unit);
+    const budgetMaxUnit = pick(c.budget_max_unit, c.budget_unit, matchingLead.budget_max_unit, matchingLead.budget_unit, matchingReq.budget_max_unit, matchingReq.budget_unit);
+    const budgetSummary = pick(c.budget, matchingReq.budget, matchingLead.budget);
+    const budgetFlexibility = pick(c.budget_flexibility, matchingLead.budget_flexibility, matchingReq.budget_flexibility);
+
+    const areaMin = pick(c.carpet_area_min, c.super_builtup_area_min, matchingLead.carpet_area_min, matchingReq.carpet_area_min, matchingReq.super_builtup_area_min);
+    const areaMax = pick(c.carpet_area_max, c.super_builtup_area_max, matchingLead.carpet_area_max, matchingReq.carpet_area_max, matchingReq.super_builtup_area_max);
+    const areaUnit = pick(c.area_unit, matchingLead.area_unit, matchingReq.area_unit, 'Sq.Ft. (Square Feet)');
+
+    const parking = pick(c.parking, c.parking_type, matchingLead.parking, matchingReq.parking, matchingReq.parking_type);
+    const amenitiesList = toDisplayList(pick(c.amenities, matchingLead.amenities, matchingReq.amenities));
+    const amenitiesSummary = pick(c.amenities_summary, matchingLead.amenities_summary, matchingReq.amenities_summary, amenitiesList.join(', '));
+
+    const loanRequiredRaw = pick(c.loan_required, matchingLead.loan_required, matchingReq.loan_required);
+    const loanRequired = typeof loanRequiredRaw === 'boolean' ? (loanRequiredRaw ? 'Yes' : 'No') : (loanRequiredRaw || 'Yes');
+    const loanStatus = pick(c.loan_status, matchingLead.loan_status, matchingReq.loan_status);
+    const decisionTimeline = pick(c.decision_timeline, c.purchase_timeline, matchingLead.decision_timeline, matchingLead.purchase_timeline, matchingReq.decision_timeline);
+    const brokerageRate = pick(c.brokerage_rate, matchingLead.brokerage_rate, matchingReq.brokerage_rate);
+    const billingChannel = pick(c.billing_channel, c.brokerage_payer, matchingLead.billing_channel, matchingLead.brokerage_payer, matchingReq.billing_channel, matchingReq.brokerage_payer);
+
+    const assignedExec = pick(c.assigned_employee_name, c.assigned_salesperson, c.assigned_employee_id, c.assignedExecutive, matchingReq.assignedExecutive, matchingReq.assigned_employee_name, matchingLead.assigned_employee_name, matchingLead.assigned_employee_id);
+    const notes = pick(c.notes, c.remarks, c.special_instructions, matchingLead.notes, matchingLead.remarks, matchingReq.notes, matchingReq.remarks);
+
+    const auditItems = [
+      { label: 'Customer Name', value: fullName },
+      { label: 'Mobile Phone', value: primaryMobile },
+      { label: 'Lead Source', value: leadSource },
+      { label: 'Transaction Purpose', value: investmentPurpose },
+      { label: 'Property Type', value: propertyTypes.join(', ') },
+      { label: 'BHK Config', value: configuration },
+      { label: 'Preferred Locality', value: preferredArea },
+      { label: 'Budget Limit', value: budgetMinRaw || budgetMaxRaw || budgetSummary },
+      { label: 'Possession Status', value: possessionStatus },
+      { label: 'Vastu Facing', value: facing },
+      { label: 'Parking Facility', value: parking },
+      { label: 'Assigned Executive', value: assignedExec }
+    ];
+    const filledAuditCount = auditItems.filter(i => Boolean(i.value && String(i.value).trim())).length;
+    const completenessPct = Math.round((filledAuditCount / auditItems.length) * 100);
+
+    return {
+      raw: c,
+      customerCode,
+      leadNumber,
+      matchingId,
+      priority: pick(c.priority, matchingReq.priority, matchingLead.priority, 'HOT'),
+      score: pick(c.score, c.quality_score, matchingReq.score, matchingLead.score, 88),
+      status: pick(c.status, c.customer_status, matchingReq.status, matchingLead.status, 'MATCHING_PROPERTIES_SHORTLISTED'),
+      createdAt: pick(c.created_at, matchingLead.created_at, matchingReq.createdAt),
+      // Step 1
+      leadSource,
+      campaignId,
+      searchedPropCode,
+      referrer,
+      // Step 2
+      callDisposition,
+      fullName,
+      primaryMobile,
+      altMobile,
+      whatsapp,
+      email,
+      language,
+      city,
+      locality,
+      pincode,
+      followupDate,
+      followupTime,
+      followupRemarks,
+      // Step 3
+      investmentPurpose,
+      propertyTypes,
+      // Step 4
+      configuration,
+      possessionStatus,
+      preferredFloors,
+      avoidedFloors,
+      // Step 5
+      preferredArea,
+      secondaryAreas,
+      radiusKm,
+      facing,
+      // Step 6
+      budgetMinRupees: toRupees(budgetMinRaw, budgetMinUnit),
+      budgetMaxRupees: toRupees(budgetMaxRaw, budgetMaxUnit),
+      budgetMinDisplay: formatSingleBudget(budgetMinRaw, budgetMinUnit),
+      budgetMaxDisplay: formatSingleBudget(budgetMaxRaw, budgetMaxUnit),
+      budgetSummary,
+      budgetFlexibility,
+      areaMin,
+      areaMax,
+      areaUnit,
+      // Step 7
+      parking,
+      amenitiesList,
+      amenitiesSummary,
+      // Step 8
+      loanRequired,
+      loanStatus,
+      decisionTimeline,
+      brokerageRate,
+      billingChannel,
+      // Step 9
+      completenessPct,
+      filledAuditCount,
+      totalAuditCount: auditItems.length,
+      assignedExec,
+      notes
+    };
+  };
+
+  const handleOpenViewCustomerDetails = (c: any) => {
+    if (!c) return;
+    setViewingCustomerLeadRecord(resolveMergedCustomerProfile(c));
+  };
+
   const handleOpenEditCustomer = (c: any) => {
     if (!c) return;
-    const cleanBhk = c.configuration || c.bhk || '3 BHK';
-    const cleanPropType = c.property_type || c.propertyType || 'Apartment / Flat';
-    const cleanLocality = c.preferredArea || c.locality || c.preferred_location || c.city || 'Madhyamgram, Kolkata';
-    const cleanExec = c.assigned_employee_name || c.assigned_salesperson || c.assignedExecutive || (salesExecOptions.length > 0 ? salesExecOptions[0].value : '');
+    const merged = resolveMergedCustomerProfile(c);
+    const cleanExec = merged.assignedExec || (salesExecOptions.length > 0 ? salesExecOptions[0].value : '');
 
     setEditingCustomerRecord({
       ...c,
-      id: c.id || c.customer_number || '',
-      customer_number: c.customer_number || c.customer_id || c.id || '',
-      name: c.name || c.customer_name || '',
-      mobile: c.mobile || c.phone || '',
-      secondary_phone: c.secondary_phone || c.alternate_mobile || c.alternateMobile || '',
-      email: c.email || '',
-      city: c.city || 'Kolkata',
-      locality: cleanLocality,
-      preferredArea: cleanLocality,
-      configuration: cleanBhk,
-      bhk: cleanBhk,
-      property_type: cleanPropType,
-      budget_min: c.budget_min !== undefined && c.budget_min !== '' ? c.budget_min : 4000000,
-      budget_max: c.budget_max !== undefined && c.budget_max !== '' ? c.budget_max : 6000000,
-      budget: c.budget || '₹40 Lakhs - ₹60 Lakhs',
-      purchase_timeline: c.purchase_timeline || 'Immediate (< 30 Days)',
-      investment_purpose: c.investment_purpose || 'Self / End Use',
-      loan_required: c.loan_required !== undefined ? c.loan_required : true,
+      id: c.id || merged.customerCode || '',
+      customer_number: merged.customerCode || '',
+      lead_number: merged.leadNumber || '',
+      matchingId: merged.matchingId || '',
+      // Step 1
+      lead_source: merged.leadSource || 'Meta / Facebook / Instagram',
+      source: merged.leadSource || 'Meta / Facebook / Instagram',
+      campaign_id: merged.campaignId || '',
+      project_posting_id: merged.campaignId || '',
+      searched_property_code: merged.searchedPropCode || '',
+      utm_source: merged.searchedPropCode || '',
+      referrer: merged.referrer || '',
+      referral_name: merged.referrer || '',
+      // Step 2
+      call_disposition: merged.callDisposition || 'CONNECTED_INTERESTED',
+      name: merged.fullName || '',
+      mobile: merged.primaryMobile || '',
+      secondary_phone: merged.altMobile || '',
+      alternate_mobile: merged.altMobile || '',
+      whatsapp: merged.whatsapp || '',
+      email: merged.email || '',
+      language: merged.language || 'Bengali',
+      city: merged.city || 'Kolkata',
+      locality: merged.locality || '',
+      address: merged.locality || '',
+      pincode: merged.pincode || '',
+      pin_code: merged.pincode || '',
+      followup_date: merged.followupDate || '',
+      followup_time: merged.followupTime || '',
+      followup_remarks: merged.followupRemarks || '',
+      // Step 3
+      investment_purpose: merged.investmentPurpose || 'BUY / OUTRIGHT PURCHASE',
+      selected_property_types: merged.propertyTypes.length > 0 ? merged.propertyTypes : ['Flat / Apartment (New / Builder)'],
+      property_type: merged.propertyTypes.length > 0 ? merged.propertyTypes.join(', ') : 'Flat / Apartment (New / Builder)',
+      // Step 4
+      configuration: merged.configuration || '2 BHK',
+      bhk: merged.configuration || '2 BHK',
+      possession_status: merged.possessionStatus || 'Ready to Move',
+      property_condition: merged.possessionStatus || 'Ready to Move',
+      preferred_floors: merged.preferredFloors,
+      avoided_floors: merged.avoidedFloors,
+      // Step 5
+      preferredArea: merged.preferredArea || merged.locality || 'Madhyamgram, Kolkata',
+      secondary_areas: merged.secondaryAreas || '',
+      radius_km: merged.radiusKm !== '' ? Number(merged.radiusKm) : 2,
+      facing: merged.facing || 'East Facing (Poorva)',
+      // Step 6
+      budget_min: merged.budgetMinRupees !== '' ? merged.budgetMinRupees : 4000000,
+      budget_max: merged.budgetMaxRupees !== '' ? merged.budgetMaxRupees : 6000000,
+      budget: merged.budgetSummary || '₹40 Lakhs - ₹60 Lakhs',
+      budget_flexibility: merged.budgetFlexibility || '🔒 Strict Fixed (0% Stretch)',
+      carpet_area_min: merged.areaMin !== '' ? String(merged.areaMin) : '',
+      carpet_area_max: merged.areaMax !== '' ? String(merged.areaMax) : '',
+      area_unit: merged.areaUnit || 'Sq.Ft. (Square Feet)',
+      // Step 7
+      parking: merged.parking || 'Required',
+      amenities: merged.amenitiesList,
+      amenities_summary: merged.amenitiesSummary || '',
+      // Step 8
+      loan_required: merged.loanRequired === 'No' ? 'No' : 'Yes',
+      loan_status: merged.loanStatus || '🟢 Pre-Approved',
+      decision_timeline: merged.decisionTimeline || '🔥 Immediate (< 30 Days)',
+      purchase_timeline: merged.decisionTimeline || '🔥 Immediate (< 30 Days)',
+      brokerage_rate: merged.brokerageRate || '2.0% (Standard Channel Partner Brokerage)',
+      billing_channel: merged.billingChannel || '👨‍💼 Billed to Customer Buyer (B2C Consultancy Fee)',
+      brokerage_payer: merged.billingChannel || '👨‍💼 Billed to Customer Buyer (B2C Consultancy Fee)',
+      // Step 9
       assigned_employee_name: cleanExec,
       assigned_salesperson: cleanExec,
-      priority: c.priority || 'HOT',
-      score: c.score !== undefined ? c.score : (c.quality_score !== undefined ? c.quality_score : 88),
-      status: c.status || c.customer_status || 'MATCHING_PROPERTIES_SHORTLISTED',
-      source: c.source || 'Direct Website Lead / Matching',
-      notes: c.notes || ''
+      priority: merged.priority || 'HOT',
+      score: Number(merged.score) || 88,
+      status: merged.status || 'MATCHING_PROPERTIES_SHORTLISTED',
+      notes: merged.notes || ''
     });
     setShowEditCustomerDialog(true);
-    if (typeof handleStartEditCustomer === 'function') {
-      try {
-        handleStartEditCustomer(c);
-      } catch (err) {}
-    }
   };
 
   const handleSaveCustomerEdits = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCustomerRecord) return;
 
+    const formatRupeeChunk = (val: any) => {
+      const n = Number(val);
+      if (!n || Number.isNaN(n)) return '';
+      if (n >= 10000000) return `${(n / 10000000).toFixed(2).replace(/\.00$/, '')} Cr`;
+      return `${(n / 100000).toFixed(2).replace(/\.00$/, '')} Lakhs`;
+    };
+
     let computedBudget = editingCustomerRecord.budget;
     if (editingCustomerRecord.budget_min || editingCustomerRecord.budget_max) {
-      const minLakhs = editingCustomerRecord.budget_min ? `${Number(editingCustomerRecord.budget_min) / 100000} Lakhs` : '';
-      const maxLakhs = editingCustomerRecord.budget_max ? `${Number(editingCustomerRecord.budget_max) / 100000} Lakhs` : '';
-      if (minLakhs && maxLakhs) {
-        computedBudget = `₹${minLakhs} - ₹${maxLakhs}`;
-      } else if (maxLakhs) {
-        computedBudget = `Upto ₹${maxLakhs}`;
+      const minStr = formatRupeeChunk(editingCustomerRecord.budget_min);
+      const maxStr = formatRupeeChunk(editingCustomerRecord.budget_max);
+      if (minStr && maxStr) {
+        computedBudget = `₹${minStr} - ₹${maxStr}`;
+      } else if (maxStr) {
+        computedBudget = `Upto ₹${maxStr}`;
       }
     }
 
+    const selectedPropTypes: string[] = Array.isArray(editingCustomerRecord.selected_property_types)
+      ? editingCustomerRecord.selected_property_types
+      : (editingCustomerRecord.property_type ? String(editingCustomerRecord.property_type).split(',').map((s: string) => s.trim()).filter(Boolean) : []);
+    const propertyTypeStr = selectedPropTypes.join(', ') || editingCustomerRecord.property_type || '';
+
+    const preferredFloorsList: string[] = Array.isArray(editingCustomerRecord.preferred_floors)
+      ? editingCustomerRecord.preferred_floors
+      : (editingCustomerRecord.preferred_floors ? String(editingCustomerRecord.preferred_floors).split(',').map((s: string) => s.trim()).filter(Boolean) : []);
+    const avoidedFloorsList: string[] = Array.isArray(editingCustomerRecord.avoided_floors)
+      ? editingCustomerRecord.avoided_floors
+      : (editingCustomerRecord.avoided_floors ? String(editingCustomerRecord.avoided_floors).split(',').map((s: string) => s.trim()).filter(Boolean) : []);
+    const amenitiesList: string[] = Array.isArray(editingCustomerRecord.amenities)
+      ? editingCustomerRecord.amenities
+      : (editingCustomerRecord.amenities ? String(editingCustomerRecord.amenities).split(',').map((s: string) => s.trim()).filter(Boolean) : []);
+
+    const preferredAreaVal = editingCustomerRecord.preferredArea || editingCustomerRecord.locality || '';
+
     const updatedCust = {
       ...editingCustomerRecord,
+      // Step 1
+      lead_source: editingCustomerRecord.lead_source,
+      source: editingCustomerRecord.lead_source || editingCustomerRecord.source,
+      campaign_id: editingCustomerRecord.campaign_id,
+      project_posting_id: editingCustomerRecord.campaign_id,
+      searched_property_code: editingCustomerRecord.searched_property_code,
+      utm_source: editingCustomerRecord.searched_property_code,
+      referrer: editingCustomerRecord.referrer,
+      referral_name: editingCustomerRecord.referrer,
+      referral_source: editingCustomerRecord.referrer,
+      // Step 2
+      call_disposition: editingCustomerRecord.call_disposition,
       name: editingCustomerRecord.name,
+      full_name: editingCustomerRecord.name,
       customer_name: editingCustomerRecord.name,
       mobile: editingCustomerRecord.mobile,
       phone: editingCustomerRecord.mobile,
       secondary_phone: editingCustomerRecord.secondary_phone,
       alternate_mobile: editingCustomerRecord.secondary_phone,
+      whatsapp: editingCustomerRecord.whatsapp,
       email: editingCustomerRecord.email,
+      language: editingCustomerRecord.language,
       city: editingCustomerRecord.city,
-      locality: editingCustomerRecord.locality,
-      preferredArea: editingCustomerRecord.locality,
-      preferred_location: editingCustomerRecord.locality,
+      locality: editingCustomerRecord.locality || preferredAreaVal,
+      address: editingCustomerRecord.locality || preferredAreaVal,
+      pincode: editingCustomerRecord.pincode,
+      pin_code: editingCustomerRecord.pincode,
+      followup_date: editingCustomerRecord.followup_date,
+      followup_time: editingCustomerRecord.followup_time,
+      followup_remarks: editingCustomerRecord.followup_remarks,
+      // Step 3
+      investment_purpose: editingCustomerRecord.investment_purpose,
+      selected_property_types: selectedPropTypes,
+      property_type: propertyTypeStr,
+      // Step 4
       configuration: editingCustomerRecord.configuration,
       bhk: editingCustomerRecord.configuration,
-      property_type: editingCustomerRecord.property_type,
+      possession_status: editingCustomerRecord.possession_status,
+      property_condition: editingCustomerRecord.possession_status,
+      preferred_floors: preferredFloorsList,
+      floor_pref: preferredFloorsList.join(', '),
+      avoided_floors: avoidedFloorsList,
+      non_preferred_floor: avoidedFloorsList.join(', '),
+      // Step 5
+      preferredArea: preferredAreaVal,
+      preferred_location: preferredAreaVal,
+      secondary_areas: editingCustomerRecord.secondary_areas,
+      secondaryAreas: editingCustomerRecord.secondary_areas,
+      radius_km: Number(editingCustomerRecord.radius_km) || 2,
+      facing: editingCustomerRecord.facing,
+      // Step 6
       budget: computedBudget || editingCustomerRecord.budget || '₹40 Lakhs - ₹60 Lakhs',
       budget_min: Number(editingCustomerRecord.budget_min) || 0,
       budget_max: Number(editingCustomerRecord.budget_max) || 0,
-      purchase_timeline: editingCustomerRecord.purchase_timeline,
-      investment_purpose: editingCustomerRecord.investment_purpose,
-      loan_required: Boolean(editingCustomerRecord.loan_required),
+      budget_unit: 'Lakhs (L)',
+      budget_flexibility: editingCustomerRecord.budget_flexibility,
+      carpet_area_min: editingCustomerRecord.carpet_area_min,
+      carpet_area_max: editingCustomerRecord.carpet_area_max,
+      super_builtup_area_min: editingCustomerRecord.carpet_area_min,
+      super_builtup_area_max: editingCustomerRecord.carpet_area_max,
+      area_unit: editingCustomerRecord.area_unit,
+      // Step 7
+      parking: editingCustomerRecord.parking,
+      parking_type: editingCustomerRecord.parking,
+      amenities: amenitiesList,
+      amenities_summary: editingCustomerRecord.amenities_summary || amenitiesList.join(', '),
+      // Step 8
+      loan_required: editingCustomerRecord.loan_required === 'No' ? false : true,
+      loan_status: editingCustomerRecord.loan_status,
+      decision_timeline: editingCustomerRecord.decision_timeline,
+      purchase_timeline: editingCustomerRecord.decision_timeline,
+      brokerage_rate: editingCustomerRecord.brokerage_rate,
+      billing_channel: editingCustomerRecord.billing_channel,
+      brokerage_payer: editingCustomerRecord.billing_channel,
+      // Step 9
+      assigned_employee_id: editingCustomerRecord.assigned_employee_name,
       assigned_employee_name: editingCustomerRecord.assigned_employee_name,
       assigned_salesperson: editingCustomerRecord.assigned_employee_name,
       priority: editingCustomerRecord.priority,
@@ -276,104 +668,113 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     const cleanMobile = (updatedCust.mobile || '').toString().replace(/\D/g, '');
     const cleanName = (updatedCust.name || '').toString().toLowerCase().trim();
 
+    const nextCustomersForSync = (customers || []).map((c: any) => {
+      const cCode = (c.customer_number || c.customer_id || c.id || '').toString().toLowerCase();
+      const cId = (c.id || '').toString().toLowerCase();
+      const cMob = (c.mobile || c.phone || '').toString().replace(/\D/g, '');
+      const cName = (c.name || c.customer_name || '').toString().toLowerCase().trim();
+      if (
+        (cleanId && cId === cleanId) ||
+        (cleanCustCode && cCode === cleanCustCode) ||
+        (cleanMobile && cMob && cMob === cleanMobile) ||
+        (cleanName && cName && cName === cleanName)
+      ) {
+        return { ...c, ...updatedCust };
+      }
+      return c;
+    });
+
+    const nextLeadsForSync = (leadsList || []).map((l: any) => {
+      const lCode = (l.customer_number || l.customer_id || l.id || '').toString().toLowerCase();
+      const lId = (l.id || '').toString().toLowerCase();
+      const lMob = (l.mobile || l.phone || '').toString().replace(/\D/g, '');
+      const lName = (l.customer_name || l.name || '').toString().toLowerCase().trim();
+      if (
+        (cleanId && lId === cleanId) ||
+        (cleanCustCode && lCode === cleanCustCode) ||
+        (cleanMobile && lMob && lMob === cleanMobile) ||
+        (cleanName && lName && lName === cleanName)
+      ) {
+        return {
+          ...l,
+          ...updatedCust,
+          customer_name: updatedCust.name,
+          name: updatedCust.name,
+          preferred_location: updatedCust.preferredArea,
+          updated_at: new Date().toISOString()
+        };
+      }
+      return l;
+    });
+
+    const nextMatchingForSync = (matchingRequestsQueue || []).map((r: any) => {
+      const rCode = (r.customerNumber || r.requestId || r.id || '').toString().toLowerCase();
+      const rMob = (r.mobile || '').toString().replace(/\D/g, '');
+      const rName = (r.customerName || '').toString().toLowerCase().trim();
+      if (
+        (cleanCustCode && rCode === cleanCustCode) ||
+        (cleanMobile && rMob && rMob === cleanMobile) ||
+        (cleanName && rName && rName === cleanName)
+      ) {
+        return {
+          ...r,
+          customerName: updatedCust.name,
+          mobile: updatedCust.mobile,
+          email: updatedCust.email,
+          source: updatedCust.lead_source,
+          investment_purpose: updatedCust.investment_purpose,
+          configuration: updatedCust.configuration,
+          bhk: updatedCust.configuration,
+          property_type: updatedCust.property_type,
+          propertyType: updatedCust.property_type,
+          possessionStatus: updatedCust.possession_status,
+          possession_status: updatedCust.possession_status,
+          preferred_floors: updatedCust.preferred_floors,
+          avoided_floors: updatedCust.avoided_floors,
+          preferredArea: updatedCust.preferredArea,
+          secondary_areas: updatedCust.secondary_areas,
+          secondaryAreas: updatedCust.secondary_areas,
+          radius_km: updatedCust.radius_km,
+          facing: updatedCust.facing,
+          budget: updatedCust.budget,
+          budget_min: updatedCust.budget_min,
+          budget_max: updatedCust.budget_max,
+          budget_flexibility: updatedCust.budget_flexibility,
+          carpet_area_min: updatedCust.carpet_area_min,
+          carpet_area_max: updatedCust.carpet_area_max,
+          area_unit: updatedCust.area_unit,
+          parking: updatedCust.parking,
+          amenities: updatedCust.amenities,
+          amenities_summary: updatedCust.amenities_summary,
+          loan_required: updatedCust.loan_required,
+          loan_status: updatedCust.loan_status,
+          decision_timeline: updatedCust.decision_timeline,
+          brokerage_rate: updatedCust.brokerage_rate,
+          billing_channel: updatedCust.billing_channel,
+          brokerage_payer: updatedCust.billing_channel,
+          assignedExecutive: updatedCust.assigned_employee_name,
+          assigned_employee_name: updatedCust.assigned_employee_name,
+          priority: updatedCust.priority,
+          score: updatedCust.score,
+          notes: updatedCust.notes
+        };
+      }
+      return r;
+    });
+
     // 1. Update customers master state
     if (setCustomers) {
-      setCustomers((prev: any[]) => {
-        const cur = Array.isArray(prev) ? prev : [];
-        return cur.map((c: any) => {
-          const cCode = (c.customer_number || c.customer_id || c.id || '').toString().toLowerCase();
-          const cId = (c.id || '').toString().toLowerCase();
-          const cMob = (c.mobile || c.phone || '').toString().replace(/\D/g, '');
-          const cName = (c.name || c.customer_name || '').toString().toLowerCase().trim();
-
-          if (
-            (cleanId && cId === cleanId) ||
-            (cleanCustCode && cCode === cleanCustCode) ||
-            (cleanMobile && cMob && cMob === cleanMobile) ||
-            (cleanName && cName && cName === cleanName)
-          ) {
-            return { ...c, ...updatedCust };
-          }
-          return c;
-        });
-      });
+      setCustomers(nextCustomersForSync);
     }
 
     // 2. Cascade to leadsList if present
     if (setLeadsList) {
-      setLeadsList((prev: any[]) => {
-        const cur = Array.isArray(prev) ? prev : [];
-        return cur.map((l: any) => {
-          const lCode = (l.customer_number || l.customer_id || l.id || '').toString().toLowerCase();
-          const lId = (l.id || '').toString().toLowerCase();
-          const lMob = (l.mobile || l.phone || '').toString().replace(/\D/g, '');
-          const lName = (l.customer_name || l.name || '').toString().toLowerCase().trim();
-
-          if (
-            (cleanId && lId === cleanId) ||
-            (cleanCustCode && lCode === cleanCustCode) ||
-            (cleanMobile && lMob && lMob === cleanMobile) ||
-            (cleanName && lName && lName === cleanName)
-          ) {
-            return {
-              ...l,
-              customer_name: updatedCust.name,
-              name: updatedCust.name,
-              mobile: updatedCust.mobile,
-              phone: updatedCust.mobile,
-              secondary_phone: updatedCust.secondary_phone,
-              email: updatedCust.email,
-              city: updatedCust.city,
-              preferred_location: updatedCust.locality,
-              preferredArea: updatedCust.locality,
-              bhk: updatedCust.configuration,
-              configuration: updatedCust.configuration,
-              property_type: updatedCust.property_type,
-              budget: updatedCust.budget,
-              budget_min: updatedCust.budget_min,
-              budget_max: updatedCust.budget_max,
-              assigned_employee_name: updatedCust.assigned_employee_name,
-              priority: updatedCust.priority,
-              notes: updatedCust.notes,
-              updated_at: new Date().toISOString()
-            };
-          }
-          return l;
-        });
-      });
+      setLeadsList(nextLeadsForSync);
     }
 
     // 3. Cascade to matchingRequestsQueue
     if (setMatchingRequestsQueue) {
-      setMatchingRequestsQueue((prev: any[]) => {
-        const cur = Array.isArray(prev) ? prev : [];
-        return cur.map((r: any) => {
-          const rCode = (r.customerNumber || r.requestId || r.id || '').toString().toLowerCase();
-          const rMob = (r.mobile || '').toString().replace(/\D/g, '');
-          const rName = (r.customerName || '').toString().toLowerCase().trim();
-
-          if (
-            (cleanCustCode && rCode === cleanCustCode) ||
-            (cleanMobile && rMob && rMob === cleanMobile) ||
-            (cleanName && rName && rName === cleanName)
-          ) {
-            return {
-              ...r,
-              customerName: updatedCust.name,
-              mobile: updatedCust.mobile,
-              configuration: updatedCust.configuration,
-              propertyType: updatedCust.property_type,
-              budget: updatedCust.budget,
-              budget_min: updatedCust.budget_min,
-              budget_max: updatedCust.budget_max,
-              preferredArea: updatedCust.locality,
-              assignedExecutive: updatedCust.assigned_employee_name,
-              priority: updatedCust.priority
-            };
-          }
-          return r;
-        });
-      });
+      setMatchingRequestsQueue(nextMatchingForSync);
     }
 
     // 4. Cascade to individualCostSheets
@@ -438,19 +839,14 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
       setSelectedCust({ ...selectedCust, ...updatedCust });
     }
 
-    // 7. Sync updated customers to MongoDB if handler provided
-    const nextCustomersForSync = (customers || []).map((c: any) => {
-      const cCode = (c.customer_number || c.customer_id || c.id || '').toString().toLowerCase();
-      const cId = (c.id || '').toString().toLowerCase();
-      const cMob = (c.mobile || c.phone || '').toString().replace(/\D/g, '');
-      if ((cleanId && cId === cleanId) || (cleanCustCode && cCode === cleanCustCode) || (cleanMobile && cMob === cleanMobile)) {
-        return { ...c, ...updatedCust };
-      }
-      return c;
-    });
+    // 7. Sync updated customers, leads & matching requests to MongoDB if handler provided
     if (typeof syncAllToMongoDB === 'function') {
       try {
-        syncAllToMongoDB({ customers: nextCustomersForSync });
+        syncAllToMongoDB({
+          customers: nextCustomersForSync,
+          leads: nextLeadsForSync,
+          matching_requests: nextMatchingForSync
+        });
       } catch (e) {}
     }
 
@@ -2445,7 +2841,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                         <div style={{ borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '10px', display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                           <button onClick={() => { setSelectedCust(c); setActiveCustomerSubTab('customer_360_profile'); }} style={{ flex: 1, minWidth: '80px', justifyContent: 'center', background: '#0284c7', color: '#ffffff', border: 'none', padding: '8px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '4px' }}>360° View</button>
                           <button onClick={() => handleOpenEditCustomer(c)} style={{ flex: 1, minWidth: '70px', justifyContent: 'center', background: '#f59e0b', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '8px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '4px' }}>✏️ Edit</button>
-                          <button onClick={() => alert(`🔄 Initiated Transfer Request for Customer ${c.customer_number}`)} style={{ flex: 1, minWidth: '80px', justifyContent: 'center', background: isLight ? '#ffffff' : '#1e293b', color: '#38bdf8', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '8px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '4px' }}>Transfer</button>
+                          <button onClick={() => handleOpenViewCustomerDetails(c)} style={{ flex: 1, minWidth: '80px', justifyContent: 'center', background: isLight ? '#e0f2fe' : '#1e293b', color: isLight ? '#0369a1' : '#38bdf8', border: isLight ? '1px solid #7dd3fc' : '1px solid #0284c7', padding: '8px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '4px' }} title="View all 1-9 step lead intake details"><Eye size={14} /> View</button>
                           {isSuperAdmin && (
                             <button 
                               onClick={() => handleDeleteCustomerAction(c)}
@@ -2653,7 +3049,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                             <div style={{ display: 'flex', gap: '6px', justifyContent: 'center', flexWrap: 'nowrap', whiteSpace: 'nowrap' }}>
                               <button onClick={() => { setSelectedCust(c); setActiveCustomerSubTab('customer_360_profile'); }} style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '6px 10px', borderRadius: '4px', cursor: 'pointer', fontWeight: '700', fontSize: '0.75rem' }}>360° View</button>
                               <button onClick={() => handleOpenEditCustomer(c)} style={{ background: '#f59e0b', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '6px 10px', borderRadius: '4px', cursor: 'pointer', fontWeight: '700', fontSize: '0.75rem' }}>✏️ Edit</button>
-                              <button onClick={() => alert(`🔄 Initiated Transfer Request for Customer ${c.customer_number}`)} style={{ background: isLight ? '#ffffff' : '#1e293b', color: '#38bdf8', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '6px 10px', borderRadius: '4px', cursor: 'pointer', fontWeight: '700', fontSize: '0.75rem' }}>Transfer</button>
+                              <button onClick={() => handleOpenViewCustomerDetails(c)} style={{ background: isLight ? '#e0f2fe' : '#1e293b', color: isLight ? '#0369a1' : '#38bdf8', border: isLight ? '1px solid #7dd3fc' : '1px solid #0284c7', padding: '6px 10px', borderRadius: '4px', cursor: 'pointer', fontWeight: '700', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }} title="View all 1-9 step lead intake details"><Eye size={13} /> View</button>
                               {isSuperAdmin && (
                                 <button 
                                   onClick={() => handleDeleteCustomerAction(c)}
@@ -3124,275 +3520,1373 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
         </div>
       )}
 
-      {/* MODAL: EDIT CUSTOMER MASTER RECORD */}
-      {showEditCustomerDialog && editingCustomerRecord && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.85)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100000, padding: windowWidth <= 640 ? '10px' : '20px' }}>
-          <div style={{ background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', border: '2px solid #f59e0b', width: '96vw', maxWidth: '820px', maxHeight: '92vh', borderRadius: '16px', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 60px rgba(0,0,0,0.7)' }}>
-            
-            {/* MODAL HEADER */}
-            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '16px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                <div style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', width: '42px', height: '42px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#ffffff', boxShadow: '0 4px 12px rgba(245, 158, 11, 0.35)' }}>
-                  <Edit size={22} />
-                </div>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>
-                      EDIT CUSTOMER MASTER RECORD
-                    </h3>
-                    <span style={{ background: '#0284c7', color: '#ffffff', padding: '2px 10px', borderRadius: '6px', fontSize: '0.78rem', fontWeight: '900', fontFamily: 'monospace' }}>
-                      {editingCustomerRecord.customer_number || editingCustomerRecord.id}
-                    </span>
+      {/* MODAL: EDIT CUSTOMER MASTER RECORD (ALL 1-9 STEPS) */}
+      {showEditCustomerDialog && editingCustomerRecord && (() => {
+        const er = editingCustomerRecord;
+        const cardBg = isLight ? '#f8fafc' : '#0f172a';
+        const cardBorder = isLight ? '1px solid #cbd5e1' : '1px solid #334155';
+        const inputBg = isLight ? '#ffffff' : '#1e293b';
+        const labelColor = isLight ? '#475569' : '#94a3b8';
+        const valColor = isLight ? '#0f172a' : '#ffffff';
+        const inputStyle: React.CSSProperties = {
+          width: '100%',
+          padding: '9px 12px',
+          borderRadius: '8px',
+          border: cardBorder,
+          background: inputBg,
+          color: valColor,
+          fontSize: '0.84rem',
+          fontWeight: '700',
+          boxSizing: 'border-box'
+        };
+        const labelStyle: React.CSSProperties = {
+          fontSize: '0.7rem',
+          fontWeight: '800',
+          color: labelColor,
+          display: 'block',
+          marginBottom: '4px',
+          textTransform: 'uppercase',
+          letterSpacing: '0.35px'
+        };
+        const renderEditStepHeader = (stepNo: number, title: string, accent: string) => (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
+            <span style={{
+              background: accent,
+              color: '#ffffff',
+              padding: '2px 9px',
+              borderRadius: '6px',
+              fontSize: '0.7rem',
+              fontWeight: '900',
+              letterSpacing: '0.5px'
+            }}>
+              STEP {stepNo}
+            </span>
+            <h4 style={{ margin: 0, fontSize: '0.86rem', fontWeight: '900', color: valColor }}>
+              {title}
+            </h4>
+          </div>
+        );
+
+        const gridCols = windowWidth <= 640 ? '1fr' : windowWidth <= 900 ? 'repeat(2, minmax(0, 1fr))' : 'repeat(3, minmax(0, 1fr))';
+
+        const selectedPropTypes: string[] = Array.isArray(er.selected_property_types)
+          ? er.selected_property_types
+          : (er.property_type ? String(er.property_type).split(',').map((s: string) => s.trim()).filter(Boolean) : []);
+        const allPropOptions = Array.from(new Set([...PROPERTY_CATEGORY_OPTIONS, ...selectedPropTypes]));
+
+        const preferredFloorsArr: string[] = Array.isArray(er.preferred_floors)
+          ? er.preferred_floors
+          : (er.preferred_floors ? String(er.preferred_floors).split(',').map((s: string) => s.trim()).filter(Boolean) : []);
+        const avoidedFloorsArr: string[] = Array.isArray(er.avoided_floors)
+          ? er.avoided_floors
+          : (er.avoided_floors ? String(er.avoided_floors).split(',').map((s: string) => s.trim()).filter(Boolean) : []);
+        const selectedAmenitiesArr: string[] = Array.isArray(er.amenities)
+          ? er.amenities
+          : (er.amenities ? String(er.amenities).split(',').map((s: string) => s.trim()).filter(Boolean) : []);
+
+        const formatRupeeShort = (val: any) => {
+          const n = Number(val);
+          if (!n || Number.isNaN(n)) return '0';
+          if (n >= 10000000) return `₹${(n / 10000000).toFixed(2).replace(/\.00$/, '')} Cr`;
+          return `₹${(n / 100000).toFixed(2).replace(/\.00$/, '')} Lakhs`;
+        };
+
+        const editAuditChecks = [
+          er.name,
+          er.mobile,
+          er.lead_source,
+          er.investment_purpose,
+          selectedPropTypes.join(', '),
+          er.configuration,
+          er.preferredArea || er.locality,
+          er.budget_min || er.budget_max,
+          er.possession_status,
+          er.facing,
+          er.parking,
+          er.assigned_employee_name
+        ];
+        const editFilledCount = editAuditChecks.filter(v => Boolean(v && String(v).trim())).length;
+        const editCompletenessPct = Math.round((editFilledCount / editAuditChecks.length) * 100);
+
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.85)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100000, padding: windowWidth <= 640 ? '10px' : '20px' }}>
+            <div style={{ background: inputBg, color: valColor, border: '2px solid #f59e0b', width: '96vw', maxWidth: '980px', maxHeight: '92vh', borderRadius: '16px', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 60px rgba(0,0,0,0.75)' }}>
+
+              {/* MODAL HEADER */}
+              <div style={{ background: cardBg, borderBottom: cardBorder, padding: '16px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                  <div style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', width: '42px', height: '42px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#ffffff', flexShrink: 0, boxShadow: '0 4px 12px rgba(245, 158, 11, 0.35)' }}>
+                    <Edit size={22} />
                   </div>
-                  <p style={{ margin: '3px 0 0 0', fontSize: '0.76rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                    Enterprise Client Registry • Real-time synchronized cross-module updates
-                  </p>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <h3 style={{ margin: 0, fontSize: windowWidth <= 640 ? '1rem' : '1.15rem', fontWeight: '900', color: valColor }}>
+                        EDIT CUSTOMER MASTER — 1–9 STEP PROFILE
+                      </h3>
+                      <span style={{ background: '#0284c7', color: '#ffffff', padding: '2px 10px', borderRadius: '6px', fontSize: '0.76rem', fontWeight: '900', fontFamily: 'monospace' }}>
+                        {er.customer_number || er.id}
+                      </span>
+                      {er.lead_number && (
+                        <span style={{ background: isLight ? '#e0f2fe' : '#1e293b', color: '#38bdf8', border: '1px solid #0284c7', padding: '2px 8px', borderRadius: '6px', fontSize: '0.74rem', fontWeight: '800', fontFamily: 'monospace' }}>
+                          {er.lead_number}
+                        </span>
+                      )}
+                      {er.matchingId && (
+                        <span style={{ background: 'rgba(168, 85, 247, 0.15)', color: '#c084fc', border: '1px solid #a855f7', padding: '2px 8px', borderRadius: '6px', fontSize: '0.74rem', fontWeight: '800', fontFamily: 'monospace' }}>
+                          {er.matchingId}
+                        </span>
+                      )}
+                    </div>
+                    <p style={{ margin: '3px 0 0 0', fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8' }}>
+                      Edit all 9 lead intake &amp; customer master steps • Real-time cross-module sync
+                    </p>
+                  </div>
                 </div>
+                <X size={24} color={isLight ? '#64748b' : '#94a3b8'} style={{ cursor: 'pointer', flexShrink: 0 }} onClick={() => setShowEditCustomerDialog(false)} />
               </div>
-              <X size={24} color={isLight ? '#64748b' : '#94a3b8'} style={{ cursor: 'pointer' }} onClick={() => setShowEditCustomerDialog(false)} />
+
+              {/* MODAL BODY FORM (STEPS 1 TO 9) */}
+              <form onSubmit={handleSaveCustomerEdits} style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', flex: 1 }}>
+                <div style={{ overflowY: 'auto', padding: windowWidth <= 640 ? '14px' : '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+
+                  {/* STEP 1: LEAD SOURCE ATTRIBUTION & MARKETING DETAILS */}
+                  <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                    {renderEditStepHeader(1, 'Lead Source Attribution & Marketing Details', '#0284c7')}
+                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
+                      <div>
+                        <label style={labelStyle}>Lead Source *</label>
+                        <select
+                          value={er.lead_source || 'Meta / Facebook / Instagram'}
+                          onChange={e => setEditingCustomerRecord({ ...er, lead_source: e.target.value, source: e.target.value })}
+                          style={inputStyle}
+                        >
+                          {![
+                            'Meta / Facebook / Instagram',
+                            'Google Search Ads',
+                            'Direct Intake / Inbound Call',
+                            '99acres',
+                            'MagicBricks',
+                            'Housing.com',
+                            'Customer / Partner Referral',
+                            'Walk-in Visitor',
+                            'Cost Sheet Generation'
+                          ].includes(er.lead_source) && er.lead_source && (
+                            <option value={er.lead_source}>{er.lead_source}</option>
+                          )}
+                          <option value="Meta / Facebook / Instagram">Meta / Facebook / Instagram</option>
+                          <option value="Google Search Ads">Google Search Ads</option>
+                          <option value="Direct Intake / Inbound Call">Direct Intake / Inbound Call</option>
+                          <option value="99acres">99acres</option>
+                          <option value="MagicBricks">MagicBricks</option>
+                          <option value="Housing.com">Housing.com</option>
+                          <option value="Customer / Partner Referral">Customer / Partner Referral</option>
+                          <option value="Walk-in Visitor">Walk-in Visitor</option>
+                          <option value="Cost Sheet Generation">Cost Sheet Generation</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Project Posting / Campaign ID</label>
+                        <input
+                          type="text"
+                          value={er.campaign_id || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, campaign_id: e.target.value, project_posting_id: e.target.value })}
+                          placeholder="e.g. PRJ-POST-1001"
+                          style={{ ...inputStyle, fontFamily: 'monospace' }}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Searched Property Code</label>
+                        <input
+                          type="text"
+                          value={er.searched_property_code || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, searched_property_code: e.target.value, utm_source: e.target.value })}
+                          placeholder="e.g. SRM-PROP-..."
+                          style={{ ...inputStyle, color: '#38bdf8', fontFamily: 'monospace' }}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Referrer Name &amp; Contact</label>
+                        <input
+                          type="text"
+                          value={er.referrer || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, referrer: e.target.value, referral_name: e.target.value })}
+                          placeholder="e.g. Dr. Rajesh Sharma (+91 98480 12345)"
+                          style={inputStyle}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* STEP 2: CUSTOMER IDENTITY, CONTACT & ENGAGEMENT STATUS */}
+                  <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                    {renderEditStepHeader(2, 'Customer Identity, Contact & Engagement Status', '#10b981')}
+                    <div style={{ display: 'grid', gridTemplateColumns: gridCols, gap: '12px' }}>
+                      <div>
+                        <label style={labelStyle}>Call Disposition / Engagement Status</label>
+                        <select
+                          value={er.call_disposition || 'CONNECTED_INTERESTED'}
+                          onChange={e => setEditingCustomerRecord({ ...er, call_disposition: e.target.value })}
+                          style={inputStyle}
+                        >
+                          {!['CONNECTED_INTERESTED', 'NOT_INTERESTED', 'NO_RESPONSE', 'CALL_BACK_LATER', 'PENDING_CALL'].includes(er.call_disposition) && er.call_disposition && (
+                            <option value={er.call_disposition}>{er.call_disposition}</option>
+                          )}
+                          <option value="CONNECTED_INTERESTED">📞 Connected &amp; Interested</option>
+                          <option value="NOT_INTERESTED">❌ Not Interested</option>
+                          <option value="NO_RESPONSE">📵 No Response / Unanswered</option>
+                          <option value="CALL_BACK_LATER">⏳ Call Back Later / Busy</option>
+                          <option value="PENDING_CALL">📞 Pending Call</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>System Customer Code (Locked)</label>
+                        <input
+                          type="text"
+                          readOnly
+                          value={er.customer_number || er.id || ''}
+                          style={{ ...inputStyle, color: '#38bdf8', fontFamily: 'monospace', opacity: 0.85, cursor: 'not-allowed' }}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Customer Full Name *</label>
+                        <input
+                          type="text"
+                          required
+                          value={er.name || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, name: e.target.value })}
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Primary Mobile Phone *</label>
+                        <input
+                          type="tel"
+                          required
+                          value={er.mobile || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, mobile: e.target.value })}
+                          style={{ ...inputStyle, color: '#4ade80', fontFamily: 'monospace' }}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Alternative Phone Number</label>
+                        <input
+                          type="tel"
+                          value={er.secondary_phone || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, secondary_phone: e.target.value, alternate_mobile: e.target.value })}
+                          placeholder="+91 00000 00000"
+                          style={{ ...inputStyle, fontFamily: 'monospace' }}
+                        />
+                      </div>
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                          <label style={{ ...labelStyle, marginBottom: 0 }}>WhatsApp Number</label>
+                          <button
+                            type="button"
+                            onClick={() => setEditingCustomerRecord({ ...er, whatsapp: er.mobile || '' })}
+                            style={{ background: 'none', border: 'none', color: '#38bdf8', fontSize: '0.68rem', fontWeight: '800', cursor: 'pointer', textDecoration: 'underline', padding: 0 }}
+                          >
+                            Same as Mobile
+                          </button>
+                        </div>
+                        <input
+                          type="tel"
+                          value={er.whatsapp || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, whatsapp: e.target.value })}
+                          placeholder="+91 00000 00000"
+                          style={{ ...inputStyle, color: '#22c55e', fontFamily: 'monospace' }}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Email Address</label>
+                        <input
+                          type="email"
+                          value={er.email || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, email: e.target.value })}
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Preferred Language</label>
+                        <select
+                          value={er.language || 'Bengali'}
+                          onChange={e => setEditingCustomerRecord({ ...er, language: e.target.value })}
+                          style={inputStyle}
+                        >
+                          <option value="Bengali">Bengali</option>
+                          <option value="English">English</option>
+                          <option value="Hindi">Hindi</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>City</label>
+                        <input
+                          type="text"
+                          value={er.city || 'Kolkata'}
+                          onChange={e => setEditingCustomerRecord({ ...er, city: e.target.value })}
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Current Residential Locality / Address</label>
+                        <input
+                          type="text"
+                          value={er.locality || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, locality: e.target.value, address: e.target.value })}
+                          placeholder="e.g. Madhyamgram, Kolkata"
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>PIN Code</label>
+                        <input
+                          type="text"
+                          value={er.pincode || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, pincode: e.target.value, pin_code: e.target.value })}
+                          placeholder="e.g. 700129"
+                          style={{ ...inputStyle, fontFamily: 'monospace' }}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Next Follow-Up Date</label>
+                        <input
+                          type="date"
+                          value={er.followup_date || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, followup_date: e.target.value })}
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Next Follow-Up Time</label>
+                        <input
+                          type="time"
+                          value={er.followup_time || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, followup_time: e.target.value })}
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div style={{ gridColumn: windowWidth <= 640 ? undefined : 'span 2' }}>
+                        <label style={labelStyle}>Follow-Up Purpose / Action Remarks</label>
+                        <input
+                          type="text"
+                          value={er.followup_remarks || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, followup_remarks: e.target.value })}
+                          placeholder="e.g. Callback scheduled for price discussion"
+                          style={inputStyle}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* STEP 3: PROPERTY PURCHASE PURPOSE & CATEGORY TYPE */}
+                  <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                    {renderEditStepHeader(3, 'Property Purchase Purpose & Category Type', '#8b5cf6')}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      <div>
+                        <label style={labelStyle}>Property Transaction Purpose *</label>
+                        <select
+                          value={er.investment_purpose || 'BUY / OUTRIGHT PURCHASE'}
+                          onChange={e => setEditingCustomerRecord({ ...er, investment_purpose: e.target.value })}
+                          style={{ ...inputStyle, color: '#22c55e', fontWeight: '900' }}
+                        >
+                          {![
+                            'BUY / OUTRIGHT PURCHASE',
+                            'RESIDENTIAL RENT / LEASE',
+                            'COMMERCIAL LEASE / RENT',
+                            'INVESTMENT (Capital Appreciation)',
+                            'RENTAL YIELD INVESTOR'
+                          ].includes(er.investment_purpose) && er.investment_purpose && (
+                            <option value={er.investment_purpose}>{er.investment_purpose}</option>
+                          )}
+                          <option value="BUY / OUTRIGHT PURCHASE">🏠 BUY / OUTRIGHT PURCHASE</option>
+                          <option value="RESIDENTIAL RENT / LEASE">🔑 RESIDENTIAL RENT / LEASE</option>
+                          <option value="COMMERCIAL LEASE / RENT">🏢 COMMERCIAL LEASE / RENT</option>
+                          <option value="INVESTMENT (Capital Appreciation)">📈 INVESTMENT (Capital Appreciation)</option>
+                          <option value="RENTAL YIELD INVESTOR">💰 RENTAL YIELD INVESTOR</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Property Category Type (Multi-Select Allowed — {selectedPropTypes.length} Selected)</label>
+                        <div style={{
+                          background: inputBg,
+                          border: cardBorder,
+                          borderRadius: '10px',
+                          maxHeight: '190px',
+                          overflowY: 'auto',
+                          display: 'grid',
+                          gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, minmax(0, 1fr))',
+                          gap: '4px',
+                          padding: '8px'
+                        }}>
+                          {allPropOptions.map(pt => {
+                            const isChecked = selectedPropTypes.includes(pt);
+                            return (
+                              <label
+                                key={pt}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '8px',
+                                  padding: '6px 8px',
+                                  borderRadius: '6px',
+                                  cursor: 'pointer',
+                                  background: isChecked ? (isLight ? '#e0f2fe' : 'rgba(2, 132, 199, 0.2)') : 'transparent',
+                                  border: isChecked ? '1px solid #0284c7' : '1px solid transparent',
+                                  fontSize: '0.78rem',
+                                  fontWeight: isChecked ? '800' : '600',
+                                  color: isChecked ? (isLight ? '#0369a1' : '#38bdf8') : valColor
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => {
+                                    const updated = isChecked
+                                      ? selectedPropTypes.filter(x => x !== pt)
+                                      : [...selectedPropTypes, pt];
+                                    setEditingCustomerRecord({
+                                      ...er,
+                                      selected_property_types: updated,
+                                      property_type: updated.join(', ')
+                                    });
+                                  }}
+                                  style={{ accentColor: '#0284c7', width: '15px', height: '15px', cursor: 'pointer' }}
+                                />
+                                <span>{pt}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* STEP 4: REQUIRED BHK CONFIGURATION, POSSESSION STATUS & FLOOR PREFERENCE */}
+                  <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                    {renderEditStepHeader(4, 'Required BHK Configuration, Possession Status & Floor Preference', '#f59e0b')}
+                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
+                      <div>
+                        <label style={labelStyle}>BHK Configuration *</label>
+                        <select
+                          value={er.configuration || '2 BHK'}
+                          onChange={e => setEditingCustomerRecord({ ...er, configuration: e.target.value, bhk: e.target.value })}
+                          style={inputStyle}
+                        >
+                          {![
+                            '1 BHK', '2 BHK', '2.5 BHK', '3 BHK', '3.5 BHK', '4 BHK',
+                            '4+ BHK / Duplex', '5+ BHK / Villa', 'Studio Apartment',
+                            'Commercial', 'Commercial Space', 'Residential Plot'
+                          ].includes(er.configuration) && er.configuration && (
+                            <option value={er.configuration}>{er.configuration}</option>
+                          )}
+                          <option value="1 BHK">1 BHK (Studio / Compact)</option>
+                          <option value="2 BHK">2 BHK (Standard Apartment)</option>
+                          <option value="2.5 BHK">2.5 BHK (Family with Study)</option>
+                          <option value="3 BHK">3 BHK (Premium Family Flat)</option>
+                          <option value="3.5 BHK">3.5 BHK (Luxury 3 Bed + Study)</option>
+                          <option value="4 BHK">4 BHK (Executive Residence)</option>
+                          <option value="4+ BHK / Duplex">4+ BHK / Duplex</option>
+                          <option value="5+ BHK / Villa">5+ BHK / Penthouse / Villa</option>
+                          <option value="Studio Apartment">Studio Apartment</option>
+                          <option value="Commercial">Commercial</option>
+                          <option value="Commercial Space">Commercial Space / Office</option>
+                          <option value="Residential Plot">Residential Plot / Land</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Possession Status / Condition *</label>
+                        <select
+                          value={er.possession_status || 'Ready to Move'}
+                          onChange={e => setEditingCustomerRecord({ ...er, possession_status: e.target.value, property_condition: e.target.value })}
+                          style={{ ...inputStyle, color: '#22c55e', fontWeight: '900' }}
+                        >
+                          {!['Ready to Move', 'Under Construction', 'New Launch / Soft Launch', 'Resale Property', 'Any Condition'].includes(er.possession_status) && er.possession_status && (
+                            <option value={er.possession_status}>{er.possession_status}</option>
+                          )}
+                          <option value="Ready to Move">Ready to Move</option>
+                          <option value="Under Construction">Under Construction</option>
+                          <option value="New Launch / Soft Launch">New Launch / Soft Launch</option>
+                          <option value="Resale Property">Resale Property</option>
+                          <option value="Any Condition">Any Condition</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Preferred Floor Numbers</label>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginBottom: '6px' }}>
+                          {FLOOR_PREFERENCE_CHIPS.map(chip => {
+                            const active = preferredFloorsArr.includes(chip);
+                            return (
+                              <button
+                                key={chip}
+                                type="button"
+                                onClick={() => {
+                                  const next = active ? preferredFloorsArr.filter(x => x !== chip) : [...preferredFloorsArr, chip];
+                                  setEditingCustomerRecord({ ...er, preferred_floors: next });
+                                }}
+                                style={{
+                                  padding: '3px 8px',
+                                  borderRadius: '6px',
+                                  fontSize: '0.7rem',
+                                  fontWeight: '800',
+                                  cursor: 'pointer',
+                                  background: active ? '#0284c7' : inputBg,
+                                  color: active ? '#ffffff' : labelColor,
+                                  border: active ? '1px solid #0284c7' : cardBorder
+                                }}
+                              >
+                                {active ? '✓ ' : ''}{chip}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <input
+                          type="text"
+                          value={preferredFloorsArr.join(', ')}
+                          onChange={e => setEditingCustomerRecord({ ...er, preferred_floors: e.target.value })}
+                          placeholder="e.g. 4th–7th Floor, 8th–12th Floor"
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Non-Preferred / Avoided Floors</label>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginBottom: '6px' }}>
+                          {AVOIDED_FLOOR_CHIPS.map(chip => {
+                            const active = avoidedFloorsArr.includes(chip);
+                            return (
+                              <button
+                                key={chip}
+                                type="button"
+                                onClick={() => {
+                                  const next = active ? avoidedFloorsArr.filter(x => x !== chip) : [...avoidedFloorsArr, chip];
+                                  setEditingCustomerRecord({ ...er, avoided_floors: next });
+                                }}
+                                style={{
+                                  padding: '3px 8px',
+                                  borderRadius: '6px',
+                                  fontSize: '0.7rem',
+                                  fontWeight: '800',
+                                  cursor: 'pointer',
+                                  background: active ? '#ef4444' : inputBg,
+                                  color: active ? '#ffffff' : labelColor,
+                                  border: active ? '1px solid #ef4444' : cardBorder
+                                }}
+                              >
+                                {active ? '✕ ' : ''}{chip}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <input
+                          type="text"
+                          value={avoidedFloorsArr.join(', ')}
+                          onChange={e => setEditingCustomerRecord({ ...er, avoided_floors: e.target.value })}
+                          placeholder="e.g. Ground Floor, Top Floor"
+                          style={inputStyle}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* STEP 5: LOCATION REQUIREMENTS, SECONDARY LOCALITIES & MAP RADIUS */}
+                  <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                    {renderEditStepHeader(5, 'Location Requirements, Secondary Localities & Map Radius', '#ec4899')}
+                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
+                      <div>
+                        <label style={labelStyle}>Primary Preferred Locality *</label>
+                        <input
+                          type="text"
+                          value={er.preferredArea || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, preferredArea: e.target.value })}
+                          placeholder="e.g. Madhyamgram, Kolkata"
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Secondary Preferred Localities</label>
+                        <input
+                          type="text"
+                          value={er.secondary_areas || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, secondary_areas: e.target.value })}
+                          placeholder="e.g. Barasat, Sodepur"
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Maximum Map Radius Distance (KM)</label>
+                        <select
+                          value={Number(er.radius_km) || 2}
+                          onChange={e => setEditingCustomerRecord({ ...er, radius_km: Number(e.target.value) })}
+                          style={inputStyle}
+                        >
+                          <option value={1}>Within 1 KM Radius</option>
+                          <option value={2}>Within 2 KM Radius</option>
+                          <option value={5}>Within 5 KM Radius</option>
+                          <option value={10}>Within 10 KM Radius</option>
+                          <option value={15}>Within 15+ KM Radius</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Vastu Facing Preference</label>
+                        <select
+                          value={er.facing || 'East Facing (Poorva)'}
+                          onChange={e => setEditingCustomerRecord({ ...er, facing: e.target.value })}
+                          style={inputStyle}
+                        >
+                          {[
+                            'East Facing (Poorva)',
+                            'North-East Facing (Ishan)',
+                            'North Facing (Uttara)',
+                            'South-East Facing (Agneya)',
+                            'West Facing (Pashchima)',
+                            'South Facing (Dakshina)',
+                            'Open / Any Facing'
+                          ].includes(er.facing) ? null : (er.facing ? <option value={er.facing}>{er.facing}</option> : null)}
+                          <option value="East Facing (Poorva)">East Facing (Poorva)</option>
+                          <option value="North-East Facing (Ishan)">North-East Facing (Ishan)</option>
+                          <option value="North Facing (Uttara)">North Facing (Uttara)</option>
+                          <option value="South-East Facing (Agneya)">South-East Facing (Agneya)</option>
+                          <option value="West Facing (Pashchima)">West Facing (Pashchima)</option>
+                          <option value="South Facing (Dakshina)">South Facing (Dakshina)</option>
+                          <option value="Open / Any Facing">Open / Any Facing</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* STEP 6: FINANCIAL BUDGET & AREA DIMENSIONS PROFILING */}
+                  <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                    {renderEditStepHeader(6, 'Financial Budget & Area Dimensions Profiling', '#22c55e')}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                        <span style={{ fontSize: '0.76rem', fontWeight: '800', color: '#4ade80' }}>
+                          Active Range: {formatRupeeShort(er.budget_min)} – {formatRupeeShort(er.budget_max)} ({er.budget_flexibility || 'Strict Fixed'})
+                        </span>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                          {[
+                            { label: '₹15L–₹20L', min: 1500000, max: 2000000 },
+                            { label: '₹25L–₹35L', min: 2500000, max: 3500000 },
+                            { label: '₹35L–₹50L', min: 3500000, max: 5000000 },
+                            { label: '₹50L–₹75L', min: 5000000, max: 7500000 },
+                            { label: '₹75L–₹1Cr', min: 7500000, max: 10000000 },
+                            { label: '₹1.2Cr–₹1.8Cr', min: 12000000, max: 18000000 }
+                          ].map(p => (
+                            <button
+                              key={p.label}
+                              type="button"
+                              onClick={() => setEditingCustomerRecord({ ...er, budget_min: p.min, budget_max: p.max })}
+                              style={{
+                                background: Number(er.budget_min) === p.min && Number(er.budget_max) === p.max ? 'rgba(34, 197, 94, 0.2)' : inputBg,
+                                color: Number(er.budget_min) === p.min && Number(er.budget_max) === p.max ? '#4ade80' : labelColor,
+                                border: Number(er.budget_min) === p.min && Number(er.budget_max) === p.max ? '1px solid #22c55e' : cardBorder,
+                                padding: '3px 8px',
+                                borderRadius: '6px',
+                                fontSize: '0.7rem',
+                                fontWeight: '800',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              ⚡ {p.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: gridCols, gap: '12px' }}>
+                        <div>
+                          <label style={labelStyle}>Minimum Budget (₹)</label>
+                          <input
+                            type="number"
+                            step="100000"
+                            value={er.budget_min ?? ''}
+                            onChange={e => setEditingCustomerRecord({ ...er, budget_min: e.target.value })}
+                            style={{ ...inputStyle, color: '#22c55e', fontWeight: '900' }}
+                          />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>Maximum Budget (₹)</label>
+                          <input
+                            type="number"
+                            step="100000"
+                            value={er.budget_max ?? ''}
+                            onChange={e => setEditingCustomerRecord({ ...er, budget_max: e.target.value })}
+                            style={{ ...inputStyle, color: '#22c55e', fontWeight: '900' }}
+                          />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>Budget Flexibility Stretch</label>
+                          <select
+                            value={er.budget_flexibility || '🔒 Strict Fixed (0% Stretch)'}
+                            onChange={e => setEditingCustomerRecord({ ...er, budget_flexibility: e.target.value })}
+                            style={{ ...inputStyle, color: '#fbbf24' }}
+                          >
+                            {![
+                              '🔒 Strict Fixed (0% Stretch)',
+                              '⚡ Flexible (± 5% Stretch)',
+                              '📈 Stretchable (± 10% Stretch)',
+                              '🚀 Highly Flexible (± 15%+ Stretch)'
+                            ].includes(er.budget_flexibility) && er.budget_flexibility && (
+                              <option value={er.budget_flexibility}>{er.budget_flexibility}</option>
+                            )}
+                            <option value="🔒 Strict Fixed (0% Stretch)">🔒 Strict Fixed (0% Stretch)</option>
+                            <option value="⚡ Flexible (± 5% Stretch)">⚡ Flexible (± 5% Stretch)</option>
+                            <option value="📈 Stretchable (± 10% Stretch)">📈 Stretchable (± 10% Stretch)</option>
+                            <option value="🚀 Highly Flexible (± 15%+ Stretch)">🚀 Highly Flexible (± 15%+ Stretch)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label style={labelStyle}>Min Area Dimension</label>
+                          <input
+                            type="text"
+                            value={er.carpet_area_min || ''}
+                            onChange={e => setEditingCustomerRecord({ ...er, carpet_area_min: e.target.value })}
+                            placeholder="e.g. 1000"
+                            style={inputStyle}
+                          />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>Max Area Dimension</label>
+                          <input
+                            type="text"
+                            value={er.carpet_area_max || ''}
+                            onChange={e => setEditingCustomerRecord({ ...er, carpet_area_max: e.target.value })}
+                            placeholder="e.g. 1600"
+                            style={inputStyle}
+                          />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>Area Measurement Unit</label>
+                          <select
+                            value={er.area_unit || 'Sq.Ft. (Square Feet)'}
+                            onChange={e => setEditingCustomerRecord({ ...er, area_unit: e.target.value })}
+                            style={{ ...inputStyle, color: '#38bdf8' }}
+                          >
+                            {![
+                              'Sq.Ft. (Square Feet)',
+                              'Sq.M. (Square Meters)',
+                              'Katha (West Bengal)',
+                              'Bigha',
+                              'Acre'
+                            ].includes(er.area_unit) && er.area_unit && (
+                              <option value={er.area_unit}>{er.area_unit}</option>
+                            )}
+                            <option value="Sq.Ft. (Square Feet)">Sq.Ft. (Square Feet)</option>
+                            <option value="Sq.M. (Square Meters)">Sq.M. (Square Meters)</option>
+                            <option value="Katha (West Bengal)">Katha (West Bengal)</option>
+                            <option value="Bigha">Bigha</option>
+                            <option value="Acre">Acre</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* STEP 7: PARKING REQUIREMENTS & GATED AMENITIES */}
+                  <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                    {renderEditStepHeader(7, 'Parking Requirements & Gated Amenities', '#06b6d4')}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      <div>
+                        <label style={labelStyle}>Parking Type Required *</label>
+                        <select
+                          value={er.parking || 'Required'}
+                          onChange={e => setEditingCustomerRecord({ ...er, parking: e.target.value })}
+                          style={inputStyle}
+                        >
+                          {!['Required', 'Not Required'].includes(er.parking) && er.parking && (
+                            <option value={er.parking}>{er.parking}</option>
+                          )}
+                          <option value="Required">Required</option>
+                          <option value="Not Required">Not Required</option>
+                        </select>
+                      </div>
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}>
+                          <label style={{ ...labelStyle, marginBottom: 0, color: '#38bdf8' }}>
+                            Required Gated Amenities ({selectedAmenitiesArr.length} Selected)
+                          </label>
+                          <div style={{ display: 'flex', gap: '6px' }}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const all = GATED_AMENITY_OPTIONS.map(a => a.label);
+                                setEditingCustomerRecord({ ...er, amenities: all, amenities_summary: all.join(', ') });
+                              }}
+                              style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '3px 9px', borderRadius: '5px', fontSize: '0.7rem', fontWeight: '800', cursor: 'pointer' }}
+                            >
+                              Select All (16)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingCustomerRecord({ ...er, amenities: [], amenities_summary: '' })}
+                              style={{ background: isLight ? '#cbd5e1' : '#334155', color: valColor, border: 'none', padding: '3px 9px', borderRadius: '5px', fontSize: '0.7rem', fontWeight: '800', cursor: 'pointer' }}
+                            >
+                              Clear All
+                            </button>
+                          </div>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr 1fr' : 'repeat(4, minmax(0, 1fr))', gap: '6px' }}>
+                          {GATED_AMENITY_OPTIONS.map(item => {
+                            const isChecked = selectedAmenitiesArr.includes(item.label);
+                            return (
+                              <label
+                                key={item.label}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  padding: '6px 8px',
+                                  borderRadius: '6px',
+                                  cursor: 'pointer',
+                                  background: isChecked ? (isLight ? '#e0f2fe' : 'rgba(2, 132, 199, 0.2)') : inputBg,
+                                  border: isChecked ? '1px solid #0284c7' : cardBorder,
+                                  fontSize: '0.72rem',
+                                  fontWeight: isChecked ? '800' : '600',
+                                  color: isChecked ? (isLight ? '#0369a1' : '#38bdf8') : labelColor
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => {
+                                    const updated = isChecked
+                                      ? selectedAmenitiesArr.filter(a => a !== item.label)
+                                      : [...selectedAmenitiesArr, item.label];
+                                    setEditingCustomerRecord({
+                                      ...er,
+                                      amenities: updated,
+                                      amenities_summary: updated.join(', ')
+                                    });
+                                  }}
+                                  style={{ accentColor: '#0284c7', width: '14px', height: '14px', cursor: 'pointer' }}
+                                />
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.icon} {item.label}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Selected Amenities Summary / Custom Requirements</label>
+                        <input
+                          type="text"
+                          value={er.amenities_summary || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, amenities_summary: e.target.value })}
+                          placeholder="e.g. Swimming Pool, Clubhouse, EV Charging Stations..."
+                          style={inputStyle}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* STEP 8: HOME LOAN READINESS, POSSESSION TIMELINE & BROKERAGE TERMS */}
+                  <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                    {renderEditStepHeader(8, 'Home Loan Readiness, Possession Timeline & Brokerage Terms', '#16a34a')}
+                    <div style={{ display: 'grid', gridTemplateColumns: gridCols, gap: '12px' }}>
+                      <div>
+                        <label style={labelStyle}>Bank Loan Required *</label>
+                        <select
+                          value={er.loan_required || 'Yes'}
+                          onChange={e => setEditingCustomerRecord({ ...er, loan_required: e.target.value })}
+                          style={inputStyle}
+                        >
+                          <option value="Yes">Yes</option>
+                          <option value="No">No (Self Funded Outright)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Loan Pre-Approval Status</label>
+                        <select
+                          value={er.loan_status || '🟢 Pre-Approved'}
+                          onChange={e => setEditingCustomerRecord({ ...er, loan_status: e.target.value })}
+                          style={inputStyle}
+                        >
+                          {![
+                            '🟢 Pre-Approved',
+                            '🟡 In Process / Applied',
+                            '⚪ Not Applied Yet',
+                            '🔴 Loan Ineligible / Rejected'
+                          ].includes(er.loan_status) && er.loan_status && (
+                            <option value={er.loan_status}>{er.loan_status}</option>
+                          )}
+                          <option value="🟢 Pre-Approved">🟢 Pre-Approved</option>
+                          <option value="🟡 In Process / Applied">🟡 In Process / Applied</option>
+                          <option value="⚪ Not Applied Yet">⚪ Not Applied Yet</option>
+                          <option value="🔴 Loan Ineligible / Rejected">🔴 Loan Ineligible / Rejected</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Expected Decision / Purchase Timeline</label>
+                        <select
+                          value={er.decision_timeline || '🔥 Immediate (< 30 Days)'}
+                          onChange={e => setEditingCustomerRecord({ ...er, decision_timeline: e.target.value, purchase_timeline: e.target.value })}
+                          style={{ ...inputStyle, color: '#fbbf24', fontWeight: '900' }}
+                        >
+                          {![
+                            '🔥 Immediate (< 30 Days)',
+                            '⚡ 1-3 Months',
+                            '⏳ 3-6 Months',
+                            '🗓️ 6+ Months / Long Term'
+                          ].includes(er.decision_timeline) && er.decision_timeline && (
+                            <option value={er.decision_timeline}>{er.decision_timeline}</option>
+                          )}
+                          <option value="🔥 Immediate (< 30 Days)">🔥 Immediate (&lt; 30 Days)</option>
+                          <option value="⚡ 1-3 Months">⚡ 1-3 Months</option>
+                          <option value="⏳ 3-6 Months">⏳ 3-6 Months</option>
+                          <option value="🗓️ 6+ Months / Long Term">🗓️ 6+ Months / Long Term</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Agreed Brokerage Rate (%) *</label>
+                        <select
+                          value={er.brokerage_rate || '2.0% (Standard Channel Partner Brokerage)'}
+                          onChange={e => setEditingCustomerRecord({ ...er, brokerage_rate: e.target.value })}
+                          style={{ ...inputStyle, color: '#22c55e', fontWeight: '900' }}
+                        >
+                          {![
+                            '0.0% (Zero Brokerage for Buyer)',
+                            '1.0% (Discounted Brokerage)',
+                            '2.0% (Standard Channel Partner Brokerage)',
+                            '3.0% (Premium Service Brokerage)',
+                            '4.0%+ (Commercial / Exclusive Mandate)'
+                          ].includes(er.brokerage_rate) && er.brokerage_rate && (
+                            <option value={er.brokerage_rate}>{er.brokerage_rate}</option>
+                          )}
+                          <option value="0.0% (Zero Brokerage for Buyer)">0.0% (Zero Brokerage for Buyer)</option>
+                          <option value="1.0% (Discounted Brokerage)">1.0% (Discounted Brokerage)</option>
+                          <option value="2.0% (Standard Channel Partner Brokerage)">2.0% (Standard Channel Partner Brokerage)</option>
+                          <option value="3.0% (Premium Service Brokerage)">3.0% (Premium Service Brokerage)</option>
+                          <option value="4.0%+ (Commercial / Exclusive Mandate)">4.0%+ (Commercial / Exclusive Mandate)</option>
+                        </select>
+                      </div>
+                      <div style={{ gridColumn: windowWidth <= 640 ? undefined : 'span 2' }}>
+                        <label style={labelStyle}>Payer &amp; Billing Channel *</label>
+                        <select
+                          value={er.billing_channel || '👨‍💼 Billed to Customer Buyer (B2C Consultancy Fee)'}
+                          onChange={e => setEditingCustomerRecord({ ...er, billing_channel: e.target.value, brokerage_payer: e.target.value })}
+                          style={inputStyle}
+                        >
+                          {![
+                            '👨‍💼 Billed to Customer Buyer (B2C Consultancy Fee)',
+                            '🏗️ Billed to Builder / Developer (B2B Commission)',
+                            '🤝 Split Brokerage (50% Buyer / 50% Builder)',
+                            '🚫 Zero Fee / Direct Transaction'
+                          ].includes(er.billing_channel) && er.billing_channel && (
+                            <option value={er.billing_channel}>{er.billing_channel}</option>
+                          )}
+                          <option value="👨‍💼 Billed to Customer Buyer (B2C Consultancy Fee)">👨‍💼 Billed to Customer Buyer (B2C Consultancy Fee)</option>
+                          <option value="🏗️ Billed to Builder / Developer (B2B Commission)">🏗️ Billed to Builder / Developer (B2B Commission)</option>
+                          <option value="🤝 Split Brokerage (50% Buyer / 50% Builder)">🤝 Split Brokerage (50% Buyer / 50% Builder)</option>
+                          <option value="🚫 Zero Fee / Direct Transaction">🚫 Zero Fee / Direct Transaction</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* STEP 9: REQUIREMENT COMPLETENESS AUDIT, EXECUTIVE HANDOFF & NOTES */}
+                  <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                    {renderEditStepHeader(9, 'Requirement Completeness Audit, Executive Handoff & Notes', '#0284c7')}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      <div style={{
+                        background: editCompletenessPct >= 80 ? (isLight ? '#dcfce7' : 'rgba(34, 197, 94, 0.12)') : (isLight ? '#fef3c7' : 'rgba(245, 158, 11, 0.12)'),
+                        border: `1px solid ${editCompletenessPct >= 80 ? '#22c55e' : '#f59e0b'}`,
+                        borderRadius: '8px',
+                        padding: '8px 12px',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '8px'
+                      }}>
+                        <span style={{ fontSize: '0.78rem', fontWeight: '900', color: editCompletenessPct >= 80 ? '#22c55e' : '#fbbf24' }}>
+                          📊 Requirement Completeness Audit: {editCompletenessPct}% Complete ({editFilledCount}/{editAuditChecks.length} Core Fields Filled)
+                        </span>
+                        <span style={{ fontSize: '0.72rem', fontWeight: '800', color: labelColor }}>
+                          {editCompletenessPct >= 80 ? 'HIGH ACCURACY PROFILE' : 'BASIC PROFILE'}
+                        </span>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
+                        <div>
+                          <label style={labelStyle}>Assigned Sales Executive / CRM</label>
+                          <select
+                            value={er.assigned_employee_name || (salesExecOptions.length > 0 ? salesExecOptions[0].value : '')}
+                            onChange={e => setEditingCustomerRecord({ ...er, assigned_employee_name: e.target.value })}
+                            style={inputStyle}
+                          >
+                            {er.assigned_employee_name && !salesExecOptions.some((opt: any) => opt.value === er.assigned_employee_name) && (
+                              <option value={er.assigned_employee_name}>
+                                👤 {er.assigned_employee_name}
+                              </option>
+                            )}
+                            {salesExecOptions.map((opt: any) => (
+                              <option key={opt.id || opt.value} value={opt.value}>
+                                👤 {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label style={labelStyle}>Priority</label>
+                          <select
+                            value={er.priority || 'HOT'}
+                            onChange={e => setEditingCustomerRecord({ ...er, priority: e.target.value })}
+                            style={{ ...inputStyle, color: er.priority === 'HOT' ? '#ef4444' : er.priority === 'WARM' ? '#fbbf24' : '#38bdf8', fontWeight: '800' }}
+                          >
+                            <option value="HOT">🔥 HOT (High Intent / Ready)</option>
+                            <option value="WARM">⚡ WARM (Evaluating)</option>
+                            <option value="COLD">❄️ COLD (Passive)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label style={labelStyle}>Quality Score (0 - 100)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            value={er.score ?? 88}
+                            onChange={e => setEditingCustomerRecord({ ...er, score: Number(e.target.value) })}
+                            style={inputStyle}
+                          />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>Lifecycle Status</label>
+                          <select
+                            value={er.status || 'MATCHING_PROPERTIES_SHORTLISTED'}
+                            onChange={e => setEditingCustomerRecord({ ...er, status: e.target.value })}
+                            style={{ ...inputStyle, color: '#38bdf8' }}
+                          >
+                            <option value="LEADS_INTAKE_RECORDED">Leads Intake Recorded</option>
+                            <option value="MATCHING_PROPERTIES_SHORTLISTED">Matching Properties Shortlisted</option>
+                            <option value="COST_SHEET_SHARED">Cost Sheet Shared</option>
+                            <option value="SITE_VISIT_SCHEDULED">Site Visit Scheduled</option>
+                            <option value="VISIT_COMPLETED">Site Visit Completed</option>
+                            <option value="BOOKING_CONFIRMED">Unit Booking Confirmed</option>
+                            <option value="INVOICE_GENERATED">Tax Invoice Generated</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>📝 Customer Notes &amp; Special Instructions</label>
+                        <textarea
+                          rows={3}
+                          value={er.notes || ''}
+                          onChange={e => setEditingCustomerRecord({ ...er, notes: e.target.value })}
+                          placeholder="Enter floor preferences, payment flexibility, specific project interests, or conversation summary..."
+                          style={{ ...inputStyle, fontWeight: '600', resize: 'vertical' }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                </div>
+
+                {/* MODAL FOOTER */}
+                <div style={{ background: cardBg, borderTop: cardBorder, padding: '14px 20px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowEditCustomerDialog(false)}
+                    style={{ background: isLight ? '#e2e8f0' : '#334155', color: valColor, border: 'none', padding: '10px 18px', borderRadius: '8px', fontWeight: '800', fontSize: '0.85rem', cursor: 'pointer' }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', color: '#ffffff', border: 'none', padding: '10px 24px', borderRadius: '8px', fontWeight: '900', fontSize: '0.88rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', boxShadow: '0 4px 14px rgba(245, 158, 11, 0.4)' }}
+                  >
+                    <Save size={18} />
+                    <span>Update Customer Master</span>
+                  </button>
+                </div>
+
+              </form>
+
             </div>
+          </div>
+        );
+      })()}
 
-            {/* MODAL BODY FORM */}
-            <form onSubmit={handleSaveCustomerEdits} style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', flex: 1 }}>
-              <div style={{ overflowY: 'auto', padding: '20px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-                
-                {/* SECTION 1: IDENTITY & CONTACT */}
-                <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px' }}>
-                  <h4 style={{ margin: '0 0 12px 0', fontSize: '0.82rem', fontWeight: '900', color: '#38bdf8', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                    👤 1. Primary Contact & Identity
-                  </h4>
-                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>FULL CUSTOMER NAME *</label>
-                      <input 
-                        type="text" 
-                        required 
-                        value={editingCustomerRecord.name || ''} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, name: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }} 
-                      />
+      {/* VIEW FULL 1-9 STEP CUSTOMER & LEAD INTAKE DETAILS MODAL */}
+      {viewingCustomerLeadRecord && (() => {
+        const v = viewingCustomerLeadRecord;
+        const cardBg = isLight ? '#f8fafc' : '#0f172a';
+        const cardBorder = isLight ? '1px solid #cbd5e1' : '1px solid #334155';
+        const labelColor = isLight ? '#64748b' : '#94a3b8';
+        const valColor = isLight ? '#0f172a' : '#f8fafc';
+        const emptyColor = isLight ? '#94a3b8' : '#64748b';
+
+        const renderField = (label: string, value: any, opts?: { highlight?: string; mono?: boolean; spanFull?: boolean }) => {
+          const hasVal = value !== undefined && value !== null && String(value).trim() !== '';
+          return (
+            <div style={{
+              background: isLight ? '#ffffff' : '#1e293b',
+              border: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b',
+              borderRadius: '8px',
+              padding: '8px 11px',
+              gridColumn: opts?.spanFull ? '1 / -1' : undefined,
+              minWidth: 0
+            }}>
+              <div style={{ fontSize: '0.67rem', fontWeight: '800', color: labelColor, textTransform: 'uppercase', letterSpacing: '0.35px', marginBottom: '3px' }}>
+                {label}
+              </div>
+              <div style={{
+                fontSize: '0.84rem',
+                fontWeight: hasVal ? '800' : '600',
+                color: hasVal ? (opts?.highlight || valColor) : emptyColor,
+                fontFamily: opts?.mono ? 'monospace' : 'inherit',
+                fontStyle: hasVal ? 'normal' : 'italic',
+                wordBreak: 'break-word'
+              }}>
+                {hasVal ? String(value) : 'Not Provided'}
+              </div>
+            </div>
+          );
+        };
+
+        const renderStepHeader = (stepNo: number, title: string, accent: string) => (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px', flexWrap: 'wrap' }}>
+            <span style={{
+              background: accent,
+              color: '#ffffff',
+              padding: '2px 9px',
+              borderRadius: '6px',
+              fontSize: '0.7rem',
+              fontWeight: '900',
+              letterSpacing: '0.5px'
+            }}>
+              STEP {stepNo}
+            </span>
+            <h4 style={{ margin: 0, fontSize: '0.86rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>
+              {title}
+            </h4>
+          </div>
+        );
+
+        const gridCols = windowWidth <= 640 ? '1fr' : windowWidth <= 900 ? 'repeat(2, minmax(0, 1fr))' : 'repeat(3, minmax(0, 1fr))';
+
+        return (
+          <div
+            onClick={() => setViewingCustomerLeadRecord(null)}
+            style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.85)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100000, padding: windowWidth <= 640 ? '10px' : '20px' }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{ background: isLight ? '#ffffff' : '#1e293b', color: valColor, border: '2px solid #0284c7', width: '96vw', maxWidth: '980px', maxHeight: '92vh', borderRadius: '16px', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 60px rgba(0,0,0,0.75)' }}
+            >
+              {/* MODAL HEADER */}
+              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', borderBottom: cardBorder, padding: '16px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                  <div style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', width: '42px', height: '42px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#ffffff', flexShrink: 0, boxShadow: '0 4px 12px rgba(2, 132, 199, 0.35)' }}>
+                    <Eye size={22} />
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <h3 style={{ margin: 0, fontSize: windowWidth <= 640 ? '1rem' : '1.15rem', fontWeight: '900', color: valColor }}>
+                        {v.fullName || 'Customer Profile'} — Complete 1–9 Step Lead Details
+                      </h3>
+                      {v.customerCode && (
+                        <span style={{ background: '#0284c7', color: '#ffffff', padding: '2px 10px', borderRadius: '6px', fontSize: '0.76rem', fontWeight: '900', fontFamily: 'monospace' }}>
+                          {v.customerCode}
+                        </span>
+                      )}
+                      {v.leadNumber && (
+                        <span style={{ background: isLight ? '#e0f2fe' : '#1e293b', color: '#38bdf8', border: '1px solid #0284c7', padding: '2px 8px', borderRadius: '6px', fontSize: '0.74rem', fontWeight: '800', fontFamily: 'monospace' }}>
+                          {v.leadNumber}
+                        </span>
+                      )}
+                      {v.matchingId && (
+                        <span style={{ background: 'rgba(168, 85, 247, 0.15)', color: '#c084fc', border: '1px solid #a855f7', padding: '2px 8px', borderRadius: '6px', fontSize: '0.74rem', fontWeight: '800', fontFamily: 'monospace' }}>
+                          {v.matchingId}
+                        </span>
+                      )}
                     </div>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>PRIMARY MOBILE NUMBER *</label>
-                      <input 
-                        type="tel" 
-                        required 
-                        value={editingCustomerRecord.mobile || ''} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, mobile: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }} 
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>SECONDARY / WHATSAPP PHONE</label>
-                      <input 
-                        type="tel" 
-                        value={editingCustomerRecord.secondary_phone || ''} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, secondary_phone: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }} 
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>EMAIL ADDRESS</label>
-                      <input 
-                        type="email" 
-                        value={editingCustomerRecord.email || ''} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, email: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }} 
-                      />
+                    <p style={{ margin: '3px 0 0 0', fontSize: '0.75rem', color: labelColor }}>
+                      Priority: <strong style={{ color: v.priority === 'HOT' ? '#ef4444' : '#fbbf24' }}>{v.priority} ({v.score}/100)</strong> • Lifecycle Status: <strong style={{ color: '#38bdf8' }}>{v.status}</strong>{v.createdAt ? ` • Created: ${v.createdAt}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <X size={24} color={labelColor} style={{ cursor: 'pointer', flexShrink: 0 }} onClick={() => setViewingCustomerLeadRecord(null)} />
+              </div>
+
+              {/* MODAL BODY (STEPS 1 TO 9) */}
+              <div style={{ overflowY: 'auto', padding: windowWidth <= 640 ? '14px' : '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+
+                {/* STEP 1 */}
+                <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                  {renderStepHeader(1, 'Lead Source Attribution & Marketing Details', '#0284c7')}
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: '10px' }}>
+                    {renderField('Lead Source', v.leadSource, { highlight: '#38bdf8' })}
+                    {renderField('Project Posting / Campaign ID', v.campaignId, { mono: true })}
+                    {renderField('Searched Property Code', v.searchedPropCode, { highlight: '#38bdf8', mono: true })}
+                    {renderField('Referrer Name & Contact', v.referrer)}
+                  </div>
+                </div>
+
+                {/* STEP 2 */}
+                <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                  {renderStepHeader(2, 'Customer Identity, Contact & Engagement Status', '#10b981')}
+                  <div style={{ display: 'grid', gridTemplateColumns: gridCols, gap: '10px' }}>
+                    {renderField('Call Disposition / Engagement Status', v.callDisposition, { highlight: '#4ade80' })}
+                    {renderField('System Customer Code', v.customerCode, { highlight: '#38bdf8', mono: true })}
+                    {renderField('Customer Full Name', v.fullName)}
+                    {renderField('Primary Mobile Phone', v.primaryMobile ? maskPhone(v.primaryMobile) : '', { highlight: '#4ade80', mono: true })}
+                    {renderField('Alternative Phone Number', v.altMobile ? maskPhone(v.altMobile) : '', { mono: true })}
+                    {renderField('WhatsApp Number', v.whatsapp ? maskPhone(v.whatsapp) : '', { highlight: '#22c55e', mono: true })}
+                    {renderField('Email Address', v.email)}
+                    {renderField('Preferred Language', v.language)}
+                    {renderField('City', v.city)}
+                    {renderField('Current Residential Locality / Address', v.locality)}
+                    {renderField('PIN Code', v.pincode, { mono: true })}
+                    {renderField(
+                      'Scheduled Follow-Up & Remarks',
+                      (v.followupDate || v.followupTime || v.followupRemarks)
+                        ? `${v.followupDate || ''} ${v.followupTime || ''}${v.followupRemarks ? ` — ${v.followupRemarks}` : ''}`.trim()
+                        : ''
+                    )}
+                  </div>
+                </div>
+
+                {/* STEP 3 */}
+                <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                  {renderStepHeader(3, 'Property Purchase Purpose & Category Type', '#8b5cf6')}
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 2fr', gap: '10px' }}>
+                    {renderField('Property Transaction Purpose', v.investmentPurpose, { highlight: '#22c55e' })}
+                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b', borderRadius: '8px', padding: '8px 11px' }}>
+                      <div style={{ fontSize: '0.67rem', fontWeight: '800', color: labelColor, textTransform: 'uppercase', letterSpacing: '0.35px', marginBottom: '5px' }}>
+                        Property Category Type ({v.propertyTypes.length} Selected)
+                      </div>
+                      {v.propertyTypes.length > 0 ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {v.propertyTypes.map((pt: string) => (
+                            <span key={pt} style={{ background: isLight ? '#e0f2fe' : 'rgba(2, 132, 199, 0.2)', color: isLight ? '#0369a1' : '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.35)', padding: '3px 8px', borderRadius: '6px', fontSize: '0.76rem', fontWeight: '800' }}>
+                              {pt}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span style={{ fontSize: '0.84rem', fontStyle: 'italic', color: emptyColor }}>Not Provided</span>
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {/* SECTION 2: REQUIREMENT & PROPERTY SPECS */}
-                <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px' }}>
-                  <h4 style={{ margin: '0 0 12px 0', fontSize: '0.82rem', fontWeight: '900', color: '#fbbf24', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                    🏢 2. Housing Preferences & Location
-                  </h4>
-                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>PREFERRED LOCALITY / CITY</label>
-                      <input 
-                        type="text" 
-                        value={editingCustomerRecord.locality || ''} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, locality: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }} 
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>CONFIGURATION / BHK</label>
-                      <select 
-                        value={editingCustomerRecord.configuration || '3 BHK'} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, configuration: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }}
-                      >
-                        <option value="1 BHK">1 BHK (Studio / Compact)</option>
-                        <option value="2 BHK">2 BHK (Standard Apartment)</option>
-                        <option value="2.5 BHK">2.5 BHK (Family with Study)</option>
-                        <option value="3 BHK">3 BHK (Premium Family Flat)</option>
-                        <option value="3.5 BHK">3.5 BHK (Luxury 3 Bed + Study)</option>
-                        <option value="4 BHK">4 BHK (Executive Residence)</option>
-                        <option value="5+ BHK / Villa">5+ BHK / Penthouse / Villa</option>
-                        <option value="Commercial Space">Commercial Space / Office</option>
-                        <option value="Residential Plot">Residential Plot / Land</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>PROPERTY TYPE</label>
-                      <select 
-                        value={editingCustomerRecord.property_type || 'Apartment / Flat'} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, property_type: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }}
-                      >
-                        <option value="Apartment / Flat">Apartment / High-Rise Flat</option>
-                        <option value="Independent House / Villa">Independent House / Villa</option>
-                        <option value="Penthouse">Penthouse / Sky Villa</option>
-                        <option value="Duplex Residence">Duplex Residence</option>
-                        <option value="Gated Community Plot">Gated Community Plot</option>
-                        <option value="Commercial Showroom / Office">Commercial Showroom / Office</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>PURCHASE TIMELINE</label>
-                      <select 
-                        value={editingCustomerRecord.purchase_timeline || 'Immediate (< 30 Days)'} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, purchase_timeline: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }}
-                      >
-                        <option value="Immediate (< 30 Days)">Immediate (&lt; 30 Days)</option>
-                        <option value="1 - 3 Months">1 - 3 Months</option>
-                        <option value="3 - 6 Months">3 - 6 Months</option>
-                        <option value="Flexible / Exploring">Flexible / Planning Phase</option>
-                      </select>
-                    </div>
+                {/* STEP 4 */}
+                <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                  {renderStepHeader(4, 'Required BHK Configuration, Possession Status & Floor Preference', '#f59e0b')}
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: '10px' }}>
+                    {renderField('BHK Configuration', v.configuration, { highlight: '#fbbf24' })}
+                    {renderField('Possession Status / Condition', v.possessionStatus, { highlight: '#22c55e' })}
+                    {renderField('Preferred Floor Numbers', v.preferredFloors.length > 0 ? v.preferredFloors.join(', ') : '', { highlight: '#38bdf8' })}
+                    {renderField('Non-Preferred / Avoided Floors', v.avoidedFloors.length > 0 ? v.avoidedFloors.join(', ') : '', { highlight: '#ef4444' })}
                   </div>
                 </div>
 
-                {/* SECTION 3: BUDGET & EXECUTIVE ASSIGNMENT */}
-                <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px' }}>
-                  <h4 style={{ margin: '0 0 12px 0', fontSize: '0.82rem', fontWeight: '900', color: '#4ade80', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                    💰 3. Budget, Executive Handoff & Priority
-                  </h4>
-                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>MIN BUDGET (₹)</label>
-                      <input 
-                        type="number" 
-                        step="100000" 
-                        value={editingCustomerRecord.budget_min ?? ''} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, budget_min: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }} 
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>MAX BUDGET (₹)</label>
-                      <input 
-                        type="number" 
-                        step="100000" 
-                        value={editingCustomerRecord.budget_max ?? ''} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, budget_max: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }} 
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>ASSIGNED SALES EXECUTIVE</label>
-                      <select 
-                        value={editingCustomerRecord.assigned_employee_name || (salesExecOptions.length > 0 ? salesExecOptions[0].value : '')} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, assigned_employee_name: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }}
-                      >
-                        {editingCustomerRecord.assigned_employee_name && !salesExecOptions.some((opt: any) => opt.value === editingCustomerRecord.assigned_employee_name) && (
-                          <option value={editingCustomerRecord.assigned_employee_name}>
-                            👤 {editingCustomerRecord.assigned_employee_name}
-                          </option>
-                        )}
-                        {salesExecOptions.map((opt: any) => (
-                          <option key={opt.id || opt.value} value={opt.value}>
-                            👤 {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>PRIORITY</label>
-                      <select 
-                        value={editingCustomerRecord.priority || 'HOT'} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, priority: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: editingCustomerRecord.priority === 'HOT' ? '#ef4444' : editingCustomerRecord.priority === 'WARM' ? '#fbbf24' : '#38bdf8', fontSize: '0.85rem', fontWeight: '800', boxSizing: 'border-box' }}
-                      >
-                        <option value="HOT">🔥 HOT (High Intent / Ready)</option>
-                        <option value="WARM">⚡ WARM (Evaluating)</option>
-                        <option value="COLD">❄️ COLD (Passive)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>QUALITY SCORE (0 - 100)</label>
-                      <input 
-                        type="number" 
-                        min="0" 
-                        max="100" 
-                        value={editingCustomerRecord.score ?? 88} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, score: Number(e.target.value) })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }} 
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '4px' }}>LIFECYCLE STATUS</label>
-                      <select 
-                        value={editingCustomerRecord.status || 'MATCHING_PROPERTIES_SHORTLISTED'} 
-                        onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, status: e.target.value })} 
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: '#38bdf8', fontSize: '0.85rem', fontWeight: '700', boxSizing: 'border-box' }}
-                      >
-                        <option value="LEADS_INTAKE_RECORDED">Leads Intake Recorded</option>
-                        <option value="MATCHING_PROPERTIES_SHORTLISTED">Matching Properties Shortlisted</option>
-                        <option value="COST_SHEET_SHARED">Cost Sheet Shared</option>
-                        <option value="SITE_VISIT_SCHEDULED">Site Visit Scheduled</option>
-                        <option value="VISIT_COMPLETED">Site Visit Completed</option>
-                        <option value="BOOKING_CONFIRMED">Unit Booking Confirmed</option>
-                        <option value="INVOICE_GENERATED">Tax Invoice Generated</option>
-                      </select>
-                    </div>
+                {/* STEP 5 */}
+                <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                  {renderStepHeader(5, 'Location Requirements, Secondary Localities & Map Radius', '#ec4899')}
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: '10px' }}>
+                    {renderField('Primary Preferred Locality', v.preferredArea, { highlight: '#38bdf8' })}
+                    {renderField('Secondary Preferred Localities', v.secondaryAreas)}
+                    {renderField('Maximum Map Radius Distance', v.radiusKm !== '' ? `Within ${v.radiusKm} KM Radius` : '')}
+                    {renderField('Vastu Facing Preference', v.facing)}
                   </div>
                 </div>
 
-                {/* SECTION 4: NOTES */}
-                <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px' }}>
-                  <label style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', display: 'block', marginBottom: '6px' }}>
-                    📝 4. CUSTOMER NOTES & SPECIAL REQUIREMENTS
-                  </label>
-                  <textarea 
-                    rows={3} 
-                    value={editingCustomerRecord.notes || ''} 
-                    onChange={e => setEditingCustomerRecord({ ...editingCustomerRecord, notes: e.target.value })} 
-                    placeholder="Enter floor preferences, payment flexibility, specific project interests, or conversation summary..." 
-                    style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '600', boxSizing: 'border-box', resize: 'vertical' }} 
-                  />
+                {/* STEP 6 */}
+                <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                  {renderStepHeader(6, 'Financial Budget & Area Dimensions Profiling', '#22c55e')}
+                  <div style={{ display: 'grid', gridTemplateColumns: gridCols, gap: '10px' }}>
+                    {renderField('Budget Range Summary', v.budgetSummary, { highlight: '#4ade80' })}
+                    {renderField('Minimum Budget Limit', v.budgetMinDisplay, { highlight: '#4ade80' })}
+                    {renderField('Maximum Budget Limit', v.budgetMaxDisplay, { highlight: '#4ade80' })}
+                    {renderField('Budget Flexibility Stretch', v.budgetFlexibility, { highlight: '#fbbf24' })}
+                    {renderField('Min Area Dimension', v.areaMin !== '' ? `${v.areaMin} ${String(v.areaUnit || 'Sq.Ft.').split(' ')[0]}` : '')}
+                    {renderField('Max Area Dimension', v.areaMax !== '' ? `${v.areaMax} ${String(v.areaUnit || 'Sq.Ft.').split(' ')[0]}` : '')}
+                    {renderField('Area Measurement Unit', v.areaUnit)}
+                  </div>
+                </div>
+
+                {/* STEP 7 */}
+                <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                  {renderStepHeader(7, 'Parking Requirements & Gated Amenities', '#06b6d4')}
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 2fr', gap: '10px' }}>
+                    {renderField('Parking Type Required', v.parking, { highlight: '#38bdf8' })}
+                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b', borderRadius: '8px', padding: '8px 11px' }}>
+                      <div style={{ fontSize: '0.67rem', fontWeight: '800', color: labelColor, textTransform: 'uppercase', letterSpacing: '0.35px', marginBottom: '5px' }}>
+                        Required Gated Amenities ({v.amenitiesList.length} Selected)
+                      </div>
+                      {v.amenitiesList.length > 0 ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {v.amenitiesList.map((am: string) => (
+                            <span key={am} style={{ background: isLight ? '#ecfeff' : 'rgba(6, 182, 212, 0.16)', color: isLight ? '#0e7490' : '#22d3ee', border: '1px solid rgba(34, 211, 238, 0.35)', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '800' }}>
+                              ✓ {am}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span style={{ fontSize: '0.84rem', fontStyle: 'italic', color: emptyColor }}>
+                          {v.amenitiesSummary || 'Not Provided'}
+                        </span>
+                      )}
+                    </div>
+                    {v.amenitiesSummary && renderField('Selected Amenities Summary / Custom Requirements', v.amenitiesSummary, { spanFull: true })}
+                  </div>
+                </div>
+
+                {/* STEP 8 */}
+                <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                  {renderStepHeader(8, 'Home Loan Readiness, Possession Timeline & Brokerage Terms', '#16a34a')}
+                  <div style={{ display: 'grid', gridTemplateColumns: gridCols, gap: '10px' }}>
+                    {renderField('Bank Loan Required', v.loanRequired)}
+                    {renderField('Loan Pre-Approval Status', v.loanStatus)}
+                    {renderField('Expected Decision Timeline', v.decisionTimeline, { highlight: '#fbbf24' })}
+                    {renderField('Agreed Brokerage Rate (%)', v.brokerageRate, { highlight: '#22c55e' })}
+                    {renderField('Payer & Billing Channel', v.billingChannel, { spanFull: windowWidth > 640 })}
+                  </div>
+                </div>
+
+                {/* STEP 9 */}
+                <div style={{ background: cardBg, border: cardBorder, borderRadius: '12px', padding: '14px' }}>
+                  {renderStepHeader(9, 'Requirement Completeness Audit & Matching Handoff', '#0284c7')}
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '10px' }}>
+                    {renderField(
+                      'Requirement Completeness Audit Score',
+                      `${v.completenessPct}% Complete (${v.filledAuditCount}/${v.totalAuditCount} Core Fields Filled)`,
+                      { highlight: v.completenessPct >= 80 ? '#22c55e' : '#fbbf24' }
+                    )}
+                    {renderField('Assigned Sales Executive / CRM', v.assignedExec, { highlight: '#38bdf8' })}
+                    {renderField('Notes / Special Instructions', v.notes, { spanFull: true })}
+                  </div>
                 </div>
 
               </div>
 
               {/* MODAL FOOTER */}
-              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px 20px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-                <button 
-                  type="button" 
-                  onClick={() => setShowEditCustomerDialog(false)} 
-                  style={{ background: isLight ? '#e2e8f0' : '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '10px 18px', borderRadius: '8px', fontWeight: '800', fontSize: '0.85rem', cursor: 'pointer' }}
-                >
-                  Cancel
-                </button>
-                <button 
-                  type="submit" 
-                  style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', color: '#ffffff', border: 'none', padding: '10px 24px', borderRadius: '8px', fontWeight: '900', fontSize: '0.88rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', boxShadow: '0 4px 14px rgba(245, 158, 11, 0.4)' }}
-                >
-                  <Save size={18} />
-                  <span>Update Customer Master</span>
-                </button>
+              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', borderTop: cardBorder, padding: '14px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.74rem', color: labelColor, fontWeight: '700' }}>
+                  Showing complete 9-step lead intake & customer profile record
+                </span>
+                <div style={{ display: 'flex', gap: '10px' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const raw = v.raw;
+                      setViewingCustomerLeadRecord(null);
+                      handleOpenEditCustomer(raw);
+                    }}
+                    style={{ background: '#f59e0b', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '9px 16px', borderRadius: '8px', fontWeight: '800', fontSize: '0.84rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <Edit size={16} /> Edit Record
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingCustomerLeadRecord(null)}
+                    style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '9px 20px', borderRadius: '8px', fontWeight: '900', fontSize: '0.84rem', cursor: 'pointer' }}
+                  >
+                    Close
+                  </button>
+                </div>
               </div>
 
-            </form>
-
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
     </div>
   );

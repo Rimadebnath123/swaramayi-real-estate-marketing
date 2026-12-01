@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Zap, Search, X, SearchCode, Eye, FileText, Trash2 } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Zap, Search, X, SearchCode, Eye, FileText, Trash2, ChevronDown } from 'lucide-react';
 import { computeTotalBaseWithOtherCharges } from './ProjectManagementView';
 
 interface MatchingManagementViewProps {
@@ -370,16 +370,39 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
   // RESPONSIVE VIEW MODE TOGGLES (DEFAULT TO CARDS ON MOBILE & TABLET FOR 100% VISIBILITY)
   const [vaultViewMode, setVaultViewMode] = useState<'cards' | 'table'>(windowWidth <= 1024 ? 'cards' : 'table');
   const [matchedPropViewMode, setMatchedPropViewMode] = useState<'cards' | 'table'>(windowWidth <= 1024 ? 'cards' : 'table');
-  const [isMismatchPanelClosed, setIsMismatchPanelClosed] = useState<boolean>(false);
+  const [isMismatchPanelClosed, setIsMismatchPanelClosed] = useState<boolean>(true);
   const [lastQuickSelectedCode, setLastQuickSelectedCode] = useState<string>('');
+  const [isQuickDropdownOpen, setIsQuickDropdownOpen] = useState<boolean>(false);
+  const [quickDropdownSearch, setQuickDropdownSearch] = useState<string>('');
+  const quickDropdownRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setIsMismatchPanelClosed(false);
+    setIsMismatchPanelClosed(true);
     setLastQuickSelectedCode('');
+    setIsQuickDropdownOpen(false);
+    setQuickDropdownSearch('');
   }, [selectedMatchingId]);
 
   useEffect(() => {
-    setIsMismatchPanelClosed(false);
+    if (!isQuickDropdownOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (quickDropdownRef.current && !quickDropdownRef.current.contains(e.target as Node)) {
+        setIsQuickDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsQuickDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isQuickDropdownOpen]);
+
+  useEffect(() => {
+    setIsMismatchPanelClosed(propertySearchQuery.trim().length === 0);
   }, [propertySearchQuery]);
 
   // HANDLE CONFIRM MOVE TO PROPERTY SOURCING REQUEST DESK
@@ -1028,55 +1051,85 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
         // Available live inventory for property matching (excludes BOOKED & SOLD)
         const availableInventory = (properties || []).filter(isLiveAvailableProperty);
 
+        const buildCustomerMatchContext = (req: any, includeSelectedCust: boolean = false) => {
+          const reqCleanMob = String(req?.mobile || '').replace(/\D/g, '');
+          const linkedCust = (customers || []).find((c: any) =>
+            (c.customer_number && (c.customer_number === req?.customerNumber || c.customer_number === req?.customerId)) ||
+            (reqCleanMob && reqCleanMob.length >= 7 && c.mobile && String(c.mobile).replace(/\D/g, '') === reqCleanMob) ||
+            (c.name && req?.customerName && c.name.toLowerCase() === String(req.customerName).toLowerCase())
+          );
+          const selCust = includeSelectedCust ? (selectedCust || {}) : {};
+          return {
+            ...(linkedCust || {}),
+            ...selCust,
+            ...(req || {}),
+            id: req?.customerId || req?.customerNumber || linkedCust?.id,
+            customer_number: req?.customerNumber || req?.customerId || selCust?.customer_number || linkedCust?.customer_number,
+            name: req?.customerName || req?.name || selCust?.name || linkedCust?.name,
+            budget: req?.budget || selCust?.budget || linkedCust?.budget,
+            budget_min: req?.budget_min !== undefined && req?.budget_min !== '' ? req.budget_min : (selCust?.budget_min !== undefined ? selCust?.budget_min : linkedCust?.budget_min),
+            budget_max: req?.budget_max !== undefined && req?.budget_max !== '' ? req.budget_max : (selCust?.budget_max !== undefined ? selCust?.budget_max : linkedCust?.budget_max),
+            budget_unit: req?.budget_unit || selCust?.budget_unit || linkedCust?.budget_unit,
+            budget_min_unit: req?.budget_min_unit || selCust?.budget_min_unit || linkedCust?.budget_min_unit,
+            budget_max_unit: req?.budget_max_unit || selCust?.budget_max_unit || linkedCust?.budget_max_unit,
+            budget_flexibility: req?.budget_flexibility || selCust?.budget_flexibility || linkedCust?.budget_flexibility,
+            preferredArea: req?.preferredArea || selCust?.preferredArea || linkedCust?.preferredArea,
+            secondary_areas: req?.secondary_areas || req?.secondaryAreas || selCust?.secondary_areas || linkedCust?.secondary_areas,
+            secondaryAreas: req?.secondary_areas || req?.secondaryAreas || selCust?.secondary_areas || linkedCust?.secondary_areas,
+            configuration: req?.configuration || selCust?.configuration || linkedCust?.configuration,
+            bhk: req?.configuration || selCust?.configuration || linkedCust?.configuration,
+            selected_property_types: req?.selected_property_types || selCust?.selected_property_types || linkedCust?.selected_property_types,
+            property_type: req?.property_type || req?.propertyType || req?.propertyCategory || selCust?.property_type || linkedCust?.property_type,
+            propertyType: req?.property_type || req?.propertyType || req?.propertyCategory || selCust?.property_type || linkedCust?.property_type,
+            carpet_area_min: req?.carpet_area_min || req?.super_builtup_area_min || selCust?.carpet_area_min || linkedCust?.carpet_area_min,
+            carpet_area_max: req?.carpet_area_max || req?.super_builtup_area_max || selCust?.carpet_area_max || linkedCust?.carpet_area_max,
+            super_builtup_area_min: req?.super_builtup_area_min || req?.carpet_area_min || selCust?.super_builtup_area_min || linkedCust?.super_builtup_area_min,
+            super_builtup_area_max: req?.super_builtup_area_max || req?.carpet_area_max || selCust?.super_builtup_area_max || linkedCust?.super_builtup_area_max,
+            carpetArea: req?.carpetArea || selCust?.carpetArea || linkedCust?.carpetArea,
+            parking: req?.parking || req?.parkingRequired || selCust?.parking || linkedCust?.parking,
+            parking_type: req?.parking_type || req?.parking || selCust?.parking_type || linkedCust?.parking_type,
+            avoided_floors: req?.avoided_floors || req?.non_preferred_floor || selCust?.avoided_floors || linkedCust?.avoided_floors,
+            non_preferred_floor: req?.avoided_floors || req?.non_preferred_floor || selCust?.avoided_floors || linkedCust?.avoided_floors,
+            preferred_floors: req?.preferred_floors || req?.floor_pref || selCust?.preferred_floors || linkedCust?.preferred_floors,
+            floor_pref: req?.preferred_floors || req?.floor_pref || selCust?.preferred_floors || linkedCust?.preferred_floors,
+            possessionStatus: req?.possessionStatus || req?.possession_status || selCust?.possession_status || linkedCust?.possession_status,
+            possession_status: req?.possessionStatus || req?.possession_status || selCust?.possession_status || linkedCust?.possession_status,
+            facing: req?.facing || selCust?.facing || linkedCust?.facing,
+            property_condition: req?.property_condition || req?.condition || req?.furnishing || selCust?.property_condition || linkedCust?.property_condition,
+            condition: req?.condition || req?.property_condition || selCust?.condition || linkedCust?.condition,
+            furnishing: req?.furnishing || selCust?.furnishing || linkedCust?.furnishing,
+            radiusKm: (req?.radiusKm !== undefined && req?.radiusKm !== null) ? req.radiusKm : ((req?.radius_km !== undefined && req?.radius_km !== null) ? req.radius_km : (linkedCust?.radius_km ?? 2))
+          };
+        };
+
         // Evaluate Dynamic Property Matching for Each Inbound Request against Inventory
         const evaluateRequestMatches = (req: any) => {
-          if (req.status === 'MATCHED') return { isMatched: true, matchCount: 1, topScore: 100 };
           if (!availableInventory.length || typeof calculatePropertyMatchScore !== 'function') {
             return { isMatched: false, matchCount: 0, topScore: 0 };
           }
 
-          const custContext = {
-            id: req.customerId || req.customerNumber,
-            customer_number: req.customerNumber,
-            name: req.customerName,
-            budget: req.budget,
-            budget_min: req.budget_min,
-            budget_max: req.budget_max,
-            budget_unit: req.budget_unit,
-            budget_flexibility: req.budget_flexibility,
-            preferredArea: req.preferredArea,
-            secondary_areas: req.secondaryAreas || req.secondary_areas,
-            secondaryAreas: req.secondaryAreas || req.secondary_areas,
-            configuration: req.configuration,
-            bhk: req.configuration,
-            property_type: req.propertyType || req.property_type,
-            propertyType: req.propertyType || req.property_type,
-            carpet_area_min: req.carpet_area_min || req.super_builtup_area_min,
-            carpet_area_max: req.carpet_area_max || req.super_builtup_area_max,
-            super_builtup_area_min: req.super_builtup_area_min || req.carpet_area_min,
-            super_builtup_area_max: req.super_builtup_area_max || req.carpet_area_max,
-            carpetArea: req.carpetArea,
-            parking: req.parking || req.parkingRequired,
-            parking_type: req.parking_type || req.parking,
-            avoided_floors: req.avoided_floors || req.non_preferred_floor,
-            non_preferred_floor: req.avoided_floors || req.non_preferred_floor,
-            preferred_floors: req.preferred_floors || req.floor_pref,
-            floor_pref: req.preferred_floors || req.floor_pref,
-            possessionStatus: req.possessionStatus || req.possession_status,
-            possession_status: req.possessionStatus || req.possession_status,
-            facing: req.facing,
-            property_condition: req.property_condition || req.condition || req.furnishing,
-            condition: req.condition || req.property_condition,
-            furnishing: req.furnishing,
-            radiusKm: req.radiusKm || req.radius_km || 2
-          };
+          const custContext = buildCustomerMatchContext(req, false);
+          const usedProps = getCustomerUsedPropertyCodes(
+            req.customerNumber || req.customerId,
+            req.customerName || req.name,
+            req.mobile,
+            individualCostSheets,
+            costSheetShares,
+            scheduledVisits
+          );
+          const usedCodesSet = new Set(usedProps.map(u => String(u.propertyCode || '').trim().toUpperCase()));
 
           let count = 0;
           let topScore = 0;
           for (const p of availableInventory) {
             try {
+              const pCodeUpper = String(p.property_code || '').trim().toUpperCase();
+              if (pCodeUpper && usedCodesSet.has(pCodeUpper)) continue;
               const res = calculatePropertyMatchScore(custContext, p);
-              if (res && res.isStrictMatch !== false && res.total > 0) {
+              const isBhkOk = res && res.isBhkMatch !== false && (res.breakdown?.bhk ?? 15) > 0;
+              const isBudOk = res && (res.breakdown?.bud ?? 0) > 0;
+              const isLocRadiusOk = res && (res.breakdown?.loc ?? 0) > 0;
+              if (res && typeof res.total === 'number' && res.total >= 80 && isBhkOk && isBudOk && isLocRadiusOk) {
                 count++;
                 if (res.total > topScore) topScore = res.total;
               }
@@ -1377,7 +1430,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                           ) : req.isMatched ? (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', alignItems: 'flex-end' }}>
                               <span style={{ background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', border: '1px solid #22c55e', padding: '3px 10px', borderRadius: '12px', fontWeight: '900', fontSize: '0.75rem' }}>
-                                🎯 MATCHED ({req.matchCount || 1} Prop • {req.topScore || 90}% WMI)
+                                🎯 MATCHED ({req.matchCount} Prop • {req.topScore}% WMI)
                               </span>
                               <span style={{ fontSize: '0.68rem', color: '#fbbf24', fontWeight: '700' }}>
                                 ⚡ Ready for Cost Sheet
@@ -1579,7 +1632,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                               ) : req.isMatched ? (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                                   <span style={{ background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', border: '1px solid #22c55e', padding: '2px 8px', borderRadius: '12px', fontWeight: '900', fontSize: '0.75rem', display: 'inline-block' }}>
-                                    🎯 MATCHED ({req.matchCount || 1} Prop • {req.topScore || 90}% WMI)
+                                    🎯 MATCHED ({req.matchCount} Prop • {req.topScore}% WMI)
                                   </span>
                                   <span style={{ fontSize: '0.68rem', color: '#fbbf24', fontWeight: '700' }}>
                                     ⚡ Ready for Cost Sheet
@@ -1997,7 +2050,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                   )}
                 </div>
 
-                {/* Property Dropdown Picker */}
+                {/* Searchable Property Dropdown Picker */}
                 {(() => {
                   const activeCustUsedProps = activeMatchingReq
                     ? getCustomerUsedPropertyCodes(
@@ -2013,45 +2066,196 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                   const quickSelectValue = lastQuickSelectedCode && selectedPropertyIds.some(
                     id => String(id || '').trim().toUpperCase() === lastQuickSelectedCode.trim().toUpperCase()
                   ) ? lastQuickSelectedCode : '';
+                  const quickSelectObj = quickSelectValue
+                    ? availableInventory.find(p => String(p.property_code || '').trim().toUpperCase() === quickSelectValue.trim().toUpperCase())
+                    : null;
+
+                  const ddQuery = quickDropdownSearch.trim().toLowerCase();
+                  const filteredDropdownInventory = ddQuery
+                    ? availableInventory.filter(p =>
+                        (p.property_code || '').toString().toLowerCase().includes(ddQuery) ||
+                        (p.title || '').toString().toLowerCase().includes(ddQuery) ||
+                        getProperPropertyLocality(p).toLowerCase().includes(ddQuery) ||
+                        getProperPropertyFullAddress(p).toLowerCase().includes(ddQuery) ||
+                        (p.configuration || p.bhk || '').toString().toLowerCase().includes(ddQuery) ||
+                        (p.developer || '').toString().toLowerCase().includes(ddQuery)
+                      )
+                    : availableInventory;
+
+                  const handleQuickPickProperty = (selectedCode: string) => {
+                    if (!selectedCode) {
+                      setLastQuickSelectedCode('');
+                      setPropertySearchQuery('');
+                      setIsQuickDropdownOpen(false);
+                      return;
+                    }
+                    if (activeCustUsedCodesSet.has(selectedCode.toUpperCase())) {
+                      const usedInfo = activeCustUsedProps.find(p => p.propertyCode.toUpperCase() === selectedCode.toUpperCase());
+                      alert(`⚠️ Property Code ${selectedCode} has ALREADY been used for a Cost Sheet for ${activeMatchingReq.customerName} (Cost Sheet ID: ${usedInfo?.costSheetId || 'Active'}). It is excluded from new match suggestions.`);
+                      return;
+                    }
+                    const exists = selectedPropertyIds.some(
+                      id => String(id || '').trim().toUpperCase() === selectedCode.trim().toUpperCase()
+                    );
+                    if (!exists) {
+                      setSelectedPropertyIds([...selectedPropertyIds, selectedCode]);
+                    }
+                    setLastQuickSelectedCode(selectedCode);
+                    setPropertySearchQuery('');
+                    setQuickDropdownSearch('');
+                    setIsQuickDropdownOpen(false);
+                  };
 
                   return (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: windowWidth <= 640 ? '100%' : 'auto', flexWrap: 'wrap' }}>
-                      <select 
-                        value={quickSelectValue} 
-                        onChange={(e) => {
-                          const selectedCode = e.target.value;
-                          if (selectedCode) {
-                            if (activeCustUsedCodesSet.has(selectedCode.toUpperCase())) {
-                              const usedInfo = activeCustUsedProps.find(p => p.propertyCode.toUpperCase() === selectedCode.toUpperCase());
-                              alert(`⚠️ Property Code ${selectedCode} has ALREADY been used for a Cost Sheet for ${activeMatchingReq.customerName} (Cost Sheet ID: ${usedInfo?.costSheetId || 'Active'}). It is excluded from new match suggestions.`);
-                              return;
-                            }
-                            const exists = selectedPropertyIds.some(
-                              id => String(id || '').trim().toUpperCase() === selectedCode.trim().toUpperCase()
-                            );
-                            if (!exists) {
-                              setSelectedPropertyIds([...selectedPropertyIds, selectedCode]);
-                            }
-                            setLastQuickSelectedCode(selectedCode);
-                            // Keep search filter clear so the newly added property renders alongside existing matched properties
-                            setPropertySearchQuery('');
-                          } else {
-                            setLastQuickSelectedCode('');
-                            setPropertySearchQuery('');
-                          }
+                    <div ref={quickDropdownRef} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '8px', width: windowWidth <= 640 ? '100%' : 'auto', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => setIsQuickDropdownOpen(prev => !prev)}
+                        style={{
+                          width: windowWidth <= 640 ? '100%' : '320px',
+                          background: isLight ? '#ffffff' : '#1e293b',
+                          color: '#38bdf8',
+                          border: isQuickDropdownOpen ? '1px solid #38bdf8' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
+                          borderRadius: '8px',
+                          padding: '8px 12px',
+                          fontSize: '0.82rem',
+                          fontWeight: '800',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          textAlign: 'left'
                         }}
-                        style={{ width: windowWidth <= 640 ? '100%' : 'auto', maxWidth: windowWidth <= 640 ? '100%' : '320px', background: isLight ? '#ffffff' : '#1e293b', color: '#38bdf8', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '8px', padding: '8px 12px', fontSize: '0.82rem', fontWeight: '800' }}
                       >
-                        <option value="">-- Or Quick Select Property Code --</option>
-                        {availableInventory.map(p => {
-                          const isUsed = activeCustUsedCodesSet.has((p.property_code || '').toString().trim().toUpperCase());
-                          return (
-                            <option key={p.property_code} value={p.property_code} disabled={isUsed}>
-                              {p.property_code} — {p.title} {isUsed ? '🔒 [ALREADY CREATED IN COST SHEET - EXCLUDED]' : `(${getProperPropertyLocality(p)})`}
-                            </option>
-                          );
-                        })}
-                      </select>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {quickSelectObj
+                            ? `${quickSelectObj.property_code} — ${quickSelectObj.title}`
+                            : '-- Or Quick Select Property Code --'}
+                        </span>
+                        <ChevronDown size={15} style={{ flexShrink: 0, transform: isQuickDropdownOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s ease' }} />
+                      </button>
+
+                      {isQuickDropdownOpen && (
+                        <div
+                          style={{
+                            position: 'absolute',
+                            top: 'calc(100% + 6px)',
+                            left: 0,
+                            width: windowWidth <= 640 ? '100%' : '420px',
+                            maxWidth: '92vw',
+                            background: isLight ? '#ffffff' : '#0f172a',
+                            border: '1.5px solid #0284c7',
+                            borderRadius: '10px',
+                            boxShadow: '0 14px 32px rgba(0, 0, 0, 0.45)',
+                            zIndex: 60,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            overflow: 'hidden'
+                          }}
+                        >
+                          {/* Search Input Inside Dropdown */}
+                          <div style={{ padding: '10px', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b', background: isLight ? '#f8fafc' : '#1e293b', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: isLight ? '#ffffff' : '#0f172a', border: '1px solid #0284c7', borderRadius: '7px', padding: '6px 10px' }}>
+                              <Search size={14} color="#38bdf8" />
+                              <input
+                                type="text"
+                                autoFocus
+                                value={quickDropdownSearch}
+                                onChange={(e) => setQuickDropdownSearch(e.target.value)}
+                                placeholder="Search code, title, locality, BHK, developer..."
+                                style={{ background: 'transparent', border: 'none', color: isLight ? '#0f172a' : '#ffffff', outline: 'none', fontSize: '0.8rem', width: '100%', fontWeight: '700' }}
+                              />
+                              {quickDropdownSearch && (
+                                <X
+                                  size={13}
+                                  color="#94a3b8"
+                                  style={{ cursor: 'pointer', flexShrink: 0 }}
+                                  onClick={() => setQuickDropdownSearch('')}
+                                />
+                              )}
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>
+                              <span>Showing {filteredDropdownInventory.length} of {availableInventory.length} available units</span>
+                              {quickSelectValue && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickPickProperty('')}
+                                  style={{ background: 'transparent', border: 'none', color: '#f87171', fontSize: '0.7rem', fontWeight: '800', cursor: 'pointer', padding: 0 }}
+                                >
+                                  Clear Selection
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Filtered Options List */}
+                          <div style={{ maxHeight: '280px', overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+                            {filteredDropdownInventory.length === 0 ? (
+                              <div style={{ padding: '16px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.8rem' }}>
+                                No properties found for "{quickDropdownSearch}".
+                              </div>
+                            ) : (
+                              filteredDropdownInventory.map(p => {
+                                const codeUpper = String(p.property_code || '').trim().toUpperCase();
+                                const isUsed = activeCustUsedCodesSet.has(codeUpper);
+                                const isAlreadySelected = selectedPropertyIds.some(
+                                  id => String(id || '').trim().toUpperCase() === codeUpper
+                                );
+                                return (
+                                  <button
+                                    key={p.property_code}
+                                    type="button"
+                                    disabled={isUsed}
+                                    onClick={() => handleQuickPickProperty(p.property_code)}
+                                    style={{
+                                      width: '100%',
+                                      textAlign: 'left',
+                                      background: isAlreadySelected
+                                        ? (isLight ? 'rgba(2, 132, 199, 0.1)' : 'rgba(2, 132, 199, 0.2)')
+                                        : 'transparent',
+                                      border: 'none',
+                                      borderBottom: isLight ? '1px solid #f1f5f9' : '1px solid #1e293b',
+                                      padding: '9px 12px',
+                                      cursor: isUsed ? 'not-allowed' : 'pointer',
+                                      opacity: isUsed ? 0.55 : 1,
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      gap: '2px'
+                                    }}
+                                  >
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                                      <span style={{ fontSize: '0.78rem', fontWeight: '900', color: '#38bdf8', fontFamily: 'monospace' }}>
+                                        {p.property_code}
+                                      </span>
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                        {p.configuration && (
+                                          <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#fbbf24', background: 'rgba(251, 191, 36, 0.12)', padding: '1px 6px', borderRadius: '4px' }}>
+                                            {p.configuration}
+                                          </span>
+                                        )}
+                                        {isAlreadySelected && (
+                                          <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#4ade80' }}>✓ Selected</span>
+                                        )}
+                                        {isUsed && (
+                                          <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#f87171' }}>🔒 Used</span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div style={{ fontSize: '0.78rem', fontWeight: '800', color: isLight ? '#0f172a' : '#e2e8f0' }}>
+                                      {p.title}
+                                    </div>
+                                    <div style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8' }}>
+                                      📍 {getProperPropertyLocality(p)}{p.developer ? ` • ${p.developer}` : ''}
+                                    </div>
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       {(quickSelectValue || propertySearchQuery.trim()) && (
                         <button
                           type="button"
@@ -2065,6 +2269,8 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                             }
                             setLastQuickSelectedCode('');
                             setPropertySearchQuery('');
+                            setQuickDropdownSearch('');
+                            setIsQuickDropdownOpen(false);
                           }}
                           title="Remove quick-selected property and clear filter"
                           style={{
@@ -2158,55 +2364,17 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                 : [];
               const activeCustUsedCodesSet = new Set(activeCustUsedProps.map(p => (p.propertyCode || '').toString().trim().toUpperCase()));
 
+              const currentMatchingCust = buildCustomerMatchContext(activeMatchingReq, true);
               const evaluatedPropsList = displayProps
                 .map(p => {
-                  const linkedCust = (customers || []).find(c => 
-                    (c.customer_number && (c.customer_number === activeMatchingReq?.customerNumber || c.customer_number === activeMatchingReq?.customerId)) ||
-                    (c.mobile && activeMatchingReq?.mobile && c.mobile.replace(/\D/g, '') === String(activeMatchingReq.mobile).replace(/\D/g, '')) ||
-                    (c.name && activeMatchingReq?.customerName && c.name.toLowerCase() === activeMatchingReq.customerName.toLowerCase())
-                  );
-
-                  const currentMatchingCust = {
-                    ...(linkedCust || {}),
-                    ...(selectedCust || {}),
-                    ...(activeMatchingReq || {}),
-                    name: activeMatchingReq.customerName || activeMatchingReq.name || selectedCust?.name || linkedCust?.name,
-                    customer_number: activeMatchingReq.customerNumber || activeMatchingReq.customerId || selectedCust?.customer_number || linkedCust?.customer_number,
-                    budget: activeMatchingReq.budget || selectedCust?.budget || linkedCust?.budget,
-                    budget_min: activeMatchingReq.budget_min !== undefined ? activeMatchingReq.budget_min : (selectedCust?.budget_min !== undefined ? selectedCust?.budget_min : linkedCust?.budget_min),
-                    budget_max: activeMatchingReq.budget_max !== undefined ? activeMatchingReq.budget_max : (selectedCust?.budget_max !== undefined ? selectedCust?.budget_max : linkedCust?.budget_max),
-                    budget_unit: activeMatchingReq.budget_unit || selectedCust?.budget_unit || linkedCust?.budget_unit,
-                    budget_flexibility: activeMatchingReq.budget_flexibility || selectedCust?.budget_flexibility || linkedCust?.budget_flexibility,
-                    preferredArea: activeMatchingReq.preferredArea || selectedCust?.preferredArea || linkedCust?.preferredArea,
-                    secondary_areas: activeMatchingReq.secondary_areas || activeMatchingReq.secondaryAreas || selectedCust?.secondary_areas || linkedCust?.secondary_areas,
-                    secondaryAreas: activeMatchingReq.secondary_areas || activeMatchingReq.secondaryAreas || selectedCust?.secondary_areas || linkedCust?.secondary_areas,
-                    configuration: activeMatchingReq.configuration || selectedCust?.configuration || linkedCust?.configuration,
-                    bhk: activeMatchingReq.configuration || selectedCust?.configuration || linkedCust?.configuration,
-                    property_type: activeMatchingReq.property_type || activeMatchingReq.propertyType || activeMatchingReq.propertyCategory || selectedCust?.property_type || linkedCust?.property_type,
-                    propertyType: activeMatchingReq.property_type || activeMatchingReq.propertyType || activeMatchingReq.propertyCategory || selectedCust?.property_type || linkedCust?.property_type,
-                    carpet_area_min: activeMatchingReq.carpet_area_min || activeMatchingReq.super_builtup_area_min || selectedCust?.carpet_area_min || linkedCust?.carpet_area_min,
-                    carpet_area_max: activeMatchingReq.carpet_area_max || activeMatchingReq.super_builtup_area_max || selectedCust?.carpet_area_max || linkedCust?.carpet_area_max,
-                    super_builtup_area_min: activeMatchingReq.super_builtup_area_min || activeMatchingReq.carpet_area_min || selectedCust?.super_builtup_area_min || linkedCust?.super_builtup_area_min,
-                    super_builtup_area_max: activeMatchingReq.super_builtup_area_max || activeMatchingReq.carpet_area_max || selectedCust?.super_builtup_area_max || linkedCust?.super_builtup_area_max,
-                    carpetArea: activeMatchingReq.carpetArea || selectedCust?.carpetArea || linkedCust?.carpetArea,
-                    parking: activeMatchingReq.parking || activeMatchingReq.parkingRequired || selectedCust?.parking || linkedCust?.parking,
-                    parking_type: activeMatchingReq.parking_type || activeMatchingReq.parking || selectedCust?.parking_type || linkedCust?.parking_type,
-                    avoided_floors: activeMatchingReq.avoided_floors || activeMatchingReq.non_preferred_floor || selectedCust?.avoided_floors || linkedCust?.avoided_floors,
-                    non_preferred_floor: activeMatchingReq.avoided_floors || activeMatchingReq.non_preferred_floor || selectedCust?.avoided_floors || linkedCust?.avoided_floors,
-                    preferred_floors: activeMatchingReq.preferred_floors || activeMatchingReq.floor_pref || selectedCust?.preferred_floors || linkedCust?.preferred_floors,
-                    floor_pref: activeMatchingReq.preferred_floors || activeMatchingReq.floor_pref || selectedCust?.preferred_floors || linkedCust?.preferred_floors,
-                    possessionStatus: activeMatchingReq.possessionStatus || activeMatchingReq.possession_status || selectedCust?.possession_status || linkedCust?.possession_status,
-                    possession_status: activeMatchingReq.possessionStatus || activeMatchingReq.possession_status || selectedCust?.possession_status || linkedCust?.possession_status,
-                    facing: activeMatchingReq.facing || selectedCust?.facing || linkedCust?.facing,
-                    property_condition: activeMatchingReq.property_condition || activeMatchingReq.condition || activeMatchingReq.furnishing || selectedCust?.property_condition || linkedCust?.property_condition,
-                    condition: activeMatchingReq.condition || activeMatchingReq.property_condition || selectedCust?.condition || linkedCust?.condition,
-                    furnishing: activeMatchingReq.furnishing || selectedCust?.furnishing || linkedCust?.furnishing,
-                    radiusKm: (activeMatchingReq.radiusKm !== undefined && activeMatchingReq.radiusKm !== null) ? activeMatchingReq.radiusKm : ((activeMatchingReq.radius_km !== undefined && activeMatchingReq.radius_km !== null) ? activeMatchingReq.radius_km : 2)
-                  };
                   const res = calculatePropertyMatchScore(currentMatchingCust, p);
+                  const isBhkOk = res.isBhkMatch !== false && (res.breakdown?.bhk ?? 15) > 0;
+                  const isBudOk = (res.breakdown?.bud ?? 0) > 0;
+                  const isLocRadiusOk = (res.breakdown?.loc ?? 0) > 0;
+                  const isCoreMatchOk = isBudOk && isLocRadiusOk;
                   let matchVal = typeof res.total === 'number' ? res.total : 0;
                   const targetPCode = activeMatchingReq.propertyCode || activeMatchingReq.propCode;
-                  if (res.isStrictMatch !== false && targetPCode && p.property_code === targetPCode) {
+                  if (matchVal >= 80 && isBhkOk && isCoreMatchOk && targetPCode && p.property_code === targetPCode) {
                     matchVal = Math.max(matchVal, 96);
                   }
                   return { 
@@ -2223,7 +2391,8 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                       condition: 0,
                       parking: 0
                     }, 
-                    isStrictMatch: res.isStrictMatch !== false,
+                    isStrictMatch: isCoreMatchOk,
+                    isBhkMatch: isBhkOk,
                     mismatchReasons: res.mismatchReasons || [],
                     mismatchReason: res.reason || ''
                   };
@@ -2282,14 +2451,14 @@ const matchedPropsList = evaluatedPropsList
                   const isSel = selectedCodesUpperSet.has(pCodeUpper);
                   return {
                     ...p,
-                    isManualOverride: (p.matchTotal <= 0 || p.isStrictMatch === false) && isSel
+                    isManualOverride: (p.matchTotal < 80 || p.isBhkMatch === false || p.isStrictMatch === false) && isSel
                   };
                 })
                 .filter(p => {
-                  const isStrictQualified = p.matchTotal > 0 && p.isStrictMatch !== false;
+                  const isScoreAndBhkQualified = p.matchTotal >= 80 && p.isBhkMatch !== false && p.isStrictMatch !== false;
                   const pCodeUpper = String(p.property_code || '').trim().toUpperCase();
                   const isManuallySelected = selectedCodesUpperSet.has(pCodeUpper);
-                  if (!isStrictQualified && !isManuallySelected) return false;
+                  if (!isScoreAndBhkQualified && !isManuallySelected) return false;
                   return matchesPropertySearchFilter(p);
                 })
                 .sort((a, b) => {
@@ -2305,11 +2474,170 @@ const matchedPropsList = evaluatedPropsList
                   return b.matchTotal - a.matchTotal;
                 });
 
-              const allNonMatchedPropsList = evaluatedPropsList.filter(p => p.matchTotal <= 0 || p.isStrictMatch === false);
+              const allNonMatchedPropsList = evaluatedPropsList
+                .filter(p => p.matchTotal < 80 || p.isBhkMatch === false || p.isStrictMatch === false)
+                .sort((a, b) => b.matchTotal - a.matchTotal);
               const nonMatchedPropsList = allNonMatchedPropsList.filter(p => {
                 const pCodeUpper = String(p.property_code || '').trim().toUpperCase();
                 return !selectedCodesUpperSet.has(pCodeUpper) && matchesPropertySearchFilter(p);
               });
+
+              const renderEvaluatedMismatchPanel = () => {
+                if (isMismatchPanelClosed) return null;
+                return (
+                  <div style={{ background: isLight ? '#ffffff' : '#0b1329', borderRadius: '12px', border: isLight ? '1px solid #cbd5e1' : '1px solid #1e293b', padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b', paddingBottom: '8px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.8rem', fontWeight: '900', color: '#ef4444', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          ⚠️ OTHER EVALUATED UNITS (&lt; 80%, BHK, LOCATION RADIUS, OR BUDGET MISMATCH) ({nonMatchedPropsList.length}{propertySearchQuery.trim() ? ` of ${allNonMatchedPropsList.length}` : ''})
+                        </span>
+                        {propertySearchQuery.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => setPropertySearchQuery('')}
+                            style={{
+                              background: 'rgba(56, 189, 248, 0.12)',
+                              color: '#38bdf8',
+                              border: '1px solid rgba(56, 189, 248, 0.35)',
+                              padding: '2px 8px',
+                              borderRadius: '6px',
+                              fontSize: '0.72rem',
+                              fontWeight: '800',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px'
+                            }}
+                          >
+                            <X size={12} /> Clear Filter
+                          </button>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>
+                          Below 80% or BHK Mismatch • Click "+ Select Manually" to Add
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsMismatchPanelClosed(true)}
+                          style={{
+                            background: 'transparent',
+                            color: '#94a3b8',
+                            border: '1px solid #334155',
+                            borderRadius: '6px',
+                            padding: '2px 8px',
+                            fontSize: '0.72rem',
+                            fontWeight: '800',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px'
+                          }}
+                        >
+                          <X size={12} /> Close
+                        </button>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      {nonMatchedPropsList.length === 0 ? (
+                        <div style={{ padding: '16px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.82rem' }}>
+                          {propertySearchQuery.trim()
+                            ? `No remaining inventory units (< 80% or BHK mismatch) found for "${propertySearchQuery}".`
+                            : 'All remaining inventory units are already included or selected.'}
+                        </div>
+                      ) : nonMatchedPropsList.map((np: any) => {
+                        const reasons: string[] = np.mismatchReasons && np.mismatchReasons.length > 0
+                          ? np.mismatchReasons
+                          : (np.mismatchReason ? [np.mismatchReason] : ['Below 80% Overall Match Threshold']);
+                        return (
+                          <div
+                            key={np.id || np.property_code}
+                            style={{
+                              background: isLight ? '#f8fafc' : '#0f172a',
+                              border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                              borderRadius: '10px',
+                              padding: '12px 14px',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '8px'
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '8px' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                                <span style={{ fontFamily: 'monospace', fontWeight: '900', color: '#38bdf8', fontSize: '0.84rem', background: 'rgba(56, 189, 248, 0.1)', border: '1px solid rgba(56, 189, 248, 0.3)', padding: '2px 8px', borderRadius: '4px' }}>
+                                  {np.property_code}
+                                </span>
+                                <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.9rem' }}>
+                                  {np.title || np.project || 'Inventory Unit'}
+                                </strong>
+                                <span style={{ background: np.matchTotal >= 50 ? 'rgba(234, 179, 8, 0.15)' : 'rgba(239, 68, 68, 0.15)', color: np.matchTotal >= 50 ? '#fbbf24' : '#f87171', border: `1px solid ${np.matchTotal >= 50 ? 'rgba(234, 179, 8, 0.4)' : 'rgba(239, 68, 68, 0.35)'}`, padding: '2px 8px', borderRadius: '12px', fontSize: '0.72rem', fontWeight: '900' }}>
+                                  {np.matchTotal >= 50 ? '⚡' : '❄️'} {np.matchTotal}% MATCH
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!selectedPropertyIds.includes(np.property_code)) {
+                                      setSelectedPropertyIds([...selectedPropertyIds, np.property_code]);
+                                    }
+                                  }}
+                                  style={{
+                                    background: 'rgba(2, 132, 199, 0.2)',
+                                    color: '#38bdf8',
+                                    border: '1px solid rgba(56, 189, 248, 0.45)',
+                                    padding: '2px 10px',
+                                    borderRadius: '6px',
+                                    fontSize: '0.72rem',
+                                    fontWeight: '800',
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  + Select Manually
+                                </button>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.76rem', color: isLight ? '#475569' : '#94a3b8' }}>
+                                <span>📍 {getProperPropertyFullAddress(np)}</span>
+                                <span>•</span>
+                                <span>🏢 {np.configuration || 'BHK'}</span>
+                                <span>•</span>
+                                <span style={{ color: '#4ade80', fontWeight: '900' }}>{computeTotalBaseWithOtherCharges(np)}</span>
+                              </div>
+                            </div>
+
+                            {/* MISMATCH REASON BADGES */}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                              <span style={{ fontSize: '0.7rem', fontWeight: '800', color: '#ef4444', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                                Specific Non-Match Reasons:
+                              </span>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                {reasons.map((r: string, rIdx: number) => (
+                                  <div
+                                    key={rIdx}
+                                    style={{
+                                      background: 'rgba(239, 68, 68, 0.1)',
+                                      color: isLight ? '#b91c1c' : '#f87171',
+                                      border: '1px solid rgba(239, 68, 68, 0.25)',
+                                      padding: '4px 10px',
+                                      borderRadius: '6px',
+                                      fontSize: '0.76rem',
+                                      fontWeight: '700',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: '6px'
+                                    }}
+                                  >
+                                    <span style={{ color: '#ef4444' }}>❌</span> {r}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              };
 
               if (matchedPropsList.length === 0) {
                 return (
@@ -2319,7 +2647,7 @@ const matchedPropsList = evaluatedPropsList
                         <div style={{ fontSize: '2.2rem' }}>🎯 🚫</div>
                         <div>
                           <div style={{ fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', fontSize: '1.05rem' }}>
-                            No Inventory Properties Match Strictly
+                            No Inventory Properties Match &ge; 80% with Proper BHK
                           </div>
                           <div style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>
                             Customer Request: <strong style={{ color: '#38bdf8' }}>{activeMatchingReq.preferredArea || 'Any Locality'}</strong> • <strong style={{ color: '#fbbf24' }}>{activeMatchingReq.configuration || 'Any BHK'}</strong> • <strong style={{ color: '#4ade80' }}>{activeMatchingReq.budget || 'Budget'}</strong>
@@ -2331,8 +2659,8 @@ const matchedPropsList = evaluatedPropsList
                           type="button"
                           onClick={() => {
                             const reasonSummary = nonMatchedPropsList.length > 0 
-                              ? `Current inventory properties did not qualify customer strict criteria (${nonMatchedPropsList.map(np => `${np.property_code}: ${np.mismatchReasons?.join(', ')}`).join(' | ')}). Sent to Property Sourcing Desk for dedicated property searching.`
-                              : `No matching inventory properties found for customer requirements (${activeMatchingReq.preferredArea || 'Any Locality'}, ${activeMatchingReq.configuration || 'Any BHK'}, ${activeMatchingReq.budget || 'Budget'}). Sent to Property Sourcing Desk for off-market / builder property sourcing search.`;
+                              ? `Current inventory properties did not qualify at >= 80% match criteria (${nonMatchedPropsList.map(np => `${np.property_code}: ${np.mismatchReasons?.join(', ')}`).join(' | ')}). Sent to Property Sourcing Desk for dedicated property searching.`
+                              : `No matching inventory properties (>= 80%) found for customer requirements (${activeMatchingReq.preferredArea || 'Any Locality'}, ${activeMatchingReq.configuration || 'Any BHK'}, ${activeMatchingReq.budget || 'Budget'}). Sent to Property Sourcing Desk for off-market / builder property sourcing search.`;
                             setSourcingModalRequest(activeMatchingReq);
                             setSelectedSourcingReasons(['🚫 No properties matching requirement in current inventory', '💰 Budget or BHK criteria mismatch in available stock']);
                             setSourcingReasonInput(reasonSummary);
@@ -2374,7 +2702,7 @@ const matchedPropsList = evaluatedPropsList
                               gap: '6px'
                             }}
                           >
-                            👁️ Show Evaluated Units ({nonMatchedPropsList.length})
+                            👁️ Show Other Evaluated Units ({nonMatchedPropsList.length})
                           </button>
                         ) : (
                           <button
@@ -2402,157 +2730,65 @@ const matchedPropsList = evaluatedPropsList
                     </div>
 
                     {/* EVALUATED INVENTORY PROPERTIES & EXACT MISMATCH REASONS */}
-                    {!isMismatchPanelClosed && (
-                    <div style={{ background: isLight ? '#ffffff' : '#0b1329', borderRadius: '12px', border: isLight ? '1px solid #cbd5e1' : '1px solid #1e293b', padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b', paddingBottom: '8px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '0.8rem', fontWeight: '900', color: '#ef4444', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            ⚠️ EVALUATED INVENTORY UNITS & EXACT MISMATCH REASONS ({nonMatchedPropsList.length}{propertySearchQuery.trim() ? ` of ${allNonMatchedPropsList.length}` : ''})
-                          </span>
-                          {propertySearchQuery.trim() && (
-                            <button
-                              type="button"
-                              onClick={() => setPropertySearchQuery('')}
-                              style={{
-                                background: 'rgba(56, 189, 248, 0.12)',
-                                color: '#38bdf8',
-                                border: '1px solid rgba(56, 189, 248, 0.35)',
-                                padding: '2px 8px',
-                                borderRadius: '6px',
-                                fontSize: '0.72rem',
-                                fontWeight: '800',
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px'
-                              }}
-                            >
-                              <X size={12} /> Clear Filter
-                            </button>
-                          )}
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                          <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                            Verified against 7 Strict Qualification Rules
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setIsMismatchPanelClosed(true)}
-                            style={{
-                              background: 'transparent',
-                              color: '#94a3b8',
-                              border: '1px solid #334155',
-                              borderRadius: '6px',
-                              padding: '2px 8px',
-                              fontSize: '0.72rem',
-                              fontWeight: '800',
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px'
-                            }}
-                          >
-                            <X size={12} /> Close
-                          </button>
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                        {nonMatchedPropsList.length === 0 ? (
-                          <div style={{ padding: '16px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.82rem' }}>
-                            No non-matching inventory units found for "{propertySearchQuery}".
-                          </div>
-                        ) : nonMatchedPropsList.map((np: any) => {
-                          const reasons: string[] = np.mismatchReasons && np.mismatchReasons.length > 0 
-                            ? np.mismatchReasons 
-                            : (np.mismatchReason ? [np.mismatchReason] : ['Criteria Qualification Mismatch']);
-                          return (
-                            <div 
-                              key={np.id || np.property_code}
-                              style={{ 
-                                background: isLight ? '#f8fafc' : '#0f172a', 
-                                border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', 
-                                borderRadius: '10px', 
-                                padding: '12px 14px',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '8px'
-                              }}
-                            >
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '8px' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                                  <span style={{ fontFamily: 'monospace', fontWeight: '900', color: '#38bdf8', fontSize: '0.84rem', background: 'rgba(56, 189, 248, 0.1)', border: '1px solid rgba(56, 189, 248, 0.3)', padding: '2px 8px', borderRadius: '4px' }}>
-                                    {np.property_code}
-                                  </span>
-                                  <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.9rem' }}>
-                                    {np.title || np.project || 'Inventory Unit'}
-                                  </strong>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (!selectedPropertyIds.includes(np.property_code)) {
-                                        setSelectedPropertyIds([...selectedPropertyIds, np.property_code]);
-                                      }
-                                    }}
-                                    style={{
-                                      background: 'rgba(2, 132, 199, 0.2)',
-                                      color: '#38bdf8',
-                                      border: '1px solid rgba(56, 189, 248, 0.45)',
-                                      padding: '2px 10px',
-                                      borderRadius: '6px',
-                                      fontSize: '0.72rem',
-                                      fontWeight: '800',
-                                      cursor: 'pointer'
-                                    }}
-                                  >
-                                    + Select Manually
-                                  </button>
-                                </div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.76rem', color: isLight ? '#475569' : '#94a3b8' }}>
-                                  <span>📍 {getProperPropertyFullAddress(np)}</span>
-                                  <span>•</span>
-                                  <span>🏢 {np.configuration || 'BHK'}</span>
-                                  <span>•</span>
-                                  <span style={{ color: '#4ade80', fontWeight: '900' }}>{computeTotalBaseWithOtherCharges(np)}</span>
-                                </div>
-                              </div>
-
-                              {/* MISMATCH REASON BADGES */}
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                <span style={{ fontSize: '0.7rem', fontWeight: '800', color: '#ef4444', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                                  Specific Non-Match Reasons:
-                                </span>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                  {reasons.map((r: string, rIdx: number) => (
-                                    <div 
-                                      key={rIdx} 
-                                      style={{ 
-                                        background: 'rgba(239, 68, 68, 0.1)', 
-                                        color: isLight ? '#b91c1c' : '#f87171', 
-                                        border: '1px solid rgba(239, 68, 68, 0.25)', 
-                                        padding: '4px 10px', 
-                                        borderRadius: '6px', 
-                                        fontSize: '0.76rem', 
-                                        fontWeight: '700',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: '6px'
-                                      }}
-                                    >
-                                      <span style={{ color: '#ef4444' }}>❌</span> {r}
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                    )}
+                    {renderEvaluatedMismatchPanel()}
                   </div>
                 );
               }
+
+              const renderAddMoreUnitsFooter = () => {
+                if (nonMatchedPropsList.length === 0) return null;
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '6px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', padding: '12px 16px', background: isLight ? '#f8fafc' : '#0f172a', borderRadius: '12px', border: isLight ? '1px dashed #94a3b8' : '1px dashed #334155' }}>
+                      <div style={{ fontSize: '0.82rem', color: isLight ? '#475569' : '#cbd5e1', fontWeight: '700' }}>
+                        Showing properties with <strong style={{ color: '#4ade80' }}>&ge; 80%</strong> match &amp; proper BHK first. Need more options?
+                      </div>
+                      {isMismatchPanelClosed ? (
+                        <button
+                          type="button"
+                          onClick={() => setIsMismatchPanelClosed(false)}
+                          style={{
+                            background: 'rgba(56, 189, 248, 0.15)',
+                            color: '#38bdf8',
+                            border: '1px solid rgba(56, 189, 248, 0.45)',
+                            padding: '8px 14px',
+                            borderRadius: '8px',
+                            fontWeight: '800',
+                            fontSize: '0.8rem',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px'
+                          }}
+                        >
+                          ➕ Add More Properties / View Other Units ({nonMatchedPropsList.length})
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setIsMismatchPanelClosed(true)}
+                          style={{
+                            background: 'rgba(239, 68, 68, 0.15)',
+                            color: '#f87171',
+                            border: '1px solid rgba(239, 68, 68, 0.4)',
+                            padding: '8px 14px',
+                            borderRadius: '8px',
+                            fontWeight: '800',
+                            fontSize: '0.8rem',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px'
+                          }}
+                        >
+                          <X size={14} /> Close Other Units
+                        </button>
+                      )}
+                    </div>
+                    {renderEvaluatedMismatchPanel()}
+                  </div>
+                );
+              };
 
               if (matchedPropViewMode === 'cards') {
                 return (
@@ -2707,9 +2943,11 @@ const matchedPropsList = evaluatedPropsList
                               {renderCriteriaBadge(p.breakdown?.type, 5, 'Category Type')}
                               {renderCriteriaBadge(p.breakdown?.condition, 5, 'Condition')}
                             </div>
-                            {p.isManualOverride && Array.isArray(p.mismatchReasons) && p.mismatchReasons.length > 0 && (
+                            {Array.isArray(p.mismatchReasons) && p.mismatchReasons.length > 0 && (
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '4px', background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.25)', borderRadius: '8px', padding: '8px 10px' }}>
-                                <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#f87171', textTransform: 'uppercase' }}>Non-Strict Reasons:</span>
+                                <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#f87171', textTransform: 'uppercase' }}>
+                                  {p.isManualOverride ? 'Manual Override Reasons:' : 'Partial Mismatch Notes:'}
+                                </span>
                                 {p.mismatchReasons.map((r: string, rIdx: number) => (
                                   <span key={rIdx} style={{ fontSize: '0.73rem', color: isLight ? '#b91c1c' : '#fca5a5', fontWeight: '700' }}>❌ {r}</span>
                                 ))}
@@ -2742,13 +2980,15 @@ const matchedPropsList = evaluatedPropsList
                         </div>
                       );
                     })}
+                    {renderAddMoreUnitsFooter()}
                   </div>
                 );
               }
 
               return (
-                <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                  <table style={{ width: '100%', minWidth: '950px', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                    <table style={{ width: '100%', minWidth: '950px', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
                     <thead>
                       <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
                         <th style={{ padding: '12px', textAlign: 'center', whiteSpace: 'nowrap' }}>Select</th>
@@ -2897,7 +3137,7 @@ const matchedPropsList = evaluatedPropsList
                                   {renderCriteriaBadge(p.breakdown?.type, 5, 'Category Type')}
                                   {renderCriteriaBadge(p.breakdown?.condition, 5, 'Condition')}
                                 </div>
-                                {p.isManualOverride && Array.isArray(p.mismatchReasons) && p.mismatchReasons.length > 0 && (
+                                {Array.isArray(p.mismatchReasons) && p.mismatchReasons.length > 0 && (
                                   <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', marginTop: '4px', background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.25)', borderRadius: '6px', padding: '6px 8px' }}>
                                     {p.mismatchReasons.map((r: string, rIdx: number) => (
                                       <span key={rIdx} style={{ fontSize: '0.7rem', color: isLight ? '#b91c1c' : '#fca5a5', fontWeight: '700' }}>❌ {r}</span>
@@ -2953,6 +3193,8 @@ const matchedPropsList = evaluatedPropsList
                       })}
                     </tbody>
                   </table>
+                  </div>
+                  {renderAddMoreUnitsFooter()}
                 </div>
               );
             })()}

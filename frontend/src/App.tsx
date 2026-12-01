@@ -5392,9 +5392,6 @@ export default function App() {
   const [showEditPropertyModal, setShowEditPropertyModal] = useState(false);
   const [editingProperty, setEditingProperty] = useState<any>(null);
 
-  const [showEditCustomerModal, setShowEditCustomerModal] = useState(false);
-  const [editingCustomer, setEditingCustomer] = useState<any>(null);
-
   const [showEditProfileModal, setShowEditProfileModal] = useState(false);
   const [editingProfile, setEditingProfile] = useState<any>(null);
   const [profileToastMessage, setProfileToastMessage] = useState<string | null>(null);
@@ -10292,12 +10289,6 @@ export default function App() {
 
 
 
-  const handleStartEditCustomer = (c: any) => {
-    setEditingCustomer({ ...c });
-    setShowEditCustomerModal(true);
-  };
-
-
   const handleStartEditProfile = (userToEdit?: any) => {
     const target = userToEdit || loggedInUser || users.find(u => u.id === loggedInUser?.id) || users[0];
     setEditingProfile({ ...target });
@@ -11005,7 +10996,7 @@ export default function App() {
         const s = String(val ?? '').toLowerCase();
         if (s.includes('crore') || s.includes('cr')) return parseSingleValToLakhs(val);
         const base = parseSingleValToLakhs(val);
-        if (base > 0 && base < 1000 && typeof val !== 'number' && normalizeBudgetUnit(unit) === 'Crore (Cr)') {
+        if (base > 0 && base < 1000 && normalizeBudgetUnit(unit) === 'Crore (Cr)') {
           return base * 100;
         }
         return base;
@@ -11046,10 +11037,11 @@ export default function App() {
 
     // --- 1. BUDGET CHECK (20%) ---
     const totalBaseWithOthersStr = computeTotalBaseWithOtherCharges(property);
+    const totalBaseRawNum = parseFloat(String(totalBaseWithOthersStr || '').replace(/[^0-9.]/g, '')) || 0;
     const propPriceLakhs = parseSingleValToLakhs(
-      totalBaseWithOthersStr && totalBaseWithOthersStr !== '₹0'
+      totalBaseWithOthersStr && totalBaseWithOthersStr !== '₹0' && totalBaseRawNum >= 1000
         ? totalBaseWithOthersStr
-        : (property?.total_base_with_others || property?.final_price || property?.base_price || property?.AskingPrice || property?.price || '')
+        : (property?.total_base_with_others || property?.total_base_price_with_other_charges || property?.final_price || property?.base_price || property?.AskingPrice || property?.price || '')
     );
     const { min: minBud, max: maxBud } = parseBudgetRangeInLakhs(customer);
 
@@ -11084,7 +11076,7 @@ export default function App() {
       mismatchReasons.push('Budget Mismatch: Property price unavailable');
     }
 
-    // --- 2. LOCATION CHECK (20%) ---
+    // --- 2. LOCATION CHECK & RADIUS (20%) ---
     const normalizeLoc = (val: string) =>
       String(val || '')
         .toLowerCase()
@@ -11102,6 +11094,77 @@ export default function App() {
       'north 24 parganas', 'south 24 parganas', 'radius', 'hub', 'city'
     ]);
 
+    const LOCALITY_COORDS: Record<string, { lat: number; lng: number }> = {
+      'barasat': { lat: 22.7248, lng: 88.4789 },
+      'champadali': { lat: 22.7241, lng: 88.4810 },
+      'dakbangla': { lat: 22.7190, lng: 88.4770 },
+      'dakbanglow': { lat: 22.7190, lng: 88.4770 },
+      'colony': { lat: 22.7250, lng: 88.4750 },
+      'hela battala': { lat: 22.7260, lng: 88.4840 },
+      'madhyamgram': { lat: 22.6980, lng: 88.4637 },
+      'hridaypur': { lat: 22.7077, lng: 88.4744 },
+      'banamalipur': { lat: 22.7210, lng: 88.4880 },
+      'new barrackpore': { lat: 22.6899, lng: 88.4496 },
+      'barrackpore': { lat: 22.7674, lng: 88.3883 },
+      'sodepur': { lat: 22.6983, lng: 88.3895 },
+      'panihati': { lat: 22.6902, lng: 88.4026 },
+      'agarpara': { lat: 22.6833, lng: 88.3847 },
+      'khardaha': { lat: 22.7243, lng: 88.3782 },
+      'belgharia': { lat: 22.6606, lng: 88.3849 },
+      'dunlop': { lat: 22.6518, lng: 88.3765 },
+      'birati': { lat: 22.6584, lng: 88.4267 },
+      'nimta': { lat: 22.6660, lng: 88.4140 },
+      'durganagar': { lat: 22.6462, lng: 88.4272 },
+      'dum dum': { lat: 22.6290, lng: 88.4190 },
+      'rajarhat': { lat: 22.6109, lng: 88.5015 },
+      'new town': { lat: 22.5867, lng: 88.4752 },
+      'salt lake': { lat: 22.5867, lng: 88.4171 },
+      'kestopur': { lat: 22.5966, lng: 88.4317 },
+      'teghoria': { lat: 22.6213, lng: 88.4375 },
+      'lake town': { lat: 22.6054, lng: 88.4038 },
+      'ultadanga': { lat: 22.5936, lng: 88.3879 },
+      'garia': { lat: 22.4660, lng: 88.3928 },
+      'tollygunge': { lat: 22.4989, lng: 88.3454 },
+      'behala': { lat: 22.4981, lng: 88.3106 },
+      'jadavpur': { lat: 22.4955, lng: 88.3709 },
+      'sonarpur': { lat: 22.4398, lng: 88.4240 },
+      'narendrapur': { lat: 22.4416, lng: 88.4017 },
+      'howrah': { lat: 22.5958, lng: 88.2636 },
+      'dankuni': { lat: 22.6777, lng: 88.2943 },
+      'habra': { lat: 22.8427, lng: 88.6531 },
+      'kolkata': { lat: 22.5726, lng: 88.3639 },
+      'madhapur': { lat: 17.4483, lng: 78.3915 },
+      'gachibowli': { lat: 17.4401, lng: 78.3489 },
+      'hitec city': { lat: 17.4435, lng: 78.3772 },
+      'kondapur': { lat: 17.4622, lng: 78.3568 },
+      'jubilee hills': { lat: 17.4326, lng: 78.4071 },
+      'banjara hills': { lat: 17.4156, lng: 78.4347 },
+      'kokapet': { lat: 17.3886, lng: 78.3324 },
+      'financial district': { lat: 17.4126, lng: 78.3422 },
+      'tellapur': { lat: 17.4561, lng: 78.2932 }
+    };
+
+    const calcHaversineKm = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+      const R = 6371;
+      const dLat = (lat2 - lat1) * Math.PI / 180;
+      const dLng = (lng2 - lng1) * Math.PI / 180;
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+        Math.sin(dLng / 2) * Math.sin(dLng / 2);
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    };
+
+    const resolveTextCoords = (text: string): { lat: number; lng: number } | null => {
+      const norm = normalizeLoc(text);
+      if (!norm) return null;
+      for (const [key, coords] of Object.entries(LOCALITY_COORDS)) {
+        if (key !== 'kolkata' && norm.includes(key)) return coords;
+      }
+      if (norm.includes('kolkata')) return LOCALITY_COORDS['kolkata'];
+      return null;
+    };
+
     const extractLocTokens = (raw: string): string[] => {
       const tokens = String(raw || '')
         .split(/[\/,–—|]\s*|\s+to\s+/)
@@ -11111,10 +11174,15 @@ export default function App() {
       return specific.length > 0 ? specific : tokens;
     };
 
-    const primaryLocRaw = [customer?.preferredArea, customer?.preferred_location, customer?.locality].filter(Boolean).join(', ');
+    const primaryLocRaw = customer?.preferredArea || customer?.preferred_location || customer?.locality || '';
     const secondaryLocRaw = [customer?.secondary_areas, customer?.secondaryAreas].filter(Boolean).join(', ');
     const primaryTokens = extractLocTokens(primaryLocRaw);
     const secondaryTokens = extractLocTokens(secondaryLocRaw).filter(t => !primaryTokens.includes(t));
+
+    // Extract customer radius in KM (supports numeric radiusKm / radius_km or "(Radius: X KM)" inside preferred string)
+    const inlineRadiusMatch = String(primaryLocRaw || '').match(/radius\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:km)?/i);
+    const parsedRadius = Number(customer?.radiusKm ?? customer?.radius_km ?? (inlineRadiusMatch ? inlineRadiusMatch[1] : NaN));
+    const radiusKm = Number.isFinite(parsedRadius) && parsedRadius > 0 ? parsedRadius : 2;
 
     const propLocClean = normalizeLoc(String(property?.locality || '').replace(/greater kolkata/gi, ''));
     const propAddrClean = normalizeLoc(String(property?.full_address || property?.address || '').replace(/greater kolkata/gi, ''));
@@ -11122,13 +11190,52 @@ export default function App() {
     const propTitleClean = normalizeLoc(String(property?.title || ''));
     const combinedPropLoc = [propLocClean, propAddrClean, propSearchClean, propTitleClean].filter(Boolean).join(' ');
 
+    // Check explicit GPS coordinates on property vs customer preferred hub
+    const rawLat = Number(property?.latitude ?? property?.lat);
+    const rawLng = Number(property?.longitude ?? property?.lng ?? property?.lon);
+    const hasRealPropCoords = Number.isFinite(rawLat) && Number.isFinite(rawLng) && Math.abs(rawLat) > 1 && Math.abs(rawLng) > 1;
+    const propCenter = hasRealPropCoords
+      ? { lat: rawLat, lng: rawLng }
+      : resolveTextCoords([propLocClean, propAddrClean, propSearchClean].filter(Boolean).join(' '));
+
+    const resolveTokenCenter = (tokens: string[]): { lat: number; lng: number } | null => {
+      for (const tok of tokens) {
+        const c = resolveTextCoords(tok);
+        if (c) return c;
+      }
+      return resolveTextCoords(tokens.join(' '));
+    };
+
+    const primaryCenter = resolveTokenCenter(primaryTokens);
+    const secondaryCenter = resolveTokenCenter(secondaryTokens);
+
     if (primaryTokens.length > 0 || secondaryTokens.length > 0) {
       const tokenMatchesProp = (tok: string) =>
         combinedPropLoc.includes(tok) ||
-        (propLocClean.length >= 3 && tok.includes(propLocClean));
+        (propLocClean.length >= 3 && !UMBRELLA_LOC_TOKENS.has(propLocClean) && tok.includes(propLocClean));
 
-      const matchesPrimary = primaryTokens.some(tokenMatchesProp);
-      const matchesSecondary = secondaryTokens.some(tokenMatchesProp);
+      const textMatchesPrimary = primaryTokens.some(tokenMatchesProp);
+      const textMatchesSecondary = secondaryTokens.some(tokenMatchesProp);
+
+      const primaryDistKm = (primaryCenter && propCenter)
+        ? calcHaversineKm(primaryCenter.lat, primaryCenter.lng, propCenter.lat, propCenter.lng)
+        : null;
+      const secondaryDistKm = (secondaryCenter && propCenter)
+        ? calcHaversineKm(secondaryCenter.lat, secondaryCenter.lng, propCenter.lat, propCenter.lng)
+        : null;
+
+      // Radius evaluation:
+      // 1) If property has explicit GPS coords and we know the target hub coords: enforce distKm <= radiusKm.
+      // 2) If property lacks explicit GPS coords: text match qualifies, or fallback hub-to-hub distance <= radiusKm qualifies.
+      const primaryRadiusOk = primaryDistKm !== null ? primaryDistKm <= radiusKm : false;
+      const secondaryRadiusOk = secondaryDistKm !== null ? secondaryDistKm <= radiusKm : false;
+
+      const matchesPrimary = hasRealPropCoords && primaryCenter
+        ? primaryRadiusOk
+        : (textMatchesPrimary || primaryRadiusOk);
+      const matchesSecondary = hasRealPropCoords && secondaryCenter
+        ? secondaryRadiusOk
+        : (textMatchesSecondary || secondaryRadiusOk);
 
       if (matchesPrimary) {
         breakdown.loc = 20;
@@ -11137,33 +11244,51 @@ export default function App() {
       } else {
         breakdown.loc = 0;
         isStrictMatch = false;
-        mismatchReasons.push(`Location Mismatch: Requested ${primaryTokens.join(', ') || secondaryTokens.join(', ')}, Property is ${property?.locality || property?.full_address || 'Unknown'}`);
+        if (hasRealPropCoords && primaryCenter && primaryDistKm !== null && textMatchesPrimary) {
+          mismatchReasons.push(`Outside ${radiusKm} KM Radius (${primaryDistKm.toFixed(1)} KM from ${primaryTokens.join(', ')})`);
+        } else if (hasRealPropCoords && primaryCenter && primaryDistKm !== null) {
+          mismatchReasons.push(`Location & Radius Mismatch: ${primaryDistKm.toFixed(1)} KM away (Max ${radiusKm} KM from ${primaryTokens.join(', ')})`);
+        } else {
+          mismatchReasons.push(`Location Mismatch: Requested ${primaryTokens.join(', ') || secondaryTokens.join(', ')}, Property is ${property?.locality || property?.full_address || 'Unknown'}`);
+        }
       }
     } else {
       breakdown.loc = 20;
     }
 
     // --- 3. BHK CONFIGURATION CHECK (15%) ---
+    let isBhkMatch = true;
     const custBhkStr = (customer?.configuration || customer?.bhk || '').toUpperCase().replace(/\s+/g, '');
     const propBhkStr = (property?.configuration || property?.bhk || '').toUpperCase().replace(/\s+/g, '');
+    const isAnyBhk = !custBhkStr || custBhkStr.includes('ANY') || custBhkStr.includes('ALL') || custBhkStr.includes('OPEN');
 
-    if (custBhkStr.trim().length > 0 && propBhkStr.trim().length > 0) {
-      const requestedBhks = custBhkStr.split(/[\/,|]/).map((b: string) => b.trim()).filter(Boolean);
+    if (!isAnyBhk) {
+      if (propBhkStr.trim().length > 0) {
+        const requestedBhks = custBhkStr.split(/[\/,|]/).map((b: string) => b.trim()).filter(Boolean);
 
-      const matchesBhk = requestedBhks.some((reqBhk: string) => {
-        if (!reqBhk) return false;
-        const reqNum = reqBhk.match(/(\d+)/)?.[1];
-        const propNum = propBhkStr.match(/(\d+)/)?.[1];
-        if (reqNum && propNum) return reqNum === propNum;
-        return propBhkStr === reqBhk || propBhkStr.includes(reqBhk) || reqBhk.includes(propBhkStr);
-      });
+        const matchesBhk = requestedBhks.some((reqBhk: string) => {
+          if (!reqBhk) return false;
+          const reqNum = reqBhk.match(/(\d+)/)?.[1];
+          const propNum = propBhkStr.match(/(\d+)/)?.[1];
+          if (reqNum && propNum) {
+            return reqNum === propNum && reqBhk.includes('RK') === propBhkStr.includes('RK');
+          }
+          return propBhkStr === reqBhk || propBhkStr.includes(reqBhk) || reqBhk.includes(propBhkStr);
+        });
 
-      if (matchesBhk) {
-        breakdown.bhk = 15;
+        if (matchesBhk) {
+          breakdown.bhk = 15;
+        } else {
+          breakdown.bhk = 0;
+          isStrictMatch = false;
+          isBhkMatch = false;
+          mismatchReasons.push(`BHK Mismatch: Customer requested ${custBhkStr}, Property is ${propBhkStr}`);
+        }
       } else {
         breakdown.bhk = 0;
         isStrictMatch = false;
-        mismatchReasons.push(`BHK Mismatch: Customer requested ${custBhkStr}, Property is ${propBhkStr}`);
+        isBhkMatch = false;
+        mismatchReasons.push(`BHK Mismatch: Customer requested ${custBhkStr}, Property BHK not specified`);
       }
     } else {
       breakdown.bhk = 15;
@@ -11297,23 +11422,30 @@ export default function App() {
     // --- 7. PROPERTY CATEGORY TYPE MATCH (5%) ---
     const normalizeCat = (v: string) => {
       const s = String(v || '').toLowerCase();
-      if (s.includes('flat') || s.includes('apartment')) return 'FLAT';
+      if (s.includes('flat') || s.includes('apartment') || s.includes('semi complex')) return 'FLAT';
       if (s.includes('villa') || s.includes('bungalow') || s.includes('house')) return 'VILLA';
       if (s.includes('plot') || s.includes('land')) return 'PLOT';
-      if (s.includes('commercial') || s.includes('office') || s.includes('shop')) return 'COMMERCIAL';
+      if (s.includes('commercial') || s.includes('office') || s.includes('shop') || s.includes('warehouse')) return 'COMMERCIAL';
       if (s.includes('duplex')) return 'DUPLEX';
       if (s.includes('penthouse')) return 'PENTHOUSE';
+      if (s.includes('pg') || s.includes('co-living')) return 'PG';
       return s.trim();
     };
-    const custCat = normalizeCat(customer?.property_type || customer?.propertyType || '');
+    const rawCustType = Array.isArray(customer?.selected_property_types) && customer.selected_property_types.length > 0
+      ? customer.selected_property_types.join(', ')
+      : String(customer?.property_type || customer?.propertyType || '');
+    const custCats = rawCustType
+      .split(',')
+      .map((s: string) => normalizeCat(s))
+      .filter((s: string) => s && !s.includes('any'));
     const propCat = normalizeCat(property?.property_type || property?.type || '');
-    if (custCat && propCat && !custCat.includes('any')) {
-      if (custCat === propCat) {
+    if (custCats.length > 0 && propCat) {
+      if (custCats.includes(propCat)) {
         breakdown.type = 5;
       } else {
         breakdown.type = 0;
         isStrictMatch = false;
-        mismatchReasons.push(`Category Mismatch: Requested ${customer?.property_type || customer?.propertyType}, Property is ${property?.property_type || property?.type}`);
+        mismatchReasons.push(`Category Mismatch: Requested ${rawCustType}, Property is ${property?.property_type || property?.type}`);
       }
     } else {
       breakdown.type = 5;
@@ -11383,6 +11515,7 @@ export default function App() {
       total, 
       breakdown, 
       isStrictMatch,
+      isBhkMatch,
       mismatchReasons
     };
   };
@@ -14040,7 +14173,6 @@ export default function App() {
               matchingRequestsQueue={matchingRequestsQueue}
               openIdDetailsModal={openIdDetailsModal}
               maskPhone={maskPhone}
-              handleStartEditCustomer={handleStartEditCustomer}
               setShowPvaDocumentModal={setShowPvaDocumentModal}
               setShowViewIndividualCostSheetModal={setShowViewIndividualCostSheetModal}
               scheduledVisits={scheduledVisits}

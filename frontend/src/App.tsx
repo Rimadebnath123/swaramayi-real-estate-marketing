@@ -358,7 +358,7 @@ import { ProjectManagementView, computeTotalBaseWithOtherCharges } from './compo
 import { VisitManagementView } from './components/VisitManagementView';
 import { CostSheetSharingView } from './components/CostSheetSharingView';
 import { CustomerManagementView } from './components/CustomerManagementView';
-import { LeadManagementView } from './components/LeadManagementView';
+import { LeadManagementView, resolveLeadDispositionUpdate } from './components/LeadManagementView';
 import { MatchingManagementView } from './components/MatchingManagementView';
 import { PropertySourcingRequestsView } from './components/PropertySourcingRequestsView';
 import { CrmReportView } from './components/CrmReportView';
@@ -5636,13 +5636,19 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.removeItem('swaramayi_recycled_items');
+      [
+        'swaramayi_recycled_items',
+        'swaramayi_leads_v7_clean',
+        'swaramayi_leads_v5_clean',
+        'swaramayi_customers_v7_clean',
+        'swaramayi_customers_master_v3_clean'
+      ].forEach(k => localStorage.removeItem(k));
     } catch (e) {}
   }, []);
 
   // Live Recycle Bin persistence is now strictly stored in MongoDB Atlas Cluster
 
-  const handleRecycleItem = (itemData: {
+  const handleRecycleItem = async (itemData: {
     id?: string;
     title: string;
     category: 'Lead' | 'Customer' | 'Project' | 'Developer' | 'Agreement' | 'Cost Sheet' | 'Billing' | 'Visit Management';
@@ -5662,77 +5668,97 @@ export default function App() {
     };
     const updated = [newItem, ...recycledItems.filter(r => r.id !== newItem.id)];
     setRecycledItems(updated);
-    syncAllToMongoDB({ recycled_items: updated });
+
+    if (itemData.category === 'Lead') {
+      const orig = itemData.originalData || {};
+      const delIds = Array.from(
+        new Set(
+          [itemData.id, orig.id, orig.lead_number]
+            .filter(Boolean)
+            .map(v => String(v))
+        )
+      );
+      await syncAllToMongoDB({
+        recycled_items: updated,
+        leads: [],
+        deleted_lead_ids: delIds
+      });
+    } else {
+      await syncAllToMongoDB({ recycled_items: updated });
+    }
   };
 
-  const handleRestoreRecycledItem = (item: any) => {
-    const data = item.originalData || {};
-    let nextDevs: any[] = developers;
+  const handleRestoreRecycledItem = async (item: any) => {
+    const rawData = item.originalData || {};
+    const { _id: _omitId, __v: _omitV, ...cleanData } = rawData;
+    const data = Object.keys(cleanData).length > 0 ? cleanData : rawData;
     const updatedRecycled = recycledItems.filter(r => r.id !== item.id);
+    setRecycledItems(updatedRecycled);
 
     switch (item.category) {
-      case 'Lead':
-        setLeadsList(prev => {
-          const updated = [data, ...prev.filter(l => l.id !== data.id && l.lead_number !== data.lead_number)];
-          syncAllToMongoDB({ leads: updated, recycled_items: updatedRecycled });
-          return updated;
-        });
-        break;
-      case 'Customer':
-        setCustomers(prev => {
-          const updated = [data, ...prev.filter(c => c.id !== data.id && c.customer_number !== data.customer_number)];
-          syncAllToMongoDB({ customers: updated, recycled_items: updatedRecycled });
-          return updated;
-        });
-        break;
+      case 'Lead': {
+        const restoredLead = {
+          ...data,
+          id: data.id || item.id || `LD-RESTORED-${Date.now()}`,
+          updated_at: new Date().toISOString()
+        };
+        const updatedLeads = [
+          restoredLead,
+          ...(leadsList || []).filter(
+            l =>
+              (!restoredLead.id || l.id !== restoredLead.id) &&
+              (!restoredLead.lead_number || l.lead_number !== restoredLead.lead_number)
+          )
+        ];
+        setLeadsList(updatedLeads);
+        await syncAllToMongoDB({ leads: [restoredLead], recycled_items: updatedRecycled });
+        return;
+      }
+      case 'Customer': {
+        const updatedCusts = [data, ...(customers || []).filter(c => c.id !== data.id && c.customer_number !== data.customer_number)];
+        setCustomers(updatedCusts);
+        await syncAllToMongoDB({ customers: updatedCusts, recycled_items: updatedRecycled });
+        return;
+      }
       case 'Developer': {
-        setDevelopers(prev => {
-          const updatedDevs = [data, ...(prev || []).filter(d => d.id !== data.id && d.name !== data.name)];
-          syncAllToMongoDB({ developers: updatedDevs, recycled_items: updatedRecycled });
-          return updatedDevs;
-        });
-        break;
+        const updatedDevs = [data, ...(developers || []).filter(d => d.id !== data.id && d.name !== data.name)];
+        setDevelopers(updatedDevs);
+        await syncAllToMongoDB({ developers: updatedDevs, recycled_items: updatedRecycled });
+        return;
       }
       case 'Project':
         if (data.projects || data.projectsCount !== undefined) {
-          setDevelopers(prev => {
-            const updatedDevs = [data, ...(prev || []).filter(d => d.id !== data.id && d.name !== data.name)];
-            syncAllToMongoDB({ developers: updatedDevs, recycled_items: updatedRecycled });
-            return updatedDevs;
-          });
+          const updatedDevs = [data, ...(developers || []).filter(d => d.id !== data.id && d.name !== data.name)];
+          setDevelopers(updatedDevs);
+          await syncAllToMongoDB({ developers: updatedDevs, recycled_items: updatedRecycled });
         } else {
-          setProperties(prev => {
-            const updated = [data, ...prev.filter(p => p.id !== data.id && p.property_code !== data.property_code)];
-            syncAllToMongoDB({ properties: updated, recycled_items: updatedRecycled });
-            return updated;
-          });
+          const updatedProps = [data, ...(properties || []).filter(p => p.id !== data.id && p.property_code !== data.property_code)];
+          setProperties(updatedProps);
+          await syncAllToMongoDB({ properties: updatedProps, recycled_items: updatedRecycled });
         }
-        break;
+        return;
       case 'Agreement':
         if (data.pvaData) {
           setProjectVisitAgreements(prev => [data, ...prev.filter((p: any) => p.id !== data.id)]);
+          await syncAllToMongoDB({ recycled_items: updatedRecycled });
         } else {
-          setAgreements(prev => {
-            const updated = [data, ...prev.filter((a: any) => a.id !== data.id)];
-            syncAllToMongoDB({ agreements: updated, recycled_items: updatedRecycled });
-            return updated;
-          });
+          const updatedAgrs = [data, ...(agreements || []).filter((a: any) => a.id !== data.id)];
+          setAgreements(updatedAgrs);
+          await syncAllToMongoDB({ agreements: updatedAgrs, recycled_items: updatedRecycled });
         }
-        break;
-      case 'Cost Sheet':
-        setIndividualCostSheets(prev => {
-          const updated = [data, ...prev.filter((c: any) => c.id !== data.id && c.costSheetId !== data.costSheetId)];
-          syncAllToMongoDB({ cost_sheets: updated, recycled_items: updatedRecycled });
-          return updated;
-        });
-        break;
-      case 'Billing':
-        setInvoices(prev => {
-          const updated = [data, ...prev.filter((i: any) => i.id !== data.id && i.invoice_number !== data.invoice_number)];
-          syncAllToMongoDB({ invoices: updated, recycled_items: updatedRecycled });
-          return updated;
-        });
-        break;
+        return;
+      case 'Cost Sheet': {
+        const updatedCs = [data, ...(individualCostSheets || []).filter((c: any) => c.id !== data.id && c.costSheetId !== data.costSheetId)];
+        setIndividualCostSheets(updatedCs);
+        await syncAllToMongoDB({ cost_sheets: updatedCs, recycled_items: updatedRecycled });
+        return;
+      }
+      case 'Billing': {
+        const updatedInvs = [data, ...(invoices || []).filter((i: any) => i.id !== data.id && i.invoice_number !== data.invoice_number)];
+        setInvoices(updatedInvs);
+        await syncAllToMongoDB({ invoices: updatedInvs, recycled_items: updatedRecycled });
+        return;
+      }
       case 'Visit Management': {
         const visitIdToRestore = data.visitId || data.visitScheduleId || data.visitPlanId || item.id || (item.title && (item.title.match(/SRM-VS-2026-\d+/i) || [])[0]);
         const costSheetIdToRestore = data.costSheetId || item.costSheetId;
@@ -5783,21 +5809,18 @@ export default function App() {
       }
       default:
         if (data.full_name || data.customer_name) {
-          setCustomers(prev => {
-            const updated = [data, ...prev];
-            syncAllToMongoDB({ customers: updated });
-            return updated;
-          });
+          const updated = [data, ...(customers || [])];
+          setCustomers(updated);
+          await syncAllToMongoDB({ customers: updated, recycled_items: updatedRecycled });
         } else if (data.property_code || data.title) {
-          setProperties(prev => {
-            const updated = [data, ...prev];
-            syncAllToMongoDB({ properties: updated });
-            return updated;
-          });
+          const updated = [data, ...(properties || [])];
+          setProperties(updated);
+          await syncAllToMongoDB({ properties: updated, recycled_items: updatedRecycled });
+        } else {
+          await syncAllToMongoDB({ recycled_items: updatedRecycled });
         }
-        break;
+        return;
     }
-    setRecycledItems(prev => prev.filter(r => r.id !== item.id));
   };
 
   const handlePurgeRecycledItem = (item: any) => {
@@ -5952,7 +5975,7 @@ export default function App() {
     }, 100);
   };
 
-  const handleBulkRestoreRecycledItems = (itemsToRestore: any[]) => {
+  const handleBulkRestoreRecycledItems = async (itemsToRestore: any[]) => {
     if (!Array.isArray(itemsToRestore) || itemsToRestore.length === 0) return;
 
     const restoreIdsSet = new Set(itemsToRestore.map((i: any) => i.id));
@@ -5970,7 +5993,9 @@ export default function App() {
     const visitsToRestore: any[] = [];
 
     itemsToRestore.forEach(item => {
-      const data = item.originalData || {};
+      const rawData = item.originalData || {};
+      const { _id: _omitId, __v: _omitV, ...cleanData } = rawData;
+      const data = Object.keys(cleanData).length > 0 ? cleanData : rawData;
       switch (item.category) {
         case 'Developer':
           devsToRestore.push(data);
@@ -5983,7 +6008,11 @@ export default function App() {
           }
           break;
         case 'Lead':
-          leadsToRestore.push(data);
+          leadsToRestore.push({
+            ...data,
+            id: data.id || item.id || `LD-RESTORED-${Date.now()}`,
+            updated_at: new Date().toISOString()
+          });
           break;
         case 'Customer':
           custsToRestore.push(data);
@@ -6017,80 +6046,68 @@ export default function App() {
     const mongoPayload: any = { recycled_items: nextRecycled };
 
     if (devsToRestore.length > 0) {
-      setDevelopers(prev => {
-        const restoreDevMap = new Map();
-        devsToRestore.forEach(d => {
-          if (d.id) restoreDevMap.set(d.id, d);
-          if (d.name) restoreDevMap.set(d.name.toLowerCase().trim(), d);
-        });
-        const remaining = (prev || []).filter(d => !restoreDevMap.has(d.id) && !(d.name && restoreDevMap.has(d.name.toLowerCase().trim())));
-        const updatedDevs = [...devsToRestore, ...remaining];
-        mongoPayload.developers = updatedDevs;
-        return updatedDevs;
+      const restoreDevMap = new Map();
+      devsToRestore.forEach(d => {
+        if (d.id) restoreDevMap.set(d.id, d);
+        if (d.name) restoreDevMap.set(d.name.toLowerCase().trim(), d);
       });
+      const remaining = (developers || []).filter(d => !restoreDevMap.has(d.id) && !(d.name && restoreDevMap.has(d.name.toLowerCase().trim())));
+      const updatedDevs = [...devsToRestore, ...remaining];
+      setDevelopers(updatedDevs);
+      mongoPayload.developers = updatedDevs;
     }
 
     if (propsToRestore.length > 0) {
-      setProperties(prev => {
-        const restorePropIds = new Set(propsToRestore.map(p => p.id || p.property_code));
-        const updatedProps = [...propsToRestore, ...(prev || []).filter(p => !restorePropIds.has(p.id) && !restorePropIds.has(p.property_code))];
-        mongoPayload.properties = updatedProps;
-        return updatedProps;
-      });
+      const restorePropIds = new Set(propsToRestore.map(p => p.id || p.property_code));
+      const updatedProps = [...propsToRestore, ...(properties || []).filter(p => !restorePropIds.has(p.id) && !restorePropIds.has(p.property_code))];
+      setProperties(updatedProps);
+      mongoPayload.properties = updatedProps;
     }
 
     if (custsToRestore.length > 0) {
-      setCustomers(prev => {
-        const restoreCustIds = new Set(custsToRestore.map(c => c.id || c.customer_number));
-        const updatedCusts = [...custsToRestore, ...(prev || []).filter(c => !restoreCustIds.has(c.id) && !restoreCustIds.has(c.customer_number))];
-        mongoPayload.customers = updatedCusts;
-        return updatedCusts;
-      });
+      const restoreCustIds = new Set(custsToRestore.map(c => c.id || c.customer_number));
+      const updatedCusts = [...custsToRestore, ...(customers || []).filter(c => !restoreCustIds.has(c.id) && !restoreCustIds.has(c.customer_number))];
+      setCustomers(updatedCusts);
+      mongoPayload.customers = updatedCusts;
     }
 
     if (leadsToRestore.length > 0) {
-      setLeadsList(prev => {
-        const restoreLeadIds = new Set(leadsToRestore.map(l => l.id || l.lead_number));
-        const updatedLeads = [...leadsToRestore, ...(prev || []).filter(l => !restoreLeadIds.has(l.id) && !restoreLeadIds.has(l.lead_number))];
-        mongoPayload.leads = updatedLeads;
-        return updatedLeads;
-      });
+      const restoreLeadIds = new Set(leadsToRestore.map(l => l.id).filter(Boolean));
+      const restoreLeadNums = new Set(leadsToRestore.map(l => l.lead_number).filter(Boolean));
+      const updatedLeads = [
+        ...leadsToRestore,
+        ...(leadsList || []).filter(l => !restoreLeadIds.has(l.id) && !restoreLeadNums.has(l.lead_number))
+      ];
+      setLeadsList(updatedLeads);
+      mongoPayload.leads = leadsToRestore;
     }
 
     if (agrsToRestore.length > 0) {
-      setAgreements(prev => {
-        const restoreAgrIds = new Set(agrsToRestore.map(a => a.id));
-        const updatedAgrs = [...agrsToRestore, ...(prev || []).filter(a => !restoreAgrIds.has(a.id))];
-        mongoPayload.agreements = updatedAgrs;
-        return updatedAgrs;
-      });
+      const restoreAgrIds = new Set(agrsToRestore.map(a => a.id));
+      const updatedAgrs = [...agrsToRestore, ...(agreements || []).filter(a => !restoreAgrIds.has(a.id))];
+      setAgreements(updatedAgrs);
+      mongoPayload.agreements = updatedAgrs;
     }
 
     if (pvasToRestore.length > 0) {
-      setProjectVisitAgreements(prev => {
-        const restorePvaIds = new Set(pvasToRestore.map(p => p.id));
-        const updatedPvas = [...pvasToRestore, ...(prev || []).filter(p => !restorePvaIds.has(p.id))];
-        mongoPayload.pva_agreements = updatedPvas;
-        return updatedPvas;
-      });
+      const restorePvaIds = new Set(pvasToRestore.map(p => p.id));
+      const updatedPvas = [...pvasToRestore, ...(projectVisitAgreements || []).filter(p => !restorePvaIds.has(p.id))];
+      setProjectVisitAgreements(updatedPvas);
+      mongoPayload.pva_agreements = updatedPvas;
     }
 
     if (csToRestore.length > 0) {
-      setIndividualCostSheets(prev => {
-        const restoreCsIds = new Set(csToRestore.map(c => c.id || c.costSheetId));
-        const updatedCs = [...csToRestore, ...(prev || []).filter(c => !restoreCsIds.has(c.id) && !restoreCsIds.has(c.costSheetId))];
-        mongoPayload.cost_sheets = updatedCs;
-        return updatedCs;
-      });
+      const restoreCsIds = new Set(csToRestore.map(c => c.id || c.costSheetId));
+      const updatedCs = [...csToRestore, ...(individualCostSheets || []).filter(c => !restoreCsIds.has(c.id) && !restoreCsIds.has(c.costSheetId))];
+      setIndividualCostSheets(updatedCs);
+      mongoPayload.cost_sheets = updatedCs;
     }
 
     if (invsToRestore.length > 0) {
-      setInvoices(prev => {
-        const restoreInvIds = new Set(invsToRestore.map(i => i.id || i.invoice_number));
-        const updatedInvs = [...invsToRestore, ...(prev || []).filter(i => !restoreInvIds.has(i.id) && !restoreInvIds.has(i.invoice_number))];
-        mongoPayload.invoices = updatedInvs;
-        return updatedInvs;
-      });
+      const restoreInvIds = new Set(invsToRestore.map(i => i.id || i.invoice_number));
+      const updatedInvs = [...invsToRestore, ...(invoices || []).filter(i => !restoreInvIds.has(i.id) && !restoreInvIds.has(i.invoice_number))];
+      setInvoices(updatedInvs);
+      mongoPayload.invoices = updatedInvs;
     }
 
     if (visitsToRestore.length > 0) {
@@ -6106,14 +6123,12 @@ export default function App() {
         };
       });
       const vIds = new Set(restoredVisits.map(v => v.visitId));
-      setScheduledVisits(prev => {
-        const updated = [...restoredVisits, ...(prev || []).filter((s: any) => !vIds.has(s.visitId))];
-        mongoPayload.site_visits = updated;
-        return updated;
-      });
+      const updatedVisits = [...restoredVisits, ...(scheduledVisits || []).filter((s: any) => !vIds.has(s.visitId))];
+      setScheduledVisits(updatedVisits);
+      mongoPayload.site_visits = updatedVisits;
     }
 
-    syncAllToMongoDB(mongoPayload);
+    await syncAllToMongoDB(mongoPayload);
   };
 
   const handleBulkPurgeRecycledItems = (itemsToPurge: any[]) => {
@@ -7768,6 +7783,7 @@ export default function App() {
       syncAllToMongoDB({
         customers: [],
         leads: [],
+        _allowFullReset: true,
         cost_sheets: [],
         cost_sheet_shares: [],
         followups: [],
@@ -7849,7 +7865,7 @@ export default function App() {
   // --------------------------------------------------------------------------
   // SAVE QUALIFICATION DRAFT HANDLER (PERMANENT PERSISTENCE FOR STEPS 1 TO 8)
   // --------------------------------------------------------------------------
-  const handleSaveQualificationDraft = async () => {
+  const handleSaveQualificationDraft = async (overrideDisposition?: any) => {
     const targetMobile = (newCustomerForm.mobile || newCustomerForm.phone || newLeadForm.mobile || '').replace(/[^0-9]/g, '');
     const targetCustCode = newCustomerForm.customer_number;
     const custName = newCustomerForm.name || newLeadForm.customer_name || 'Inbound Prospect Draft';
@@ -7875,6 +7891,28 @@ export default function App() {
       finalCustomerCode = await reserveNextCodeFromBackend('customer');
     }
     const todayStr = new Date().toISOString().split('T')[0];
+
+    const explicitDisp = typeof overrideDisposition === 'string' && overrideDisposition.trim()
+      ? overrideDisposition.trim()
+      : (leadIntakeStep === 2 && newLeadForm.call_disposition && newLeadForm.call_disposition !== 'CONNECTED_INTERESTED'
+          ? newLeadForm.call_disposition
+          : (existingLead?.call_disposition && existingLead.call_disposition !== 'QUALIFICATION_DRAFT'
+              ? existingLead.call_disposition
+              : 'QUALIFICATION_DRAFT'));
+
+    const resolvedDisp = resolveLeadDispositionUpdate(
+      explicitDisp,
+      followupDate,
+      followupTime,
+      followupRemarks,
+      existingLead?.next_followup
+    );
+
+    const mergedNotes = followupRemarks?.trim()
+      ? (newCustomerForm.notes && !String(newCustomerForm.notes).includes(followupRemarks.trim())
+          ? `${newCustomerForm.notes} | ${followupRemarks.trim()}`
+          : (newCustomerForm.notes || followupRemarks.trim()))
+      : (newCustomerForm.notes || existingLead?.notes || '');
 
     const draftLeadObj = {
       id: existingLead ? existingLead.id : `LD-DRAFT-${Date.now()}`,
@@ -7928,9 +7966,14 @@ export default function App() {
       brokerage_payer: newCustomerForm.brokerage_payer || '',
       assigned_employee_id: newCustomerForm.assigned_employee_id || 'Avishek Das (Super Admin)',
       assigned_employee_name: newCustomerForm.assigned_employee_id || 'Avishek Das (Super Admin)',
-      lead_status: 'QUALIFICATION_DRAFT',
-      call_disposition: 'QUALIFICATION_DRAFT',
-      status: 'DRAFT',
+      notes: mergedNotes,
+      lead_status: resolvedDisp.lead_status,
+      call_disposition: resolvedDisp.call_disposition,
+      status: resolvedDisp.status,
+      next_followup: resolvedDisp.next_followup,
+      next_followup_time: resolvedDisp.next_followup_time,
+      next_action: resolvedDisp.next_action,
+      followup_remarks: resolvedDisp.followup_remarks,
       last_completed_step: leadIntakeStep,
       created_at: existingLead ? (existingLead.created_at || todayStr) : todayStr,
       updated_at: new Date().toISOString()
@@ -7998,19 +8041,19 @@ export default function App() {
     if (existingCustomer) {
       const updatedCusts = customers.map(c => (c.customer_number === finalCustomerCode || c.id === existingCustomer.id) ? { ...c, ...draftCustObj } : c);
       setCustomers(updatedCusts);
-      syncAllToMongoDB({ customers: updatedCusts, leads: updatedLeads });
+      syncAllToMongoDB({ customers: updatedCusts, leads: [draftLeadObj] });
     } else {
-      syncAllToMongoDB({ leads: updatedLeads });
+      syncAllToMongoDB({ leads: [draftLeadObj] });
     }
 
-    alert(`💾 QUALIFICATION DRAFT SAVED SUCCESSFULLY!\n\n• Lead ID: ${leadNum}\n• Customer ID: ${finalCustomerCode}\n• Customer Name: ${custName}\n• Progress Saved: Step ${leadIntakeStep} of 9\n• Status: DRAFT / QUALIFICATION IN PROGRESS\n\nYour progress has been permanently saved to the Central Lead Vault. You can click "Resume Qualification" on this lead card anytime to continue right where you left off!`);
+    alert(`💾 LEAD SAVED SUCCESSFULLY!\n\n• Lead ID: ${leadNum}\n• Customer ID: ${finalCustomerCode}\n• Customer Name: ${custName}\n• Progress Saved: Step ${leadIntakeStep} of 9\n• Disposition / Status: ${resolvedDisp.call_disposition}${resolvedDisp.next_followup ? `\n• Next Follow-Up: ${resolvedDisp.next_followup}` : ''}\n\nYour progress has been permanently saved to the Central Lead Vault!`);
 
     setShowLeadModal(false);
     setShowAddCustomerModal(false);
   };
 
   const handleSaveBypassedLead = (disposition?: string) => {
-    handleSaveQualificationDraft();
+    handleSaveQualificationDraft(disposition || newLeadForm.call_disposition || 'CALL_BACK_LATER');
   };
 
   // RE-OPEN & RESUME STEP-BY-STEP QUALIFICATION WIZARD FROM LAST STEP
@@ -8087,6 +8130,13 @@ export default function App() {
       bhk: lead.bhk || '',
       budget_max: lead.budget_max || 0
     });
+
+    if (lead.next_followup) {
+      const nf = String(lead.next_followup);
+      if (/^\d{4}-\d{2}-\d{2}/.test(nf)) setFollowupDate(nf.slice(0, 10));
+      if (nf.includes('T') && nf.split('T')[1]) setFollowupTime(nf.split('T')[1].slice(0, 5));
+    }
+    if (lead.followup_remarks) setFollowupRemarks(lead.followup_remarks);
 
     const stepToOpen = lead.last_completed_step || 2;
     setLeadIntakeStep(stepToOpen);
@@ -8237,7 +8287,10 @@ export default function App() {
     }
   }, []);
 
+  const activeSyncCountRef = React.useRef<number>(0);
+
   const syncAllToMongoDB = React.useCallback(async (overrideData?: any) => {
+    activeSyncCountRef.current += 1;
     try {
       // SAFEGUARD: Only sync when explicit updates are provided by a user action
       if (!overrideData || typeof overrideData !== 'object' || Object.keys(overrideData).length === 0) {
@@ -8253,6 +8306,8 @@ export default function App() {
       if (Array.isArray(overrideData.verified_dev_projects)) payload.verified_dev_projects = overrideData.verified_dev_projects;
       if (Array.isArray(overrideData.customers)) payload.customers = overrideData.customers;
       if (Array.isArray(overrideData.leads)) payload.leads = overrideData.leads;
+      if (Array.isArray(overrideData.deleted_lead_ids)) payload.deleted_lead_ids = overrideData.deleted_lead_ids;
+      if (overrideData._allowFullReset === true) payload._allowFullReset = true;
       if (Array.isArray(overrideData.bookings)) payload.bookings = overrideData.bookings;
       if (Array.isArray(overrideData.invoices)) payload.invoices = overrideData.invoices;
       if (Array.isArray(overrideData.agreements)) payload.agreements = overrideData.agreements;
@@ -8308,6 +8363,8 @@ export default function App() {
       }
     } catch (err) {
       console.warn('MongoDB Live Sync Warning:', err);
+    } finally {
+      activeSyncCountRef.current = Math.max(0, activeSyncCountRef.current - 1);
     }
   }, []);
 
@@ -8696,6 +8753,45 @@ export default function App() {
     };
     loadFromMongoDB();
   }, [isLoggedIn]);
+
+  // Auto-refresh leads from MongoDB Atlas across open CRM tabs / live website enquiries (skipping while a write is in-flight)
+  React.useEffect(() => {
+    if (!isLoggedIn) return;
+    let cancelled = false;
+    const refreshLiveLeads = async () => {
+      if (activeSyncCountRef.current > 0) return;
+      try {
+        const res = await fetch(getBackendApiUrl(`/api/v1/crm/sync?scope=leads&_t=${Date.now()}`), {
+          credentials: 'include',
+          cache: 'no-store'
+        });
+        if (!res.ok || cancelled || activeSyncCountRef.current > 0) return;
+        const result = await res.json();
+        if (result?.status !== 'SUCCESS' || !result?.data || !Array.isArray(result.data.leads) || cancelled || activeSyncCountRef.current > 0) return;
+        const recSet = new Set<string>();
+        if (Array.isArray(result.data.recycled_items)) {
+          setRecycledItems(result.data.recycled_items);
+        }
+        (Array.isArray(result.data.recycled_items) ? result.data.recycled_items : []).forEach((r: any) => {
+          extractAllIdentifiers(r).forEach(id => recSet.add(id));
+        });
+        const cleanFresh = sanitizeLeadRecords(result.data.leads).filter((l: any) => !isItemInRecycledSet(l, recSet));
+        setLeadsList(cleanFresh);
+      } catch (_e) {}
+    };
+
+    if (activeTab === 'lead_management') {
+      refreshLiveLeads();
+    }
+    const intervalId = setInterval(refreshLiveLeads, 15000);
+    const onFocus = () => refreshLiveLeads();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [isLoggedIn, activeTab]);
 
   // Note: All writes to MongoDB Atlas are dispatched explicitly on user actions (Create/Update/Delete)
   const [rawSelectedAgreement, setSelectedAgreement] = useState<any>(null);
@@ -10619,18 +10715,26 @@ export default function App() {
       return updatedQueue;
     });
 
-    // Once 9 steps are completed, the lead graduates to direct Customer + Matching, so remove from leadsList
+    // Once 9 steps are completed, the lead graduates to direct Customer + Matching, so remove ONLY matching lead(s)
     setLeadsList((prevLeads: any[]) => {
       const cleanMobile = (newCustomerForm.mobile || newCustomerForm.phone || '').replace(/\D/g, '');
+      const removedIds: string[] = [];
       const updatedLeads = (prevLeads || []).filter((l: any) => {
         if (!l) return false;
-        if (activeEditingLeadId && (l.id === activeEditingLeadId || l.lead_number === activeEditingLeadId)) return false;
-        if (newCustNumber && (l.customer_number === newCustNumber || l.customer_id === newCustNumber)) return false;
+        let removeThis = false;
+        if (activeEditingLeadId && (l.id === activeEditingLeadId || l.lead_number === activeEditingLeadId)) removeThis = true;
+        if (newCustNumber && (l.customer_number === newCustNumber || l.customer_id === newCustNumber)) removeThis = true;
         const lMob = (l.mobile || l.phone || '').toString().replace(/\D/g, '');
-        if (cleanMobile && cleanMobile.length >= 7 && lMob && (lMob.endsWith(cleanMobile) || cleanMobile.endsWith(lMob))) return false;
+        if (cleanMobile && cleanMobile.length >= 7 && lMob && (lMob.endsWith(cleanMobile) || cleanMobile.endsWith(lMob))) removeThis = true;
+        if (removeThis) {
+          if (l.id) removedIds.push(String(l.id));
+          if (l.lead_number) removedIds.push(String(l.lead_number));
+          return false;
+        }
         return true;
       });
-      syncAllToMongoDB({ leads: updatedLeads });
+      if (activeEditingLeadId) removedIds.push(String(activeEditingLeadId));
+      syncAllToMongoDB({ leads: [], deleted_lead_ids: Array.from(new Set(removedIds)) });
       return updatedLeads;
     });
 
@@ -14130,9 +14234,14 @@ export default function App() {
               handleOpenLeadModal={handleOpenLeadModal}
               isSuperAdmin={isSuperAdmin}
               setLeadsList={setLeadsList}
+              setCustomers={setCustomers}
               onRecycleItem={handleRecycleItem}
               recycledItems={recycledItems}
               syncAllToMongoDB={syncAllToMongoDB}
+              scheduledVisits={scheduledVisits}
+              visitPlans={visitPlans}
+              projectVisitAgreements={projectVisitAgreements}
+              bookings={bookings}
             />
           )}
 

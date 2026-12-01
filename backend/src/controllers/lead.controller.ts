@@ -1,7 +1,16 @@
 import { Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
+import mongoose from 'mongoose';
 import { dbStore, loadData, saveData, logAudit, generateID } from '../db/database.js';
 import { AuthRequest } from '../middleware/auth.js';
+import {
+  LeadModel,
+  CustomerModel,
+  FollowupModel,
+  UserModel,
+  RecycleBinModel,
+  reserveNextSequenceCodes
+} from '../db/mongoPersistence.js';
 
 // Helper: Calculate lead score & priority
 function calculateLeadScoreAndPriority(leadData: any) {
@@ -23,13 +32,42 @@ function calculateLeadScoreAndPriority(leadData: any) {
   return { score, priority };
 }
 
-// 1. Get Leads (Supporting Central Inbox 11 Tabs)
+// 1. Get Leads (Supporting Central Inbox 11 Tabs - Direct MongoDB, zero cache)
 export async function getLeads(req: AuthRequest, res: Response) {
-  loadData();
+  await loadData();
   const user = req.user!;
   const { tab = 'all', search = '', source = '', priority = '', status = '', sales_exec_id = '' } = req.query;
 
   let leads = dbStore.data.leads || [];
+  let customersList = dbStore.data.customers || [];
+  let usersList = dbStore.data.users || [];
+
+  if (mongoose.connection.readyState === 1) {
+    try {
+      const [mongoLeads, mongoCusts, mongoUsers, mongoRecycled] = await Promise.all([
+        LeadModel.find({}).sort({ created_at: -1 }).lean(),
+        CustomerModel.find({}).lean(),
+        UserModel.find({}).lean(),
+        RecycleBinModel.find({ category: /lead/i }).lean()
+      ]);
+      const recycledLeadIds = new Set<string>();
+      (mongoRecycled || []).forEach((r: any) => {
+        [r.id, r.lead_number, r.originalData?.id, r.originalData?.lead_number]
+          .map((v: any) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+          .forEach((v: string) => recycledLeadIds.add(v));
+      });
+      leads = (mongoLeads || []).filter((l: any) => {
+        if (!l || typeof l !== 'object') return false;
+        const lid = String(l.id || '').trim().toLowerCase();
+        const lnum = String(l.lead_number || '').trim().toLowerCase();
+        return !((lid && recycledLeadIds.has(lid)) || (lnum && recycledLeadIds.has(lnum)));
+      }) as any;
+      customersList = (mongoCusts || []) as any;
+      if (Array.isArray(mongoUsers) && mongoUsers.length > 0) usersList = mongoUsers as any;
+      dbStore.data.leads = leads;
+    } catch (_e) {}
+  }
 
   // Filter by user role data scope
   if (user.role === 'SALES_EXEC' || user.role === 'TELECALLER' || user.role === 'FIELD_EXEC') {
@@ -83,9 +121,10 @@ export async function getLeads(req: AuthRequest, res: Response) {
   }
 
   // Enrich leads with Customer details & Sales Executive Name
-  const enriched = leads.map(l => {
-    const cust = dbStore.data.customers.find(c => c.id === l.customer_id || c.customer_number === l.customer_id);
-    const assignedUser = dbStore.data.users.find(u => u.id === l.assigned_employee_id);
+  const baseLeads = leads;
+  const enriched = baseLeads.map(l => {
+    const cust = customersList.find(c => c.id === l.customer_id || c.customer_number === l.customer_id);
+    const assignedUser = usersList.find(u => u.id === l.assigned_employee_id);
     return {
       ...l,
       customer_name: l.customer_name || cust?.full_name || 'Prospect Customer',
@@ -101,11 +140,11 @@ export async function getLeads(req: AuthRequest, res: Response) {
     data: enriched,
     total_count: enriched.length,
     counts: {
-      all: dbStore.data.leads.length,
-      unassigned: dbStore.data.leads.filter(l => !l.assigned_employee_id).length,
-      my_leads: dbStore.data.leads.filter(l => l.assigned_employee_id === user.id).length,
-      today_followups: dbStore.data.leads.filter(l => l.next_followup && l.next_followup.startsWith(todayStr)).length,
-      overdue_followups: dbStore.data.leads.filter(l => l.next_followup && new Date(l.next_followup) < now && !l.next_followup.startsWith(todayStr)).length
+      all: baseLeads.length,
+      unassigned: baseLeads.filter(l => !l.assigned_employee_id).length,
+      my_leads: baseLeads.filter(l => l.assigned_employee_id === user.id).length,
+      today_followups: baseLeads.filter(l => l.next_followup && l.next_followup.startsWith(todayStr)).length,
+      overdue_followups: baseLeads.filter(l => l.next_followup && new Date(l.next_followup) < now && !l.next_followup.startsWith(todayStr)).length
     }
   });
 }
@@ -113,7 +152,7 @@ export async function getLeads(req: AuthRequest, res: Response) {
 // 2. Check Duplicate Lead
 export async function checkDuplicateLead(req: AuthRequest, res: Response) {
   const { mobile, alternate_mobile, whatsapp_number, email } = req.body;
-  loadData();
+  await loadData();
 
   const cleanMobile = mobile ? mobile.replace(/\D/g, '') : '';
   const cleanAltMobile = alternate_mobile ? alternate_mobile.replace(/\D/g, '') : '';
@@ -163,10 +202,30 @@ export async function createLead(req: AuthRequest, res: Response) {
     return res.status(400).json({ status: 'ERROR', message: 'customer_name and mobile are required.' });
   }
 
-  loadData();
+  await loadData();
 
-  const leadNumber = generateID('SRM-LEAD'); // SRM-LEAD-2026-001246
-  const customerNumber = generateID('SRM-CUS');
+  let leadNumber = '';
+  let customerNumber = '';
+  try {
+    let seqSeedData: any = dbStore.data;
+    if (mongoose.connection.readyState === 1) {
+      const [existingLeads, existingCustomers, existingRecycled] = await Promise.all([
+        LeadModel.find({}, { lead_number: 1, id: 1 }).lean(),
+        CustomerModel.find({}, { customer_number: 1, id: 1 }).lean(),
+        RecycleBinModel.find({}, { id: 1, category: 1, originalData: 1 }).lean()
+      ]);
+      seqSeedData = { leads: existingLeads, customers: existingCustomers, recycled_items: existingRecycled };
+    }
+    const [leadRes, custRes] = await Promise.all([
+      reserveNextSequenceCodes('lead', 1, seqSeedData),
+      reserveNextSequenceCodes('customer', 1, seqSeedData)
+    ]);
+    leadNumber = leadRes.codes[0];
+    customerNumber = custRes.codes[0];
+  } catch (_seqErr) {
+    leadNumber = generateID('SRM-LEAD');
+    customerNumber = generateID('SRM-CUS');
+  }
 
   const { score, priority } = calculateLeadScoreAndPriority(req.body);
   const leadPriority = manualPriority || priority;
@@ -244,8 +303,30 @@ export async function createLead(req: AuthRequest, res: Response) {
   dbStore.data.customers.unshift(newCustomer);
   dbStore.data.leads.unshift(newLead);
 
+  if (mongoose.connection.readyState === 1) {
+    try {
+      await Promise.all([
+        CustomerModel.findOneAndUpdate(
+          { customer_number: newCustomer.customer_number },
+          { $set: newCustomer },
+          { upsert: true, new: true }
+        ),
+        LeadModel.findOneAndUpdate(
+          { lead_number: newLead.lead_number },
+          { $set: newLead },
+          { upsert: true, new: true }
+        )
+      ]);
+    } catch (dbErr: any) {
+      return res.status(503).json({
+        status: 'ERROR',
+        message: `Failed to persist lead to MongoDB: ${dbErr.message}`
+      });
+    }
+  }
+
   logAudit(req.user?.id || null, 'CREATE_LEAD', 'LEAD', `Created Lead ${leadNumber} for ${customer_name}`, req.ip);
-  saveData();
+  dbStore.save();
 
   return res.status(201).json({
     status: 'SUCCESS',
@@ -266,7 +347,7 @@ export async function logCallDisposition(req: AuthRequest, res: Response) {
     return res.status(400).json({ status: 'ERROR', message: 'lead_id, disposition, and next_action are required.' });
   }
 
-  loadData();
+  await loadData();
 
   const lead = dbStore.data.leads.find(l => l.id === lead_id || l.lead_number === lead_id);
   if (!lead) {
@@ -333,6 +414,7 @@ export async function logCallDisposition(req: AuthRequest, res: Response) {
   dbStore.data.employee_activities.unshift(activity);
 
   // If follow-up required, record follow-up task
+  let createdFollowupTask: any = null;
   if (requiresFollowUp) {
     const followupTask = {
       id: uuidv4(),
@@ -349,10 +431,26 @@ export async function logCallDisposition(req: AuthRequest, res: Response) {
       created_at: new Date().toISOString()
     };
     dbStore.data.followups.unshift(followupTask);
+    createdFollowupTask = followupTask;
+  }
+
+  if (mongoose.connection.readyState === 1) {
+    await LeadModel.findOneAndUpdate(
+      { lead_number: lead.lead_number },
+      { $set: lead },
+      { upsert: true, new: true }
+    );
+    if (createdFollowupTask) {
+      await FollowupModel.findOneAndUpdate(
+        { id: createdFollowupTask.id },
+        { $set: createdFollowupTask },
+        { upsert: true, new: true }
+      );
+    }
   }
 
   logAudit(req.user?.id || null, 'CALL_DISPOSITION_LOGGED', 'LEAD', `Logged call disposition ${disposition} for Lead ${lead.lead_number}`, req.ip);
-  saveData();
+  dbStore.save();
 
   return res.json({
     status: 'SUCCESS',
@@ -370,7 +468,7 @@ export async function logCallDisposition(req: AuthRequest, res: Response) {
 // 5. Get Lead Journey 360° Trace
 export async function getLeadJourney360(req: AuthRequest, res: Response) {
   const { id } = req.params;
-  loadData();
+  await loadData();
 
   const lead = dbStore.data.leads.find(l => l.id === id || l.lead_number === id);
   if (!lead) {
@@ -411,7 +509,7 @@ export async function transferLead(req: AuthRequest, res: Response) {
     return res.status(400).json({ status: 'ERROR', message: 'lead_id, new_assigned_employee_id, and reason are required.' });
   }
 
-  loadData();
+  await loadData();
 
   const lead = dbStore.data.leads.find(l => l.id === lead_id || l.lead_number === lead_id);
   if (!lead) {
@@ -435,8 +533,15 @@ export async function transferLead(req: AuthRequest, res: Response) {
   };
 
   dbStore.data.lead_transfers.unshift(transferLog);
+  if (mongoose.connection.readyState === 1) {
+    await LeadModel.findOneAndUpdate(
+      { lead_number: lead.lead_number },
+      { $set: lead },
+      { upsert: true, new: true }
+    );
+  }
   logAudit(req.user?.id || null, 'LEAD_TRANSFERRED', 'LEAD', `Transferred Lead ${lead.lead_number} to ${newOwner?.full_name}`, req.ip);
-  saveData();
+  dbStore.save();
 
   return res.json({
     status: 'SUCCESS',
@@ -447,7 +552,7 @@ export async function transferLead(req: AuthRequest, res: Response) {
 
 // 7. Lead Source Performance Report
 export async function getLeadSourceReport(req: AuthRequest, res: Response) {
-  loadData();
+  await loadData();
   const leads = dbStore.data.leads || [];
 
   const sources = ['Facebook', 'Instagram', 'Google Ads', 'Website', 'WhatsApp', 'Phone Call', 'Walk-in', 'Referral', 'Developer', 'Existing Customer', 'Broker Reference', 'Other'];
@@ -478,7 +583,7 @@ export async function getLeadSourceReport(req: AuthRequest, res: Response) {
 
 // 8. Sales Person Performance Report
 export async function getSalesPersonPerformanceReport(req: AuthRequest, res: Response) {
-  loadData();
+  await loadData();
   const leads = dbStore.data.leads || [];
   const salesUsers = dbStore.data.users.filter(u => ['SALES_EXEC', 'TELECALLER', 'TEAM_LEAD', 'FIELD_EXEC', 'SALES_MANAGER'].includes(u.role));
 

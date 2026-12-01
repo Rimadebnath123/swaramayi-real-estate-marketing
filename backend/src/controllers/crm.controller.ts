@@ -1,5 +1,6 @@
 import { Response } from 'express';
 import crypto from 'crypto';
+import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
 import { dbStore, loadData, saveData, logAudit, generateID } from '../db/database.js';
 import { AuthRequest } from '../middleware/auth.js';
@@ -451,15 +452,87 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
   res.setHeader('Surrogate-Control', 'no-store');
 
   const force = req.query?.force === 'true' || req.query?.refresh === 'true';
+  const scope = String(req.query?.scope || '').trim().toLowerCase();
 
-  // HIGH-PERFORMANCE SERVING: If in-memory store is already hydrated, serve immediately in <10ms!
-  if (!force && dbStore.data && Array.isArray(dbStore.data.properties) && dbStore.data.properties.length > 0) {
-    // Always fetch latest agency_bank_details from MongoDB so external/updated bank details are never stale
+  // Lightweight live leads polling endpoint (directly from MongoDB Atlas, zero RAM cache)
+  if (scope === 'leads') {
     try {
-      const freshBankDetails = await AgencyBankDetailModel.find({}).lean();
+      if (mongoose.connection.readyState === 1) {
+        const [freshLeads, freshRecycled] = await Promise.all([
+          LeadModel.find({}).sort({ created_at: -1 }).lean(),
+          RecycleBinModel.find({}).lean()
+        ]);
+        const recycledLeadIds = new Set<string>();
+        (freshRecycled || []).forEach((r: any) => {
+          const cat = String(r?.category || r?.type || '').toLowerCase();
+          if (cat.includes('lead')) {
+            [r.id, r.lead_number, r.originalData?.id, r.originalData?.lead_number]
+              .map((v: any) => String(v || '').trim().toLowerCase())
+              .filter(Boolean)
+              .forEach((v: string) => recycledLeadIds.add(v));
+          }
+        });
+        (dbStore.data as any).recycled_items = freshRecycled || [];
+        dbStore.data.leads = (freshLeads || []).filter((l: any) => {
+          if (!l || typeof l !== 'object') return false;
+          if (l.is_test === true || l.is_demo === true || l.is_dummy === true || l.test_record === true) return false;
+          const lid = String(l.id || '').trim().toLowerCase();
+          const lnum = String(l.lead_number || '').trim().toLowerCase();
+          if (lid && recycledLeadIds.has(lid)) return false;
+          if (lnum && recycledLeadIds.has(lnum)) return false;
+          return true;
+        }) as any;
+      }
+    } catch (_e) {}
+
+    return res.json({
+      status: 'SUCCESS',
+      data: {
+        leads: dbStore.data.leads || [],
+        recycled_items: (dbStore.data as any).recycled_items || []
+      }
+    });
+  }
+
+  // HIGH-PERFORMANCE SERVING: If in-memory store is already hydrated, serve immediately while keeping leads & recycle bin 100% live from MongoDB!
+  if (!force && dbStore.data && Array.isArray(dbStore.data.properties) && dbStore.data.properties.length > 0) {
+    // Always fetch latest agency_bank_details, recycled_items, and live leads directly from MongoDB
+    try {
+      const [freshBankDetails, freshLeads, freshRecycled] = await Promise.all([
+        AgencyBankDetailModel.find({}).lean(),
+        mongoose.connection.readyState === 1 ? LeadModel.find({}).sort({ created_at: -1 }).lean() : Promise.resolve(null),
+        mongoose.connection.readyState === 1 ? RecycleBinModel.find({}).lean() : Promise.resolve(null)
+      ]);
       if (Array.isArray(freshBankDetails) && freshBankDetails.length > 0) {
         (dbStore.data as any).agency_bank_details = freshBankDetails;
         (dbStore.data as any).bank_details = freshBankDetails;
+      }
+      if (Array.isArray(freshRecycled)) {
+        (dbStore.data as any).recycled_items = freshRecycled;
+      }
+      if (Array.isArray(freshLeads)) {
+        const recycledLeadIds = new Set<string>();
+        const recycledSource = Array.isArray(freshRecycled)
+          ? freshRecycled
+          : (Array.isArray((dbStore.data as any).recycled_items) ? (dbStore.data as any).recycled_items : []);
+        recycledSource.forEach((r: any) => {
+          const cat = String(r?.category || r?.type || '').toLowerCase();
+          if (cat.includes('lead')) {
+            [r.id, r.lead_number, r.originalData?.id, r.originalData?.lead_number]
+              .map((v: any) => String(v || '').trim().toLowerCase())
+              .filter(Boolean)
+              .forEach((v: string) => recycledLeadIds.add(v));
+          }
+        });
+        dbStore.data.leads = freshLeads.filter((l: any) => {
+          if (!l || typeof l !== 'object') return false;
+          if (l.is_test === true || l.is_demo === true || l.is_dummy === true || l.test_record === true) return false;
+          const lid = String(l.id || '').trim().toLowerCase();
+          const lnum = String(l.lead_number || '').trim().toLowerCase();
+          if (lid && recycledLeadIds.has(lid)) return false;
+          if (lnum && recycledLeadIds.has(lnum)) return false;
+          return true;
+        }) as any;
       }
     } catch (_e) {}
 
@@ -474,6 +547,12 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
           }
           if (Array.isArray(mongoData.users) && mongoData.users.length > 0) {
             dbStore.data.users = mongoData.users as any;
+          }
+          if (Array.isArray(mongoData.customers)) {
+            dbStore.data.customers = mongoData.customers as any;
+          }
+          if (Array.isArray(mongoData.leads)) {
+            dbStore.data.leads = mongoData.leads as any;
           }
           if (Array.isArray(mongoData.developers) && mongoData.developers.length > 0) {
             (dbStore.data as any).developers = mongoData.developers as any;
@@ -536,6 +615,9 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
           if (Array.isArray(mongoData.matching_requests)) {
             (dbStore.data as any).matching_requests = mongoData.matching_requests as any;
           }
+          if (Array.isArray(mongoData.recycled_items)) {
+            (dbStore.data as any).recycled_items = mongoData.recycled_items as any;
+          }
           lastAtlasBackgroundSync = Date.now();
         }
       }).catch(() => {}).finally(() => {
@@ -565,6 +647,18 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
   if (mongoData && Array.isArray(mongoData.properties) && mongoData.properties.length > 0) {
     dbStore.data.properties = mongoData.properties as any;
     data.properties = mongoData.properties as any;
+  }
+  if (mongoData && Array.isArray(mongoData.customers)) {
+    dbStore.data.customers = mongoData.customers as any;
+    data.customers = mongoData.customers as any;
+  }
+  if (mongoData && Array.isArray(mongoData.leads)) {
+    dbStore.data.leads = mongoData.leads as any;
+    data.leads = mongoData.leads as any;
+  }
+  if (mongoData && Array.isArray(mongoData.recycled_items)) {
+    (dbStore.data as any).recycled_items = mongoData.recycled_items as any;
+    (data as any).recycled_items = mongoData.recycled_items as any;
   }
   if (mongoData && Array.isArray(mongoData.agency_bank_details)) {
     (dbStore.data as any).agency_bank_details = mongoData.agency_bank_details;
@@ -602,7 +696,73 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
 
     if (Array.isArray(payload.leads)) {
       const incomingLeads = payload.leads.filter((l: any) => !isTestRecord(l));
-      dbStore.data.leads = incomingLeads;
+      if (payload._allowFullReset === true) {
+        dbStore.data.leads = incomingLeads;
+      } else {
+        // Non-destructive merge: preserve concurrent website/MongoDB leads missing from older client snapshots
+        const explicitDeleteIds = new Set<string>();
+        if (Array.isArray(payload.deleted_lead_ids)) {
+          payload.deleted_lead_ids.forEach((v: any) => {
+            const s = String(v || '').trim().toLowerCase();
+            if (s) explicitDeleteIds.add(s);
+          });
+        }
+        const recListForLeads = Array.isArray(payload.recycled_items)
+          ? payload.recycled_items
+          : (Array.isArray((dbStore.data as any).recycled_items) ? (dbStore.data as any).recycled_items : []);
+        recListForLeads.forEach((r: any) => {
+          const cat = String(r?.category || r?.type || '').toLowerCase();
+          if (cat.includes('lead')) {
+            [r.id, r.lead_number, r.originalData?.id, r.originalData?.lead_number]
+              .map((v: any) => String(v || '').trim().toLowerCase())
+              .filter(Boolean)
+              .forEach((v: string) => explicitDeleteIds.add(v));
+          }
+        });
+
+        let baseLeads: any[] = Array.isArray(dbStore.data.leads) ? [...dbStore.data.leads] : [];
+        if (mongoose.connection.readyState === 1) {
+          try {
+            const dbLeads = await LeadModel.find({}).lean();
+            if (Array.isArray(dbLeads) && dbLeads.length > 0) {
+              baseLeads = dbLeads;
+            }
+          } catch (_e) {}
+        }
+
+        const mergedByKey = new Map<string, any>();
+        const getLeadMergeKey = (l: any): string =>
+          String(l?.lead_number || l?.id || '').trim().toUpperCase();
+
+        baseLeads.forEach((l: any) => {
+          if (!l || isTestRecord(l)) return;
+          const lid = String(l.id || '').trim().toLowerCase();
+          const lnum = String(l.lead_number || '').trim().toLowerCase();
+          if ((lid && explicitDeleteIds.has(lid)) || (lnum && explicitDeleteIds.has(lnum))) return;
+          const k = getLeadMergeKey(l);
+          if (k) mergedByKey.set(k, l);
+        });
+
+        incomingLeads.forEach((l: any) => {
+          const lid = String(l.id || '').trim().toLowerCase();
+          const lnum = String(l.lead_number || '').trim().toLowerCase();
+          if ((lid && explicitDeleteIds.has(lid)) || (lnum && explicitDeleteIds.has(lnum))) return;
+          const k = getLeadMergeKey(l);
+          if (k) {
+            const prev = mergedByKey.get(k);
+            mergedByKey.set(k, prev ? { ...prev, ...l } : l);
+          }
+        });
+
+        const mergedLeads = Array.from(mergedByKey.values()).sort((a: any, b: any) => {
+          const ta = new Date(a?.updated_at || a?.created_at || 0).getTime() || 0;
+          const tb = new Date(b?.updated_at || b?.created_at || 0).getTime() || 0;
+          return tb - ta;
+        });
+
+        dbStore.data.leads = mergedLeads;
+        payload.leads = incomingLeads;
+      }
     }
     if (Array.isArray(payload.properties)) dbStore.data.properties = payload.properties;
     if (Array.isArray(payload.customers)) {
@@ -659,10 +819,12 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
       (dbStore.data as any).recycled_items = payload.recycled_items;
       const recPropSet = new Set<string>();
       const recCustSet = new Set<string>();
+      const recLeadSet = new Set<string>();
       const recVisitSet = new Set<string>();
       const recDevSet = new Set<string>();
       payload.recycled_items.forEach((r: any) => {
         const orig = r.originalData || {};
+        const catLow = String(r.category || '').toLowerCase();
         if (r.category === 'Developer') {
           if (r.id) recDevSet.add(String(r.id).toLowerCase());
           if (orig.id) recDevSet.add(String(orig.id).toLowerCase());
@@ -673,6 +835,12 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
           if (orig.property_code) recPropSet.add(String(orig.property_code).toLowerCase());
           if (orig.code) recPropSet.add(String(orig.code).toLowerCase());
           if (orig.id) recPropSet.add(String(orig.id).toLowerCase());
+        }
+        if (catLow.includes('lead')) {
+          if (r.id) recLeadSet.add(String(r.id).toLowerCase());
+          if (r.lead_number) recLeadSet.add(String(r.lead_number).toLowerCase());
+          if (orig.id) recLeadSet.add(String(orig.id).toLowerCase());
+          if (orig.lead_number) recLeadSet.add(String(orig.lead_number).toLowerCase());
         }
         if (r.category === 'Customer') {
           if (r.id) recCustSet.add(String(r.id).toLowerCase());
@@ -710,6 +878,13 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
           const pCode = String(p.property_code || p.code || '').toLowerCase();
           const pId = String(p.id || p._id || '').toLowerCase();
           return !recPropSet.has(pCode) && !recPropSet.has(pId);
+        });
+      }
+      if (Array.isArray(dbStore.data.leads) && recLeadSet.size > 0) {
+        dbStore.data.leads = dbStore.data.leads.filter((l: any) => {
+          const lNum = String(l.lead_number || '').toLowerCase();
+          const lId = String(l.id || l._id || '').toLowerCase();
+          return !recLeadSet.has(lNum) && !recLeadSet.has(lId);
         });
       }
       if (Array.isArray(dbStore.data.customers)) {

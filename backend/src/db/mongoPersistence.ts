@@ -100,6 +100,7 @@ export const CounterModel = mongoose.models.Counter || mongoose.model('Counter',
 
 export type SequenceType =
   | 'customer'
+  | 'lead'
   | 'matching'
   | 'visit'
   | 'invoice'
@@ -115,6 +116,7 @@ export type SequenceType =
 
 const SEQUENCE_PREFIX_MAP: Record<SequenceType, string> = {
   customer: 'SRM-CUS',
+  lead: 'SRM-LEAD',
   matching: 'SRM-MAT',
   visit: 'SRM-VS',
   invoice: 'SRM-INV',
@@ -169,6 +171,18 @@ export function computeMaxSequencesFromData(data: any): Partial<Record<SequenceT
     const cat = String(r?.category || r?.type || '').toLowerCase();
     if (!cat || cat.includes('customer')) {
       checkRecycled(r, 'customer', cusRegex, ['id', 'customer_number', 'customerNumber', 'customerId'], 10000);
+    }
+  }
+
+  // Lead
+  const leadRegex = /(?:SRM-LEAD-(?:20\d{2}-)?|LEAD-)(\d+)/i;
+  for (const l of (Array.isArray(data.leads) ? data.leads : [])) {
+    bump('lead', parseSeqNumber(l?.lead_number || l?.id, leadRegex, 100000));
+  }
+  for (const r of recycled) {
+    const cat = String(r?.category || r?.type || '').toLowerCase();
+    if (!cat || cat.includes('lead')) {
+      checkRecycled(r, 'lead', leadRegex, ['id', 'lead_number'], 100000);
     }
   }
 
@@ -614,15 +628,57 @@ export async function syncToMongoDB(data: any) {
       }
       await syncCollection(CustomerModel, data.customers);
     }
-    if (Array.isArray(data.leads)) {
-      if (data.leads.length === 0) {
-        await LeadModel.deleteMany({});
+    if (Array.isArray(data.recycled_items)) {
+      if (data.recycled_items.length === 0) {
+        await RecycleBinModel.deleteMany({});
       } else {
-        const activeLeadNums = data.leads.map((l: any) => String(l.lead_number || l.id || '')).filter(Boolean);
-        await LeadModel.deleteMany({
-          lead_number: { $nin: activeLeadNums },
-          id: { $nin: activeLeadNums }
-        }).catch(() => {});
+        const currentIds = data.recycled_items.map((r: any) => String(r.id)).filter(Boolean);
+        await RecycleBinModel.deleteMany({ id: { $nin: currentIds } });
+        await syncCollection(RecycleBinModel, data.recycled_items);
+      }
+    }
+
+    if (Array.isArray(data.leads)) {
+      if (data._allowFullReset === true) {
+        if (data.leads.length === 0) {
+          await LeadModel.deleteMany({});
+        } else {
+          const activeLeadNums = data.leads.map((l: any) => String(l.lead_number || l.id || '')).filter(Boolean);
+          await LeadModel.deleteMany({
+            lead_number: { $nin: activeLeadNums },
+            id: { $nin: activeLeadNums }
+          }).catch(() => {});
+        }
+      } else {
+        // Non-destructive sync: only delete explicitly removed/graduated/recycled leads,
+        // so stale browser tabs never wipe concurrent website/CRM leads.
+        const explicitDeleteIds = new Set<string>();
+        if (Array.isArray(data.deleted_lead_ids)) {
+          data.deleted_lead_ids.forEach((v: any) => {
+            const s = String(v || '').trim();
+            if (s) explicitDeleteIds.add(s);
+          });
+        }
+        if (Array.isArray(data.recycled_items)) {
+          data.recycled_items.forEach((r: any) => {
+            const cat = String(r?.category || r?.type || '').toLowerCase();
+            if (cat.includes('lead')) {
+              [r.id, r.lead_number, r.originalData?.id, r.originalData?.lead_number]
+                .map((x: any) => String(x || '').trim())
+                .filter(Boolean)
+                .forEach(s => explicitDeleteIds.add(s));
+            }
+          });
+        }
+        if (explicitDeleteIds.size > 0) {
+          const delArr = Array.from(explicitDeleteIds);
+          await LeadModel.deleteMany({
+            $or: [
+              { id: { $in: delArr } },
+              { lead_number: { $in: delArr } }
+            ]
+          }).catch(() => {});
+        }
       }
       await syncCollection(LeadModel, data.leads);
     }
@@ -860,15 +916,6 @@ export async function syncToMongoDB(data: any) {
         await syncCollection(FileModel, data.files);
       }
     }
-    if (Array.isArray(data.recycled_items)) {
-      if (data.recycled_items.length === 0) {
-        await RecycleBinModel.deleteMany({});
-      } else {
-        const currentIds = data.recycled_items.map((r: any) => String(r.id)).filter(Boolean);
-        await RecycleBinModel.deleteMany({ id: { $nin: currentIds } });
-        await syncCollection(RecycleBinModel, data.recycled_items);
-      }
-    }
 
     await syncCountersFromData(data);
 
@@ -977,8 +1024,32 @@ export async function loadDataFromMongoDB() {
       return false;
     };
 
+    const recycledLeadIds = new Set<string>();
+    (mongoRecycledItems || []).forEach((r: any) => {
+      const cat = String(r?.category || r?.type || '').toLowerCase();
+      if (cat.includes('lead')) {
+        [r.id, r.lead_number, r.originalData?.id, r.originalData?.lead_number]
+          .map((v: any) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+          .forEach((v: string) => recycledLeadIds.add(v));
+      }
+    });
+
     const sanitizedCustomers = mongoCustomers.filter(c => !isTestRecord(c));
-    const sanitizedLeads = mongoLeads.filter(l => !isTestRecord(l));
+    const sanitizedLeads = mongoLeads
+      .filter(l => {
+        if (isTestRecord(l)) return false;
+        const lid = String(l.id || '').trim().toLowerCase();
+        const lnum = String(l.lead_number || '').trim().toLowerCase();
+        if (lid && recycledLeadIds.has(lid)) return false;
+        if (lnum && recycledLeadIds.has(lnum)) return false;
+        return true;
+      })
+      .sort((a: any, b: any) => {
+        const ta = new Date(a?.updated_at || a?.created_at || 0).getTime() || 0;
+        const tb = new Date(b?.updated_at || b?.created_at || 0).getTime() || 0;
+        return tb - ta;
+      });
 
     // Dynamically delete corrupted/flagged test customer records by their database identifiers
     if (mongoCustomers.length > sanitizedCustomers.length) {

@@ -7,6 +7,113 @@ const cleanExecutiveName = (val?: string): string => {
   return str.split(/\s+[—\-]\s+/)[0].trim();
 };
 
+export const getLocalTodayDateStr = (): string => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+export const normalizeLeadDispCode = (raw?: any): string => {
+  const val = String(raw || '').trim().toUpperCase().replace(/[\s\-]+/g, '_');
+  if (!val) return '';
+  if (val.includes('CALL_BACK') || val.includes('CALLBACK')) return 'CALL_BACK_LATER';
+  if (val.includes('NO_RESPONSE') || val.includes('UNANSWERED') || val === 'NO_ANSWER') return 'NO_RESPONSE';
+  if (val.includes('NOT_INTERESTED')) return 'NOT_INTERESTED';
+  if (val.includes('PENDING_CALL')) return 'PENDING_CALL';
+  if (val === 'CONNECTED_INTERESTED' || val === 'INTERESTED') return val;
+  return val;
+};
+
+export const resolveLeadDispositionUpdate = (
+  rawDisposition?: string,
+  followupDate?: string,
+  followupTime?: string,
+  followupRemarks?: string,
+  existingNextFollowup?: string,
+  customNextAction?: string
+) => {
+  const disp = normalizeLeadDispCode(rawDisposition) || 'QUALIFICATION_DRAFT';
+
+  const defaultNextActionMap: Record<string, string> = {
+    CALL_BACK_LATER: 'Callback Scheduled',
+    NO_RESPONSE: 'Retry Call',
+    NOT_INTERESTED: 'Nurture / Re-engage',
+    PENDING_CALL: 'Call Lead',
+    CONNECTED_INTERESTED: 'Complete Qualification (Steps 3-9)',
+    INTERESTED: 'Complete Qualification (Steps 3-9)',
+    QUALIFICATION_DRAFT: 'Resume Qualification'
+  };
+
+  const hasFollowupWindow = ['CALL_BACK_LATER', 'NO_RESPONSE', 'PENDING_CALL'].includes(disp);
+  let nextFollowupStr = existingNextFollowup || '';
+  if (hasFollowupWindow) {
+    if (followupDate && String(followupDate).trim()) {
+      const cleanDate = String(followupDate).trim().slice(0, 10);
+      const cleanTime = (followupTime && String(followupTime).trim()) || '11:00';
+      nextFollowupStr = `${cleanDate}T${cleanTime}`;
+    }
+  } else if (followupDate && String(followupDate).trim() && customNextAction) {
+    const cleanDate = String(followupDate).trim().slice(0, 10);
+    const cleanTime = (followupTime && String(followupTime).trim()) || '11:00';
+    nextFollowupStr = `${cleanDate}T${cleanTime}`;
+  }
+
+  return {
+    lead_status: disp,
+    call_disposition: disp,
+    status: disp === 'QUALIFICATION_DRAFT' ? 'DRAFT' : disp,
+    next_followup: nextFollowupStr || undefined,
+    next_followup_time: hasFollowupWindow ? ((followupTime && String(followupTime).trim()) || '11:00') : undefined,
+    next_action: (customNextAction && customNextAction.trim()) || defaultNextActionMap[disp] || 'Contact Customer',
+    followup_remarks: (followupRemarks && String(followupRemarks).trim()) || ''
+  };
+};
+
+export const matchesLeadInboxTab = (l: any, tabId: string, todayStr: string = getLocalTodayDateStr()): boolean => {
+  if (!l) return false;
+  const st = normalizeLeadDispCode(l.lead_status);
+  const disp = normalizeLeadDispCode(l.call_disposition);
+  const nf = String(l.next_followup || '').trim();
+  const isToday = Boolean(nf && nf.startsWith(todayStr));
+  const nfDate = nf ? nf.slice(0, 10) : '';
+  const isOverdue = Boolean(nf && !isToday && (nfDate < todayStr || (!isNaN(new Date(nf).getTime()) && new Date(nf) < new Date())));
+
+  switch (tabId) {
+    case 'unassigned':
+      return !l.assigned_employee_id || l.assigned_employee_id === 'Unassigned';
+    case 'my_leads':
+      return l.assigned_employee_id === 'USR-01' || Boolean(l.assigned_employee_name?.includes('Avishek'));
+    case 'today_followups':
+      return isToday;
+    case 'overdue_followups':
+      return isOverdue;
+    case 'nurture':
+      return st === 'NURTURE' || st === 'RECYCLE';
+    case 'interested':
+      return ['INTERESTED', 'CONNECTED_INTERESTED'].includes(st) || ['INTERESTED', 'CONNECTED_INTERESTED'].includes(disp);
+    case 'not_interested':
+      return st === 'NOT_INTERESTED' || disp === 'NOT_INTERESTED';
+    case 'no_response':
+      return st === 'NO_RESPONSE' || disp === 'NO_RESPONSE';
+    case 'call_back_later':
+      return st === 'CALL_BACK_LATER' || disp === 'CALL_BACK_LATER';
+    case 'matching':
+      return ['MATCHING_PENDING', 'MATCHING_DONE'].includes(st);
+    case 'pending_call':
+      return st === 'PENDING_CALL' || disp === 'PENDING_CALL';
+    case 'visit':
+      return ['VISIT_PLANNED', 'VISIT_COMPLETED'].includes(st);
+    case 'converted':
+      return ['CONVERTED', 'BOOKING_PROCESS'].includes(st);
+    case 'lost_closed':
+      return ['LOST', 'CANCELLED'].includes(st);
+    default:
+      return true;
+  }
+};
+
 interface LeadManagementViewProps {
   isLight: boolean;
   windowWidth: number;
@@ -39,9 +146,14 @@ interface LeadManagementViewProps {
   handleOpenLeadModal?: () => void;
   isSuperAdmin?: boolean;
   setLeadsList?: React.Dispatch<React.SetStateAction<any[]>>;
+  setCustomers?: React.Dispatch<React.SetStateAction<any[]>>;
   onRecycleItem?: (itemData: any) => void;
   recycledItems?: any[];
   syncAllToMongoDB?: (overrideData?: any) => Promise<void>;
+  scheduledVisits?: any[];
+  visitPlans?: any[];
+  projectVisitAgreements?: any[];
+  bookings?: any[];
 }
 
 export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
@@ -52,9 +164,14 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
   setShowLeadModal,
   leadsList = [],
   setLeadsList,
+  setCustomers,
   onRecycleItem,
   recycledItems = [],
   syncAllToMongoDB,
+  scheduledVisits = [],
+  visitPlans = [],
+  projectVisitAgreements = [],
+  bookings = [],
   isSuperAdmin = false,
   leadInboxTab,
   setLeadInboxTab,
@@ -97,6 +214,336 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
     return uniqueLeadsList.filter((l: any) => !(l.last_completed_step >= 9 || l.lead_status === 'MATCHING_PENDING' || l.lead_status === 'MATCHING_DONE'));
   }, [uniqueLeadsList]);
 
+  // DYNAMIC LEAD SOURCE PERFORMANCE & CONVERSION ANALYTICS (LIVE FROM LEADS, CUSTOMERS, VISITS & BOOKINGS)
+  const leadSourceAnalytics = React.useMemo(() => {
+    const CHANNELS = ['Facebook', 'Google Ads', 'Website', '99acres', 'Referral', 'Others'] as const;
+    type Channel = typeof CHANNELS[number];
+
+    const normalizeSourceChannel = (rawSource?: string): Channel => {
+      const s = String(rawSource || '').trim().toLowerCase();
+      if (!s) return 'Others';
+      if (s.includes('facebook') || s.includes('meta') || s.includes('instagram') || s === 'fb') return 'Facebook';
+      if (s.includes('google') || s.includes('adwords') || s.includes('gads')) return 'Google Ads';
+      if (s.includes('website') || s === 'web' || s.includes('web portal') || s.includes('swaramayi.com')) return 'Website';
+      if (s.includes('99acres') || s.includes('99acrs') || s.includes('99 acres')) return '99acres';
+      if (s.includes('referral') || s.includes('partner') || s.includes('developer')) return 'Referral';
+      return 'Others';
+    };
+
+    const normalizePhone10 = (val: any): string => {
+      const digits = String(val || '').replace(/\D/g, '');
+      return digits.length >= 10 ? digits.slice(-10) : digits;
+    };
+
+    const normalizeId = (val: any): string => String(val || '').trim().toLowerCase();
+
+    const stats: Record<Channel, { src: Channel; total: number; interested: number; visits: number; bookings: number; subSources: Set<string> }> = {
+      'Facebook': { src: 'Facebook', total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() },
+      'Google Ads': { src: 'Google Ads', total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() },
+      'Website': { src: 'Website', total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() },
+      '99acres': { src: '99acres', total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() },
+      'Referral': { src: 'Referral', total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() },
+      'Others': { src: 'Others', total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() }
+    };
+
+    // Build lookup maps to resolve any customer/visit/booking back to its Lead Source channel
+    const sourceByCustNum = new Map<string, Channel>();
+    const sourceByPhone = new Map<string, Channel>();
+    const sourceByName = new Map<string, Channel>();
+    const custMapByNum = new Map<string, any>();
+    const custMapByPhone = new Map<string, any>();
+
+    (customers || []).forEach((c: any) => {
+      const cNum = normalizeId(c.customer_number || c.customer_id || c.customerNumber);
+      const cMob = normalizePhone10(c.mobile || c.phone);
+      if (cNum) custMapByNum.set(cNum, c);
+      if (cMob && cMob.length >= 7) custMapByPhone.set(cMob, c);
+    });
+
+    const combinedLeads: any[] = [];
+    const seenNum = new Set<string>();
+    const seenMob = new Set<string>();
+    const seenName = new Set<string>();
+
+    uniqueLeadsList.forEach((l: any) => {
+      const cNum = normalizeId(l.customer_number || l.customer_id);
+      const cMob = normalizePhone10(l.mobile || l.phone || l.customer_mobile);
+      const cName = normalizeId(l.customer_name || l.full_name || l.name);
+      const linkedCust = (cNum && custMapByNum.get(cNum)) || (cMob && custMapByPhone.get(cMob));
+
+      const rawSrc = l.source || l.lead_source || linkedCust?.lead_source || linkedCust?.source || '';
+      const channel = normalizeSourceChannel(rawSrc);
+
+      if (cNum) { seenNum.add(cNum); sourceByCustNum.set(cNum, channel); }
+      if (cMob && cMob.length >= 7) { seenMob.add(cMob); sourceByPhone.set(cMob, channel); }
+      if (cName && cName.length > 2) { seenName.add(cName); sourceByName.set(cName, channel); }
+
+      combinedLeads.push({ ...l, _rawSrc: rawSrc, _channel: channel, _linkedCust: linkedCust });
+    });
+
+    (customers || []).forEach((c: any) => {
+      const cNum = normalizeId(c.customer_number || c.customer_id || c.customerNumber);
+      const cMob = normalizePhone10(c.mobile || c.phone);
+      const cName = normalizeId(c.full_name || c.name);
+      if ((cNum && seenNum.has(cNum)) || (cMob && cMob.length >= 7 && seenMob.has(cMob)) || (!cNum && !cMob && cName && seenName.has(cName))) {
+        return;
+      }
+      const rawSrc = c.lead_source || c.source || '';
+      const channel = normalizeSourceChannel(rawSrc);
+      if (cNum) { seenNum.add(cNum); sourceByCustNum.set(cNum, channel); }
+      if (cMob && cMob.length >= 7) { seenMob.add(cMob); sourceByPhone.set(cMob, channel); }
+      if (cName && cName.length > 2) { seenName.add(cName); sourceByName.set(cName, channel); }
+
+      combinedLeads.push({ ...c, _rawSrc: rawSrc, _channel: channel, _linkedCust: c });
+    });
+
+    const resolveChannelForRecord = (rec: any): Channel => {
+      const cNum = normalizeId(rec?.customer_number || rec?.customerNumber || rec?.customerId || rec?.customer_id);
+      const cMob = normalizePhone10(rec?.customer_mobile || rec?.customerMobile || rec?.mobile || rec?.phone);
+      const cName = normalizeId(rec?.customer_name || rec?.customerName || rec?.full_name || rec?.name);
+      if (cNum && sourceByCustNum.has(cNum)) return sourceByCustNum.get(cNum)!;
+      if (cMob && cMob.length >= 7 && sourceByPhone.has(cMob)) return sourceByPhone.get(cMob)!;
+      if (cName && sourceByName.has(cName)) return sourceByName.get(cName)!;
+      if (rec?.source || rec?.lead_source || rec?.leadSource) {
+        return normalizeSourceChannel(rec.source || rec.lead_source || rec.leadSource);
+      }
+      return 'Others';
+    };
+
+    const completedVisitCustKeys = new Set<string>();
+    const activeBookedCustKeys = new Set<string>();
+
+    const getEntityKey = (rec: any): string => {
+      const cNum = normalizeId(rec?.customer_number || rec?.customerNumber || rec?.customerId || rec?.customer_id);
+      if (cNum) return `num:${cNum}`;
+      const cMob = normalizePhone10(rec?.customer_mobile || rec?.customerMobile || rec?.mobile || rec?.phone);
+      if (cMob && cMob.length >= 7) return `mob:${cMob}`;
+      const cName = normalizeId(rec?.customer_name || rec?.customerName || rec?.full_name || rec?.name);
+      return cName ? `name:${cName}` : '';
+    };
+
+    // Count completed site visits (deduped across scheduledVisits, visitPlans, projectVisitAgreements)
+    const seenVisitKeys = new Set<string>();
+    const recordVisit = (v: any, forceCompleted: boolean = false) => {
+      if (!v) return;
+      const st = String(v.status || v.visit_status || '').toUpperCase();
+      if (st === 'CANCELLED' || st === 'DELETED') return;
+      const isDone =
+        forceCompleted ||
+        ['VISIT_DONE', 'OTP_VERIFIED', 'VERIFIED_CHECKIN', 'COMPLETED', 'VISIT_COMPLETED', 'RATED'].includes(st) ||
+        v.otpVerified === true ||
+        v.checkedIn === true ||
+        v.feedback === true ||
+        (Array.isArray(v.stops) && v.stops.some((s: any) => s.otpVerified || ['VISIT_COMPLETED', 'COMPLETED', 'VISIT_DONE'].includes(String(s.status || '').toUpperCase())));
+      if (!isDone) return;
+
+      const custKey = getEntityKey(v);
+      const visitDate = String(v.visitDate || v.date || v.created_at || '').slice(0, 10);
+      const proj = normalizeId(v.propertyCode || v.propertyTitle || v.projectTitle || v.projectName || '');
+      const dedupKey = v.pvaId
+        ? `pva:${String(v.pvaId).toLowerCase()}`
+        : (custKey ? `${custKey}|${visitDate}|${proj}` : String(v.id || v.visitId || Math.random()));
+
+      if (seenVisitKeys.has(dedupKey)) return;
+      seenVisitKeys.add(dedupKey);
+      if (custKey) completedVisitCustKeys.add(custKey);
+
+      const ch = resolveChannelForRecord(v);
+      stats[ch].visits += 1;
+    };
+
+    (projectVisitAgreements || []).forEach((pva: any) => recordVisit(pva, true));
+    (scheduledVisits || []).forEach((v: any) => recordVisit(v, false));
+    (visitPlans || []).forEach((vp: any) => recordVisit(vp, false));
+
+    // Count confirmed bookings (deduped by booking_code/id)
+    const seenBookingIds = new Set<string>();
+    (bookings || []).forEach((b: any) => {
+      if (!b) return;
+      const st = String(b.status || b.booking_status || '').toUpperCase();
+      if (st === 'CANCELLED' || st === 'DELETED' || st === 'REJECTED') return;
+      const bKey = String(b.booking_code || b.id || '').trim().toLowerCase() || `${getEntityKey(b)}|${b.property_code || ''}`;
+      if (seenBookingIds.has(bKey)) return;
+      seenBookingIds.add(bKey);
+      const custKey = getEntityKey(b);
+      if (custKey) activeBookedCustKeys.add(custKey);
+
+      const ch = resolveChannelForRecord(b);
+      stats[ch].bookings += 1;
+    });
+
+    // Count Total Ingested Leads & Interested Leads
+    combinedLeads.forEach((l: any) => {
+      const ch: Channel = l._channel;
+      stats[ch].total += 1;
+      if (ch === 'Others' && l._rawSrc && String(l._rawSrc).trim()) {
+        stats[ch].subSources.add(String(l._rawSrc).trim());
+      }
+
+      const st = String(l.lead_status || l.status || l._linkedCust?.status || '').toUpperCase();
+      const disp = String(l.call_disposition || '').toUpperCase();
+      const step = Number(l.last_completed_step || 0);
+      const eKey = getEntityKey(l);
+      const hasProgressed = (eKey && (completedVisitCustKeys.has(eKey) || activeBookedCustKeys.has(eKey))) || !!l._linkedCust;
+      const isExplicitNotInterested = ['NOT_INTERESTED', 'LOST', 'CANCELLED'].includes(st) || disp === 'NOT_INTERESTED';
+
+      const isInterested =
+        !isExplicitNotInterested &&
+        (
+          ['INTERESTED', 'CONNECTED_INTERESTED', 'MATCHING_PENDING', 'MATCHING_DONE', 'VISIT_PLANNED', 'VISIT_COMPLETED', 'CONVERTED', 'BOOKING_PROCESS', 'QUALIFIED'].includes(st) ||
+          ['INTERESTED', 'CONNECTED_INTERESTED'].includes(disp) ||
+          step >= 3 ||
+          hasProgressed
+        );
+
+      if (isInterested) {
+        stats[ch].interested += 1;
+      }
+    });
+
+    const rows = CHANNELS.map(ch => {
+      const s = stats[ch];
+      const pct = s.total > 0
+        ? `${((s.bookings / s.total) * 100).toFixed(1)}%`
+        : (s.bookings > 0 ? '100.0%' : '0.0%');
+      return {
+        src: ch,
+        subLabel: ch === 'Others' && s.subSources.size > 0 ? Array.from(s.subSources).slice(0, 4).join(', ') : '',
+        total: s.total,
+        interested: s.interested,
+        visits: s.visits,
+        bookings: s.bookings,
+        pct
+      };
+    });
+
+    const totals = rows.reduce(
+      (acc, r) => ({
+        total: acc.total + r.total,
+        interested: acc.interested + r.interested,
+        visits: acc.visits + r.visits,
+        bookings: acc.bookings + r.bookings
+      }),
+      { total: 0, interested: 0, visits: 0, bookings: 0 }
+    );
+    const totalPct = totals.total > 0
+      ? `${((totals.bookings / totals.total) * 100).toFixed(1)}%`
+      : (totals.bookings > 0 ? '100.0%' : '0.0%');
+
+    return { rows, totals: { ...totals, pct: totalPct } };
+  }, [uniqueLeadsList, customers, scheduledVisits, visitPlans, projectVisitAgreements, bookings]);
+
+  // CALL LOG & DISPOSITION MODAL STATE (SELF-CONTAINED IN LEAD MANAGEMENT)
+  const [callLogModal, setCallLogModal] = React.useState<{
+    open: boolean;
+    lead: any;
+    disposition: string;
+    nextFollowupDate: string;
+    nextFollowupTime: string;
+    nextAction: string;
+    remarks: string;
+  } | null>(null);
+
+  const openLeadCallLogModal = (lead: any) => {
+    const todayStr = getLocalTodayDateStr();
+    const existingNf = String(lead?.next_followup || '').trim();
+    const parsedDate = existingNf ? existingNf.slice(0, 10) : todayStr;
+    const parsedTime = (existingNf && existingNf.includes('T') ? existingNf.split('T')[1]?.slice(0, 5) : '') || lead?.next_followup_time || '11:00';
+    const currentDisp = normalizeLeadDispCode(lead?.call_disposition || lead?.lead_status);
+    const defaultDisp = currentDisp && currentDisp !== 'QUALIFICATION_DRAFT' ? currentDisp : 'CALL_BACK_LATER';
+
+    setCallLogModal({
+      open: true,
+      lead,
+      disposition: defaultDisp,
+      nextFollowupDate: /^\d{4}-\d{2}-\d{2}$/.test(parsedDate) ? parsedDate : todayStr,
+      nextFollowupTime: parsedTime,
+      nextAction: lead?.next_action && lead.next_action !== 'Contact Customer' ? lead.next_action : '',
+      remarks: lead?.followup_remarks || ''
+    });
+    if (setShowCallDispositionModal) {
+      setShowCallDispositionModal({ open: true, lead });
+    }
+  };
+
+  const handleSaveCallLogDisposition = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!callLogModal || !callLogModal.lead) return;
+    const targetLead = callLogModal.lead;
+    const resolved = resolveLeadDispositionUpdate(
+      callLogModal.disposition,
+      callLogModal.nextFollowupDate,
+      callLogModal.nextFollowupTime,
+      callLogModal.remarks,
+      targetLead.next_followup,
+      callLogModal.nextAction
+    );
+
+    const updatedNoteText = callLogModal.remarks?.trim()
+      ? (targetLead.notes && !String(targetLead.notes).includes(callLogModal.remarks.trim())
+          ? `${targetLead.notes} | ${callLogModal.remarks.trim()}`
+          : (targetLead.notes || callLogModal.remarks.trim()))
+      : targetLead.notes;
+
+    const targetId = targetLead.id;
+    const targetLeadNum = targetLead.lead_number;
+    const targetCustNum = targetLead.customer_number || targetLead.customer_id;
+
+    let nextLeadsSnapshot: any[] = [];
+    let updatedSingleLead: any = null;
+    if (setLeadsList) {
+      nextLeadsSnapshot = (leadsList || []).map((l: any) => {
+        const isMatch =
+          (targetId && l.id === targetId) ||
+          (targetLeadNum && l.lead_number === targetLeadNum) ||
+          (targetCustNum && (l.customer_number === targetCustNum || l.customer_id === targetCustNum));
+        if (!isMatch) return l;
+        updatedSingleLead = {
+          ...l,
+          ...resolved,
+          notes: updatedNoteText,
+          updated_at: new Date().toISOString()
+        };
+        return updatedSingleLead;
+      });
+      setLeadsList(nextLeadsSnapshot);
+    }
+
+    let nextCustomersSnapshot: any[] | undefined;
+    if (setCustomers && targetCustNum) {
+      const nextCusts = (customers || []).map((c: any) => {
+        if (c.customer_number !== targetCustNum && c.customer_id !== targetCustNum) return c;
+        return {
+          ...c,
+          call_disposition: resolved.call_disposition,
+          lead_status: resolved.lead_status,
+          next_followup: resolved.next_followup,
+          next_followup_time: resolved.next_followup_time,
+          next_action: resolved.next_action,
+          followup_remarks: resolved.followup_remarks
+        };
+      });
+      setCustomers(nextCusts);
+      nextCustomersSnapshot = nextCusts;
+    }
+
+    if (syncAllToMongoDB && updatedSingleLead) {
+      await syncAllToMongoDB({
+        leads: [updatedSingleLead],
+        ...(nextCustomersSnapshot ? { customers: nextCustomersSnapshot } : {})
+      });
+    }
+
+    setCallLogModal(null);
+  };
+
+  const localTodayStr = getLocalTodayDateStr();
+
+  const [calendarMonth, setCalendarMonth] = React.useState<{ year: number; month: number }>(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: windowWidth <= 640 ? '12px' : '20px' }}>
       
@@ -134,14 +581,14 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
           <div style={{ display: 'flex', gap: windowWidth <= 640 ? '4px' : '6px', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '10px', overflowX: 'auto', flexWrap: 'nowrap', WebkitOverflowScrolling: 'touch', msOverflowStyle: 'none', scrollbarWidth: 'thin', maxWidth: '100%' }}>
             {[
               { id: 'all', label: 'All Leads', count: activeVaultLeadsList.length, color: '#38bdf8' },
-              { id: 'today_followups', label: "Today's Follow-ups", count: activeVaultLeadsList.filter(l => l.next_followup && l.next_followup.startsWith(new Date().toISOString().split('T')[0])).length, color: '#fbbf24', badgeBg: '#eab308' },
-              { id: 'overdue_followups', label: 'Overdue Follow-ups', count: activeVaultLeadsList.filter(l => l.next_followup && new Date(l.next_followup) < new Date() && !l.next_followup.startsWith(new Date().toISOString().split('T')[0])).length, color: '#ef4444', badgeBg: '#ef4444' },
-              { id: 'interested', label: 'Interested Leads', count: activeVaultLeadsList.filter(l => ['INTERESTED', 'CONNECTED_INTERESTED'].includes(l.lead_status) || ['INTERESTED', 'CONNECTED_INTERESTED'].includes(l.call_disposition)).length, color: '#4ade80' },
-              { id: 'not_interested', label: '❌ Not Interested', count: activeVaultLeadsList.filter(l => l.lead_status === 'NOT_INTERESTED' || l.call_disposition === 'NOT_INTERESTED').length, color: '#ef4444', badgeBg: '#ef4444' },
-              { id: 'no_response', label: '📵 No Response', count: activeVaultLeadsList.filter(l => l.lead_status === 'NO_RESPONSE' || l.call_disposition === 'NO_RESPONSE').length, color: '#eab308', badgeBg: '#eab308' },
-              { id: 'call_back_later', label: '⏳ Call Back Later', count: activeVaultLeadsList.filter(l => l.lead_status === 'CALL_BACK_LATER' || l.call_disposition === 'CALL_BACK_LATER').length, color: '#38bdf8', badgeBg: '#0284c7' },
-              { id: 'matching', label: 'Matching Pending', count: uniqueLeadsList.filter(l => ['MATCHING_PENDING', 'MATCHING_DONE'].includes(l.lead_status)).length, color: '#c084fc' },
-              { id: 'pending_call', label: '📞 Pending Call', count: activeVaultLeadsList.filter(l => l.lead_status === 'PENDING_CALL' || l.call_disposition === 'PENDING_CALL').length, color: '#e056fd', badgeBg: '#a855f7' }
+              { id: 'today_followups', label: "Today's Follow-ups", count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'today_followups', localTodayStr)).length, color: '#fbbf24', badgeBg: '#eab308' },
+              { id: 'overdue_followups', label: 'Overdue Follow-ups', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'overdue_followups', localTodayStr)).length, color: '#ef4444', badgeBg: '#ef4444' },
+              { id: 'interested', label: 'Interested Leads', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'interested', localTodayStr)).length, color: '#4ade80' },
+              { id: 'not_interested', label: '❌ Not Interested', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'not_interested', localTodayStr)).length, color: '#ef4444', badgeBg: '#ef4444' },
+              { id: 'no_response', label: '📵 No Response', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'no_response', localTodayStr)).length, color: '#eab308', badgeBg: '#eab308' },
+              { id: 'call_back_later', label: '⏳ Call Back Later', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'call_back_later', localTodayStr)).length, color: '#38bdf8', badgeBg: '#0284c7' },
+              { id: 'matching', label: 'Matching Pending', count: uniqueLeadsList.filter(l => matchesLeadInboxTab(l, 'matching', localTodayStr)).length, color: '#c084fc' },
+              { id: 'pending_call', label: '📞 Pending Call', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'pending_call', localTodayStr)).length, color: '#e056fd', badgeBg: '#a855f7' }
             ].map(tab => (
               <button
                 key={tab.id}
@@ -220,23 +667,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
           <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: windowWidth <= 640 ? '12px' : '16px', padding: windowWidth <= 640 ? '12px' : '20px', display: 'flex', flexDirection: 'column', gap: windowWidth <= 640 ? '10px' : '14px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', flexDirection: windowWidth <= 640 ? 'column' : 'row', gap: windowWidth <= 640 ? '4px' : '0' }}>
               <h3 style={{ fontSize: windowWidth <= 640 ? '0.9rem' : '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>
-                📋 Central Lead Master Vault ({(leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList).filter(l => {
-                  if (leadInboxTab === 'unassigned') return !l.assigned_employee_id || l.assigned_employee_id === 'Unassigned';
-                  if (leadInboxTab === 'my_leads') return l.assigned_employee_id === 'USR-01' || l.assigned_employee_name?.includes('Avishek');
-                  if (leadInboxTab === 'today_followups') return l.next_followup && l.next_followup.startsWith(new Date().toISOString().split('T')[0]);
-                  if (leadInboxTab === 'overdue_followups') return l.next_followup && new Date(l.next_followup) < new Date() && !l.next_followup.startsWith(new Date().toISOString().split('T')[0]);
-                  if (leadInboxTab === 'nurture') return l.lead_status === 'NURTURE' || l.lead_status === 'RECYCLE';
-                  if (leadInboxTab === 'interested') return ['INTERESTED', 'CONNECTED_INTERESTED'].includes(l.lead_status) || ['INTERESTED', 'CONNECTED_INTERESTED'].includes(l.call_disposition);
-                  if (leadInboxTab === 'not_interested') return l.lead_status === 'NOT_INTERESTED' || l.call_disposition === 'NOT_INTERESTED';
-                  if (leadInboxTab === 'no_response') return l.lead_status === 'NO_RESPONSE' || l.call_disposition === 'NO_RESPONSE';
-                  if (leadInboxTab === 'call_back_later') return l.lead_status === 'CALL_BACK_LATER' || l.call_disposition === 'CALL_BACK_LATER';
-                  if (leadInboxTab === 'matching') return ['MATCHING_PENDING', 'MATCHING_DONE'].includes(l.lead_status);
-                  if (leadInboxTab === 'pending_call') return l.lead_status === 'PENDING_CALL' || l.call_disposition === 'PENDING_CALL';
-                  if (leadInboxTab === 'visit') return ['VISIT_PLANNED', 'VISIT_COMPLETED'].includes(l.lead_status);
-                  if (leadInboxTab === 'converted') return ['CONVERTED', 'BOOKING_PROCESS'].includes(l.lead_status);
-                  if (leadInboxTab === 'lost_closed') return ['LOST', 'CANCELLED'].includes(l.lead_status);
-                  return true;
-                }).filter(l => matchesSearchQuery(l, searchQuery)).length} Leads)
+                📋 Central Lead Master Vault ({(leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList).filter(l => matchesLeadInboxTab(l, leadInboxTab, localTodayStr)).filter(l => leadSourceFilter === 'ALL' || l.source === leadSourceFilter).filter(l => leadPriorityFilter === 'ALL' || l.priority === leadPriorityFilter).filter(l => matchesSearchQuery(l, searchQuery)).length} Leads)
               </h3>
 
               <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8' }}>
@@ -262,17 +693,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                 </thead>
                 <tbody>
                   {(leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList)
-                    .filter(l => {
-                      if (leadInboxTab === 'today_followups') return l.next_followup && l.next_followup.startsWith(new Date().toISOString().split('T')[0]);
-                      if (leadInboxTab === 'overdue_followups') return l.next_followup && new Date(l.next_followup) < new Date() && !l.next_followup.startsWith(new Date().toISOString().split('T')[0]);
-                      if (leadInboxTab === 'interested') return ['INTERESTED', 'CONNECTED_INTERESTED'].includes(l.lead_status) || ['INTERESTED', 'CONNECTED_INTERESTED'].includes(l.call_disposition);
-                      if (leadInboxTab === 'not_interested') return l.lead_status === 'NOT_INTERESTED' || l.call_disposition === 'NOT_INTERESTED';
-                      if (leadInboxTab === 'no_response') return l.lead_status === 'NO_RESPONSE' || l.call_disposition === 'NO_RESPONSE';
-                      if (leadInboxTab === 'call_back_later') return l.lead_status === 'CALL_BACK_LATER' || l.call_disposition === 'CALL_BACK_LATER';
-                      if (leadInboxTab === 'matching') return ['MATCHING_PENDING', 'MATCHING_DONE'].includes(l.lead_status);
-                      if (leadInboxTab === 'pending_call') return l.lead_status === 'PENDING_CALL' || l.call_disposition === 'PENDING_CALL';
-                      return true;
-                    })
+                    .filter(l => matchesLeadInboxTab(l, leadInboxTab, localTodayStr))
                     .filter(l => leadSourceFilter === 'ALL' || l.source === leadSourceFilter)
                     .filter(l => leadPriorityFilter === 'ALL' || l.priority === leadPriorityFilter)
                     .filter(l => matchesSearchQuery(l, searchQuery))
@@ -288,8 +709,8 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                       const custNum = lead.customer_number || lead.customer_id || matchedCust?.customer_number || '';
                       const displayCustName = lead.customer_name || lead.full_name || lead.name || matchedCust?.full_name || matchedCust?.name || 'Website Inquirer';
 
-                      const isOverdue = lead.next_followup && new Date(lead.next_followup) < new Date() && !lead.next_followup.startsWith(new Date().toISOString().split('T')[0]);
-                      const isToday = lead.next_followup && lead.next_followup.startsWith(new Date().toISOString().split('T')[0]);
+                      const isOverdue = matchesLeadInboxTab(lead, 'overdue_followups', localTodayStr);
+                      const isToday = matchesLeadInboxTab(lead, 'today_followups', localTodayStr);
 
                       return (
                         <tr key={lead.id} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', background: isOverdue ? 'rgba(239, 68, 68, 0.05)' : isToday ? 'rgba(234, 179, 8, 0.05)' : 'transparent' }}>
@@ -428,29 +849,11 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                               )}
 
                               <button
-                                onClick={() => setShowCallDispositionModal({ open: true, lead })}
+                                onClick={() => openLeadCallLogModal(lead)}
                                 style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.7rem' }}
                                 title="Log Call Disposition & Schedule Next Action"
                               >
                                 📞 Call Log
-                              </button>
-
-                              <button
-                                onClick={() => setShowLead360Drawer({ open: true, lead, tab: 'OVERVIEW' })}
-                                style={{ background: isLight ? '#ffffff' : '#1e293b', color: '#38bdf8', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.7rem' }}
-                                title="Open 360° Lead Journey Drawer"
-                              >
-                                🎯 360°
-                              </button>
-
-
-
-                              <button
-                                onClick={() => setShowTransferLeadModal({ open: true, lead })}
-                                style={{ background: isLight ? '#ffffff' : '#1e293b', color: '#fbbf24', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.7rem' }}
-                                title="Transfer Lead Ownership"
-                              >
-                                🔄 Transfer
                               </button>
 
                               {isSuperAdmin && setLeadsList && (
@@ -491,47 +894,163 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
       )}
 
       {/* FOLLOW-UP CALENDAR SUB-VIEW */}
-      {leadViewMode === 'calendar' && (
-        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: windowWidth <= 640 ? '12px' : '16px', padding: windowWidth <= 640 ? '12px' : '24px', display: 'flex', flexDirection: 'column', gap: windowWidth <= 640 ? '12px' : '20px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div>
-              <h3 style={{ fontSize: windowWidth <= 640 ? '0.95rem' : '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>📅 INTERACTIVE FOLLOW-UP & CALLBACK CALENDAR</h3>
-              <p style={{ fontSize: windowWidth <= 640 ? '0.72rem' : '0.8rem', color: isLight ? '#64748b' : '#94a3b8' }}>Scheduled callbacks, client meetings, and property site visits for the current month.</p>
+      {leadViewMode === 'calendar' && (() => {
+        const monthDate = new Date(calendarMonth.year, calendarMonth.month, 1);
+        const monthLabel = monthDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+        const daysInMonth = new Date(calendarMonth.year, calendarMonth.month + 1, 0).getDate();
+        const firstDayOfWeek = monthDate.getDay();
+        const monthPrefix = `${calendarMonth.year}-${String(calendarMonth.month + 1).padStart(2, '0')}`;
+
+        const shiftMonth = (delta: number) => {
+          setCalendarMonth(prev => {
+            const d = new Date(prev.year, prev.month + delta, 1);
+            return { year: d.getFullYear(), month: d.getMonth() };
+          });
+        };
+
+        const jumpToTodayMonth = () => {
+          const d = new Date();
+          setCalendarMonth({ year: d.getFullYear(), month: d.getMonth() });
+        };
+
+        const monthScheduledCount = uniqueLeadsList.filter(
+          l => l.next_followup && String(l.next_followup).startsWith(monthPrefix)
+        ).length;
+
+        const formatFollowupTime = (nf?: string, nfTime?: string): string => {
+          const timePart = (nf && nf.includes('T') ? nf.split('T')[1]?.slice(0, 5) : '') || nfTime || '';
+          if (!timePart || !timePart.includes(':')) return '';
+          const [hhStr, mmStr] = timePart.split(':');
+          const hh = parseInt(hhStr, 10);
+          if (isNaN(hh)) return timePart;
+          const period = hh >= 12 ? 'PM' : 'AM';
+          const h12 = hh % 12 === 0 ? 12 : hh % 12;
+          return `${h12}:${mmStr || '00'} ${period}`;
+        };
+
+        return (
+          <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: windowWidth <= 640 ? '12px' : '16px', padding: windowWidth <= 640 ? '12px' : '24px', display: 'flex', flexDirection: 'column', gap: windowWidth <= 640 ? '12px' : '20px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: windowWidth <= 768 ? 'flex-start' : 'center', flexDirection: windowWidth <= 768 ? 'column' : 'row', gap: '12px' }}>
+              <div>
+                <h3 style={{ fontSize: windowWidth <= 640 ? '0.95rem' : '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>
+                  📅 INTERACTIVE FOLLOW-UP & CALLBACK CALENDAR
+                </h3>
+                <p style={{ fontSize: windowWidth <= 640 ? '0.72rem' : '0.8rem', color: isLight ? '#64748b' : '#94a3b8', margin: '4px 0 0 0' }}>
+                  {monthLabel} • <strong style={{ color: '#38bdf8' }}>{monthScheduledCount}</strong> scheduled follow-up{monthScheduledCount === 1 ? '' : 's'} this month (click any card to log call or reschedule)
+                </p>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(-1)}
+                  style={{ background: isLight ? '#f1f5f9' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '6px 10px', borderRadius: '8px', fontWeight: '800', fontSize: '0.76rem', cursor: 'pointer' }}
+                >
+                  ◀ Prev
+                </button>
+                <span style={{ background: 'rgba(2, 132, 199, 0.15)', border: '1px solid #0284c7', color: isLight ? '#0284c7' : '#38bdf8', padding: '6px 12px', borderRadius: '8px', fontWeight: '900', fontSize: '0.8rem', minWidth: '125px', textAlign: 'center' }}>
+                  {monthLabel}
+                </span>
+                <button
+                  type="button"
+                  onClick={jumpToTodayMonth}
+                  style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '6px 10px', borderRadius: '8px', fontWeight: '800', fontSize: '0.76rem', cursor: 'pointer' }}
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(1)}
+                  style={{ background: isLight ? '#f1f5f9' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '6px 10px', borderRadius: '8px', fontWeight: '800', fontSize: '0.76rem', cursor: 'pointer' }}
+                >
+                  Next ▶
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 480 ? 'repeat(2, 1fr)' : windowWidth <= 768 ? 'repeat(4, 1fr)' : 'repeat(7, 1fr)', gap: windowWidth <= 640 ? '6px' : '10px' }}>
+              {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => (
+                <div key={d} style={{ background: isLight ? '#f8fafc' : '#0f172a', color: '#38bdf8', padding: windowWidth <= 640 ? '6px' : '10px', borderRadius: '8px', textAlign: 'center', fontWeight: '900', fontSize: windowWidth <= 640 ? '0.72rem' : '0.8rem' }}>
+                  {d}
+                </div>
+              ))}
+
+              {windowWidth > 768 && Array.from({ length: firstDayOfWeek }, (_, idx) => (
+                <div key={`empty-${idx}`} style={{ background: isLight ? '#f8fafc' : '#0b1329', opacity: 0.45, borderRadius: '10px', minHeight: '90px' }} />
+              ))}
+
+              {Array.from({ length: daysInMonth }, (_, i) => i + 1).map(day => {
+                const dayStr = `${monthPrefix}-${String(day).padStart(2, '0')}`;
+                const isCurrentDay = dayStr === localTodayStr;
+                const isPastDay = dayStr < localTodayStr;
+                const dayLeads = uniqueLeadsList.filter(l => l.next_followup && String(l.next_followup).startsWith(dayStr));
+
+                return (
+                  <div
+                    key={day}
+                    style={{
+                      background: isCurrentDay
+                        ? (isLight ? '#e0f2fe' : 'rgba(2, 132, 199, 0.16)')
+                        : (isLight ? '#f8fafc' : '#0f172a'),
+                      border: isCurrentDay
+                        ? '2px solid #0284c7'
+                        : (dayLeads.length > 0 ? '1px solid #f59e0b' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155')),
+                      borderRadius: '10px',
+                      padding: windowWidth <= 640 ? '6px' : '10px',
+                      minHeight: windowWidth <= 640 ? '65px' : '90px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
+                      <span style={{ fontSize: windowWidth <= 640 ? '0.75rem' : '0.85rem', fontWeight: '900', color: isCurrentDay ? '#38bdf8' : (isLight ? '#0f172a' : '#ffffff') }}>
+                        Day {day}
+                      </span>
+                      {isCurrentDay && (
+                        <span style={{ background: '#0284c7', color: '#ffffff', fontSize: '0.62rem', fontWeight: '900', padding: '1px 6px', borderRadius: '10px' }}>
+                          TODAY
+                        </span>
+                      )}
+                      {!isCurrentDay && dayLeads.length > 0 && (
+                        <span style={{ background: isPastDay ? 'rgba(239, 68, 68, 0.2)' : 'rgba(251, 191, 36, 0.2)', color: isPastDay ? '#ef4444' : '#fbbf24', fontSize: '0.65rem', fontWeight: '900', padding: '1px 6px', borderRadius: '10px' }}>
+                          {dayLeads.length}
+                        </span>
+                      )}
+                    </div>
+
+                    {dayLeads.map((dl, idx) => {
+                      const timeLabel = formatFollowupTime(dl.next_followup, dl.next_followup_time);
+                      return (
+                        <div
+                          key={dl.id || idx}
+                          onClick={() => openLeadCallLogModal(dl)}
+                          style={{
+                            background: isLight ? '#ffffff' : '#1e293b',
+                            border: isPastDay ? '1px solid #ef4444' : '1px solid #0284c7',
+                            borderRadius: '6px',
+                            padding: '5px 7px',
+                            fontSize: '0.7rem',
+                            cursor: 'pointer'
+                          }}
+                          title="Click to update Call Disposition or reschedule Follow-Up"
+                        >
+                          <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {dl.customer_name || dl.name || 'Lead'}
+                          </strong>
+                          <span style={{ color: '#fbbf24', fontWeight: '700', display: 'block', fontSize: '0.66rem' }}>
+                            {timeLabel ? `⏰ ${timeLabel} • ` : ''}{dl.next_action || dl.call_disposition || 'Follow-up'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
             </div>
           </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 480 ? 'repeat(2, 1fr)' : windowWidth <= 768 ? 'repeat(4, 1fr)' : 'repeat(7, 1fr)', gap: windowWidth <= 640 ? '6px' : '10px' }}>
-            {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => (
-              <div key={d} style={{ background: isLight ? '#f8fafc' : '#0f172a', color: '#38bdf8', padding: windowWidth <= 640 ? '6px' : '10px', borderRadius: '8px', textAlign: 'center', fontWeight: '900', fontSize: windowWidth <= 640 ? '0.72rem' : '0.8rem' }}>
-                {d}
-              </div>
-            ))}
-
-            {Array.from({ length: 31 }, (_, i) => i + 1).map(day => {
-              const dayStr = `2026-08-${String(day).padStart(2, '0')}`;
-              const dayLeads = uniqueLeadsList.filter(l => l.next_followup && l.next_followup.startsWith(dayStr));
-
-              return (
-                <div key={day} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: day === 24 || day === 25 ? '2px solid #0284c7' : '1px solid #334155', borderRadius: '10px', padding: windowWidth <= 640 ? '6px' : '10px', minHeight: windowWidth <= 640 ? '65px' : '90px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <span style={{ fontSize: windowWidth <= 640 ? '0.75rem' : '0.85rem', fontWeight: '900', color: day === 24 ? '#38bdf8' : '#ffffff' }}>Day {day}</span>
-
-                  {dayLeads.map((dl, idx) => (
-                    <div
-                      key={idx}
-                      onClick={() => setShowCallDispositionModal({ open: true, lead: dl })}
-                      style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #0284c7', borderRadius: '6px', padding: '4px 6px', fontSize: '0.7rem', cursor: 'pointer' }}
-                    >
-                      <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{dl.customer_name}</strong>
-                      <br />
-                      <span style={{ color: '#fbbf24' }}>{dl.next_action || 'Followup'}</span>
-                    </div>
-                  ))}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* LEAD ANALYTICS & SOURCE PERFORMANCE SUB-VIEW */}
       {leadViewMode === 'analytics' && (
@@ -551,15 +1070,16 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {[
-                    { src: 'Facebook', total: 142, interested: 84, visits: 38, bookings: 12, pct: '8.4%' },
-                    { src: 'Google Ads', total: 98, interested: 62, visits: 29, bookings: 10, pct: '10.2%' },
-                    { src: 'Website', total: 54, interested: 32, visits: 18, bookings: 6, pct: '11.1%' },
-                    { src: 'Walk-in', total: 32, interested: 24, visits: 22, bookings: 8, pct: '25.0%' },
-                    { src: 'Referral', total: 24, interested: 20, visits: 18, bookings: 9, pct: '37.5%' }
-                  ].map((row, idx) => (
+                  {leadSourceAnalytics.rows.map((row, idx) => (
                     <tr key={idx} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                      <td style={{ padding: windowWidth <= 640 ? '8px' : '10px', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>{row.src}</td>
+                      <td style={{ padding: windowWidth <= 640 ? '8px' : '10px', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>
+                        {row.src}
+                        {row.subLabel && (
+                          <div style={{ fontSize: '0.68rem', fontWeight: '600', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>
+                            ({row.subLabel})
+                          </div>
+                        )}
+                      </td>
                       <td style={{ padding: windowWidth <= 640 ? '8px' : '10px', color: '#38bdf8', fontWeight: '800' }}>{row.total}</td>
                       <td style={{ padding: windowWidth <= 640 ? '8px' : '10px', color: '#fbbf24', fontWeight: '800' }}>{row.interested}</td>
                       <td style={{ padding: windowWidth <= 640 ? '8px' : '10px', color: '#c084fc', fontWeight: '800' }}>{row.visits}</td>
@@ -567,6 +1087,14 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                       <td style={{ padding: windowWidth <= 640 ? '8px' : '10px', color: '#4ade80', fontWeight: '900' }}>{row.pct}</td>
                     </tr>
                   ))}
+                  <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', borderTop: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
+                    <td style={{ padding: windowWidth <= 640 ? '8px' : '10px', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>TOTAL (All Sources)</td>
+                    <td style={{ padding: windowWidth <= 640 ? '8px' : '10px', color: '#38bdf8', fontWeight: '900' }}>{leadSourceAnalytics.totals.total}</td>
+                    <td style={{ padding: windowWidth <= 640 ? '8px' : '10px', color: '#fbbf24', fontWeight: '900' }}>{leadSourceAnalytics.totals.interested}</td>
+                    <td style={{ padding: windowWidth <= 640 ? '8px' : '10px', color: '#c084fc', fontWeight: '900' }}>{leadSourceAnalytics.totals.visits}</td>
+                    <td style={{ padding: windowWidth <= 640 ? '8px' : '10px', color: '#4ade80', fontWeight: '900' }}>{leadSourceAnalytics.totals.bookings}</td>
+                    <td style={{ padding: windowWidth <= 640 ? '8px' : '10px', color: '#4ade80', fontWeight: '900' }}>{leadSourceAnalytics.totals.pct}</td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -736,6 +1264,113 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
 
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* CALL LOG & DISPOSITION MODAL (DIRECT IN LEAD MANAGEMENT) */}
+      {callLogModal && callLogModal.open && callLogModal.lead && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.85)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100000, padding: '16px' }}>
+          <div style={{ background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', border: '2px solid #0284c7', borderRadius: '16px', width: '100%', maxWidth: '580px', padding: '22px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.75)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '10px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: '900', color: '#38bdf8' }}>
+                  📞 Log Call Disposition & Next Follow-Up
+                </h3>
+                <div style={{ fontSize: '0.76rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px', fontWeight: '700' }}>
+                  {callLogModal.lead.customer_name || callLogModal.lead.name} ({callLogModal.lead.lead_number || callLogModal.lead.id})
+                </div>
+              </div>
+              <X size={20} color="#94a3b8" style={{ cursor: 'pointer' }} onClick={() => setCallLogModal(null)} />
+            </div>
+
+            <form onSubmit={handleSaveCallLogDisposition} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '6px' }}>Call Disposition *</label>
+                <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 520 ? '1fr 1fr' : 'repeat(3, 1fr)', gap: '8px' }}>
+                  {[
+                    { id: 'CONNECTED_INTERESTED', label: '📞 Connected & Interested', color: '#10b981' },
+                    { id: 'CALL_BACK_LATER', label: '⏳ Call Back Later', color: '#f97316' },
+                    { id: 'NO_RESPONSE', label: '📵 No Response', color: '#eab308' },
+                    { id: 'NOT_INTERESTED', label: '❌ Not Interested', color: '#ef4444' },
+                    { id: 'PENDING_CALL', label: '📞 Pending Call', color: '#0284c7' }
+                  ].map(opt => {
+                    const active = callLogModal.disposition === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setCallLogModal({ ...callLogModal, disposition: opt.id })}
+                        style={{
+                          padding: '8px 6px',
+                          borderRadius: '8px',
+                          border: active ? `2px solid ${opt.color}` : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
+                          background: active ? `${opt.color}28` : (isLight ? '#f8fafc' : '#0f172a'),
+                          color: active ? (isLight ? '#0f172a' : '#ffffff') : (isLight ? '#475569' : '#94a3b8'),
+                          fontWeight: active ? '900' : '700',
+                          fontSize: '0.74rem',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', marginBottom: '4px' }}>Next Follow-Up Date</label>
+                  <input
+                    type="date"
+                    value={callLogModal.nextFollowupDate}
+                    onChange={e => setCallLogModal({ ...callLogModal, nextFollowupDate: e.target.value })}
+                    style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', marginBottom: '4px' }}>Next Follow-Up Time</label>
+                  <input
+                    type="time"
+                    value={callLogModal.nextFollowupTime}
+                    onChange={e => setCallLogModal({ ...callLogModal, nextFollowupTime: e.target.value })}
+                    style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', marginBottom: '4px' }}>Next Action</label>
+                <input
+                  type="text"
+                  value={callLogModal.nextAction}
+                  onChange={e => setCallLogModal({ ...callLogModal, nextAction: e.target.value })}
+                  placeholder="e.g. Callback at 5 PM, Send Brochure..."
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', marginBottom: '4px' }}>Call Remarks / Notes</label>
+                <textarea
+                  rows={2}
+                  value={callLogModal.remarks}
+                  onChange={e => setCallLogModal({ ...callLogModal, remarks: e.target.value })}
+                  placeholder="Customer asked to call back later..."
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '600', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '12px' }}>
+                <button type="button" onClick={() => setCallLogModal(null)} style={{ background: isLight ? '#e2e8f0' : '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '8px', fontWeight: '800', cursor: 'pointer' }}>
+                  Cancel
+                </button>
+                <button type="submit" style={{ background: 'linear-gradient(135deg, #22c55e 0%, #16a34a 100%)', color: '#ffffff', border: 'none', padding: '8px 18px', borderRadius: '8px', fontWeight: '900', cursor: 'pointer' }}>
+                  💾 Save Disposition
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

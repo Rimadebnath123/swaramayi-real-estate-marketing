@@ -2,7 +2,16 @@ import { Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import mongoose from 'mongoose';
 import { dbStore, loadData, saveData, generateID, PropertyRecord, CustomerRecord } from '../db/database.js';
-import { syncToMongoDB, LeadModel, SiteVisitModel, RatingInviteModel, WebsiteFavoriteModel } from '../db/mongoPersistence.js';
+import { connectMongoDB } from '../db/mongoose.js';
+import {
+  syncToMongoDB,
+  LeadModel,
+  SiteVisitModel,
+  RatingInviteModel,
+  WebsiteFavoriteModel,
+  RecycleBinModel,
+  reserveNextSequenceCodes
+} from '../db/mongoPersistence.js';
 import { parseCookie } from '../middleware/auth.js';
 import {
   resolvePropertyLocation,
@@ -854,23 +863,44 @@ export async function submitPublicEnquiry(req: Request, res: Response) {
     });
   }
 
+  if (mongoose.connection.readyState !== 1) {
+    await connectMongoDB().catch(() => false);
+  }
+
   await loadData();
 
-  // Dynamically compute highest lead sequence from memory and database
-  let maxSeq = dbStore.data.sequences?.lead_seq || 0;
-  if (Array.isArray(dbStore.data.leads)) {
-    dbStore.data.leads.forEach((l: any) => {
-      const match = String(l.lead_number || '').match(/SRM-LEAD-\d+-(\d+)/);
-      if (match) {
-        const num = parseInt(match[1], 10);
-        if (!isNaN(num) && num > maxSeq) maxSeq = num;
-      }
-    });
+  // Atomically reserve next unique SRM-LEAD sequence via MongoDB CounterModel
+  // seeded against all active & recycled leads so AWS and local never collide.
+  let leadNum = '';
+  try {
+    let seqSeedData: any = dbStore.data;
+    if (mongoose.connection.readyState === 1) {
+      const [existingLeads, existingRecycled] = await Promise.all([
+        LeadModel.find({}, { lead_number: 1, id: 1 }).lean(),
+        RecycleBinModel.find({}, { id: 1, category: 1, originalData: 1 }).lean()
+      ]);
+      seqSeedData = { leads: existingLeads, recycled_items: existingRecycled };
+    }
+    const reserved = await reserveNextSequenceCodes('lead', 1, seqSeedData);
+    leadNum = reserved.codes[0];
+    if (!dbStore.data.sequences) (dbStore.data as any).sequences = {};
+    dbStore.data.sequences.lead_seq = reserved.seq;
+  } catch (_seqErr) {
+    let maxSeq = dbStore.data.sequences?.lead_seq || 0;
+    if (Array.isArray(dbStore.data.leads)) {
+      dbStore.data.leads.forEach((l: any) => {
+        const match = String(l.lead_number || '').match(/SRM-LEAD-\d+-(\d+)/);
+        if (match) {
+          const num = parseInt(match[1], 10);
+          if (!isNaN(num) && num > maxSeq) maxSeq = num;
+        }
+      });
+    }
+    maxSeq += 1;
+    if (!dbStore.data.sequences) (dbStore.data as any).sequences = {};
+    dbStore.data.sequences.lead_seq = maxSeq;
+    leadNum = `SRM-LEAD-2026-${String(maxSeq).padStart(6, '0')}`;
   }
-  maxSeq += 1;
-  if (!dbStore.data.sequences) (dbStore.data as any).sequences = {};
-  dbStore.data.sequences.lead_seq = maxSeq;
-  const leadNum = `SRM-LEAD-2026-${String(maxSeq).padStart(6, '0')}`;
 
   const reqSubject = subject || 'Property Consultation';
   const reqBhk = bhk || '3 BHK';
@@ -907,8 +937,14 @@ export async function submitPublicEnquiry(req: Request, res: Response) {
     created_at: new Date().toISOString()
   };
 
-  // 1. Immediately and directly persist to MongoDB Atlas
+  // 1. Immediately and durably persist to MongoDB Atlas (fail loudly if DB write fails)
   try {
+    if (mongoose.connection.readyState !== 1) {
+      const reconnected = await connectMongoDB();
+      if (!reconnected) {
+        throw new Error('MongoDB Atlas connection unavailable');
+      }
+    }
     await LeadModel.findOneAndUpdate(
       { lead_number: newLead.lead_number },
       { $set: newLead },
@@ -916,14 +952,22 @@ export async function submitPublicEnquiry(req: Request, res: Response) {
     );
     console.log(`✅ [PUBLIC ENQUIRY] Lead ${leadNum} (${name}) saved directly to MongoDB Atlas leads collection!`);
   } catch (dbErr: any) {
-    console.error(`❌ [PUBLIC ENQUIRY] MongoDB Lead direct save note:`, dbErr.message);
+    console.error(`❌ [PUBLIC ENQUIRY] MongoDB Lead direct save failed:`, dbErr.message);
+    return res.status(503).json({
+      status: 'error',
+      success: false,
+      message: 'Unable to save your enquiry to the central database right now. Please try again in a moment.'
+    });
   }
 
-  // 2. Also unshift into in-memory store so immediate queries return it
+  // 2. Also update in-memory store so immediate queries return it
   if (!dbStore.data.leads) dbStore.data.leads = [];
-  dbStore.data.leads.unshift(newLead);
+  dbStore.data.leads = [
+    newLead,
+    ...dbStore.data.leads.filter((l: any) => l?.lead_number !== newLead.lead_number && l?.id !== newLead.id)
+  ];
 
-  saveData();
+  dbStore.save();
 
   return res.status(201).json({
     status: 'success',

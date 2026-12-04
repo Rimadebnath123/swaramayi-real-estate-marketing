@@ -1,7 +1,83 @@
-// Google Maps Script Loader & Geocoding Cache Utility
+// Google Maps Script Loader, Places Suggestion & Geocoding Cache Utility
 
 let googleMapsPromise: Promise<typeof google.maps> | null = null;
 const geocodeCache = new Map<string, { lat: number; lng: number }>();
+
+export interface PlaceSuggestion {
+  mainText: string;
+  secondaryText?: string;
+  fullText: string;
+  lat?: number;
+  lng?: number;
+  source: 'local' | 'google' | 'nominatim';
+  resolveCoords?: () => Promise<{ lat: number; lng: number; formattedAddress?: string } | null>;
+}
+
+// Curated Greater Kolkata & Bengal real estate hubs with verified coordinates
+export const LOCAL_WB_HUBS: Array<{ name: string; fullText: string; lat: number; lng: number; aliases?: string[] }> = [
+  { name: 'Madhyamgram Station', fullText: 'Madhyamgram Railway Station, Sodepur-Barasat Road, Madhyamgram, North 24 Parganas, West Bengal, 700130, India', lat: 22.694784, lng: 88.453018, aliases: ['madhamgram station', 'madhyamgram railway', 'madhamgram railway'] },
+  { name: 'Madhyamgram', fullText: 'Madhyamgram Chowmatha, Jessore Road, Madhyamgram, North 24 Parganas, West Bengal, 700129, India', lat: 22.6929, lng: 88.4648, aliases: ['madhamgram', 'madhyam', 'madhyamgram chowmatha'] },
+  { name: 'Hridaypur', fullText: 'Hridaypur Railway Station, Hridaypur Station Road, Barasat, North 24 Parganas, West Bengal, 700127, India', lat: 22.7110, lng: 88.4700, aliases: ['hridoypur', 'hridaypur station', 'hridoypur station'] },
+  { name: 'Barasat', fullText: 'Barasat Railway Station, Old Kalibari Road, Champadali, Barasat, North 24 Parganas, West Bengal, 700125, India', lat: 22.7242, lng: 88.4834, aliases: ['barasat station'] },
+  { name: 'Champadali', fullText: 'Champadali Crossing, Barasat, North 24 Parganas, West Bengal, 700124, India', lat: 22.7202, lng: 88.4675, aliases: ['chapadali'] },
+  { name: 'Sodepur', fullText: 'Sodepur, Panihati, North 24 Parganas, West Bengal, 700110, India', lat: 22.6982, lng: 88.3905, aliases: ['sodepore'] },
+  { name: 'Agarpara', fullText: 'Agarpara, Nilgunj Road, Panihati, North 24 Parganas, West Bengal, 700058, India', lat: 22.6829, lng: 88.3854, aliases: ['agarparah', 'shaktipur', 'agarpara station'] },
+  { name: 'Panihati', fullText: 'Panihati, North 24 Parganas, Kolkata, West Bengal', lat: 22.6902, lng: 88.3970 },
+  { name: 'New Barrackpore', fullText: 'New Barrackpore, North 24 Parganas, Kolkata', lat: 22.6896, lng: 88.4497 },
+  { name: 'Barrackpore', fullText: 'Barrackpore, North 24 Parganas, West Bengal', lat: 22.7674, lng: 88.3883, aliases: ['barrackpur'] },
+  { name: 'Khardaha', fullText: 'Khardaha, North 24 Parganas, Kolkata', lat: 22.7051, lng: 88.3810, aliases: ['khardah'] },
+  { name: 'Belgharia', fullText: 'Belgharia, North 24 Parganas, Kolkata', lat: 22.6590, lng: 88.3850, aliases: ['belghoria'] },
+  { name: 'Dunlop', fullText: 'Dunlop Crossing, Baranagar, Kolkata', lat: 22.6525, lng: 88.3778 },
+  { name: 'Birati', fullText: 'Birati, North Dum Dum, Kolkata', lat: 22.6680, lng: 88.4300 },
+  { name: 'Dum Dum', fullText: 'Dum Dum, Kolkata, West Bengal', lat: 22.6260, lng: 88.4190, aliases: ['dumdum'] },
+  { name: 'Airport Gate 1', fullText: 'Airport Gate 1, Dum Dum, Kolkata', lat: 22.6520, lng: 88.4380 },
+  { name: 'New Town', fullText: 'New Town, Rajarhat, Kolkata, West Bengal', lat: 22.5850, lng: 88.4700, aliases: ['newtown'] },
+  { name: 'Rajarhat', fullText: 'Rajarhat Chowmatha, New Town, Kolkata', lat: 22.6200, lng: 88.4650 },
+  { name: 'Salt Lake', fullText: 'Salt Lake (Bidhannagar), Kolkata, West Bengal', lat: 22.5800, lng: 88.4200, aliases: ['bidhannagar', 'sector v'] },
+  { name: 'Lake Town', fullText: 'Lake Town, VIP Road, Kolkata', lat: 22.6042, lng: 88.4041 },
+  { name: 'Kestopur', fullText: 'Kestopur, VIP Road, Kolkata', lat: 22.6000, lng: 88.4320 },
+  { name: 'Garia', fullText: 'Garia, South Kolkata, West Bengal', lat: 22.4660, lng: 88.3920 },
+  { name: 'Tollygunge', fullText: 'Tollygunge, South Kolkata, West Bengal', lat: 22.4989, lng: 88.3455 },
+  { name: 'Behala', fullText: 'Behala, South West Kolkata, West Bengal', lat: 22.4950, lng: 88.3160 },
+  { name: 'Jadavpur', fullText: 'Jadavpur, South Kolkata, West Bengal', lat: 22.4955, lng: 88.3709 },
+  { name: 'Kasba', fullText: 'Kasba, EM Bypass, Kolkata', lat: 22.5176, lng: 88.3879 },
+  { name: 'Sonarpur', fullText: 'Sonarpur, South 24 Parganas, Kolkata', lat: 22.4491, lng: 88.4042 },
+  { name: 'Howrah', fullText: 'Howrah Station & Central, West Bengal', lat: 22.5839, lng: 88.3426 },
+  { name: 'Dankuni', fullText: 'Dankuni, Hooghly, West Bengal', lat: 22.6710, lng: 88.2990 },
+  { name: 'Habra', fullText: 'Habra, North 24 Parganas, West Bengal', lat: 22.8427, lng: 88.6458 }
+];
+
+const PLACE_SPELLING_RULES: Array<[RegExp, string]> = [
+  [/\bhridoypur\b/gi, 'hridaypur'],
+  [/\bmadhamgram\b/gi, 'madhyamgram'],
+  [/\bbarrackpur\b/gi, 'barrackpore'],
+  [/\bch?amp?adali|\bchapadali\b/gi, 'champadali'],
+  [/\bdakbangl[ao]w|\bdakbungl?ow\b/gi, 'dakbungalow'],
+  [/\bdumdum\b/gi, 'dum dum'],
+  [/\bsodepore\b/gi, 'sodepur'],
+  [/\bagarparah\b/gi, 'agarpara'],
+  [/\bkhardah\b/gi, 'khardaha'],
+  [/\bbelghoria\b/gi, 'belgharia'],
+  [/\bnewtown\b/gi, 'new town'],
+  [/\bbidhan\s*nagar\b/gi, 'bidhannagar'],
+];
+
+export const normalizePlaceQuery = (raw: string): string => {
+  let out = String(raw || '').trim();
+  for (const [pattern, replacement] of PLACE_SPELLING_RULES) {
+    out = out.replace(pattern, replacement);
+  }
+  return out.replace(/\s+/g, ' ').trim();
+};
+
+export const parseLatLngQuery = (raw: string): { lat: number; lng: number } | null => {
+  const m = String(raw || '').trim().match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if (!m) return null;
+  const lat = parseFloat(m[1]);
+  const lng = parseFloat(m[2]);
+  if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return { lat, lng };
+};
 
 export const getGoogleMapsApiKey = (): string => {
   return (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY || '';
@@ -69,13 +145,201 @@ export const loadGoogleMapsApi = (): Promise<typeof google.maps> => {
   return googleMapsPromise;
 };
 
-// Geocode address to lat/lng with caching & OpenStreetMap fallback
-export const geocodeAddress = async (address: string): Promise<{ lat: number; lng: number } | null> => {
-  if (!address || !address.trim()) return null;
-  const cleanAddr = address.trim().toLowerCase();
+const WB_VIEWBOX = '87.8,23.1,89.1,22.2';
 
-  if (geocodeCache.has(cleanAddr)) {
-    return geocodeCache.get(cleanAddr)!;
+const queryNominatimSearch = async (query: string, limit = 5, bounded = false): Promise<any[]> => {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 4500);
+  try {
+    const url =
+      `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1` +
+      `&countrycodes=in&viewbox=${WB_VIEWBOX}&bounded=${bounded ? 1 : 0}` +
+      `&q=${encodeURIComponent(query)}&limit=${limit}`;
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'Accept-Language': 'en-US,en' }
+    });
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeoutId);
+  }
+};
+
+// Match local West Bengal / Greater Kolkata hubs by name or alias
+export const matchLocalHubs = (query: string): PlaceSuggestion[] => {
+  const qRaw = String(query || '').trim().toLowerCase();
+  const qNorm = normalizePlaceQuery(qRaw).toLowerCase();
+  if (!qNorm) return [];
+
+  return LOCAL_WB_HUBS
+    .filter(hub => {
+      const nameLow = hub.name.toLowerCase();
+      const fullLow = hub.fullText.toLowerCase();
+      const aliasHit = (hub.aliases || []).some(a => a.includes(qRaw) || a.includes(qNorm) || qRaw.includes(a));
+      return nameLow.includes(qNorm) || nameLow.includes(qRaw) || fullLow.includes(qNorm) || aliasHit;
+    })
+    .map(hub => ({
+      mainText: hub.name,
+      secondaryText: hub.fullText.includes(',') ? hub.fullText.split(',').slice(1).join(',').trim() : '',
+      fullText: hub.fullText,
+      lat: hub.lat,
+      lng: hub.lng,
+      source: 'local' as const
+    }));
+};
+
+// Fetch live location suggestions: Local WB hubs -> Google Places (New / Legacy) -> India/WB-biased Nominatim
+export const fetchPlaceSuggestions = async (
+  rawQuery: string,
+  options: { includeLocal?: boolean; limit?: number } = {}
+): Promise<PlaceSuggestion[]> => {
+  const { includeLocal = true, limit = 8 } = options;
+  const trimmed = String(rawQuery || '').trim();
+  if (!trimmed) return [];
+
+  const normalized = normalizePlaceQuery(trimmed);
+  const combined = new Map<string, PlaceSuggestion>();
+  const addSuggestion = (item: PlaceSuggestion) => {
+    const key = item.fullText.toLowerCase().trim();
+    if (!key) return;
+    if (!combined.has(key)) {
+      combined.set(key, item);
+    } else if (item.lat && item.lng && !combined.get(key)!.lat) {
+      combined.set(key, item);
+    }
+  };
+
+  if (includeLocal) {
+    matchLocalHubs(trimmed).forEach(addSuggestion);
+  }
+
+  // 1. Try Google Places API (New AutocompleteSuggestion first, then legacy AutocompleteService)
+  if (normalized.length >= 2) {
+    try {
+      const maps: any = await loadGoogleMapsApi();
+      const placesLib: any = typeof maps.importLibrary === 'function'
+        ? await maps.importLibrary('places').catch(() => maps.places)
+        : maps.places;
+
+      if (placesLib?.AutocompleteSuggestion?.fetchAutocompleteSuggestions) {
+        const res = await placesLib.AutocompleteSuggestion.fetchAutocompleteSuggestions({
+          input: normalized,
+          includedRegionCodes: ['in'],
+          locationBias: { west: 87.8, south: 22.2, east: 89.1, north: 23.1 }
+        });
+        const list = res?.suggestions || [];
+        for (const s of list) {
+          const pred = s?.placePrediction;
+          const full = pred?.text?.text;
+          if (!full) continue;
+          addSuggestion({
+            mainText: pred?.mainText?.text || full.split(',')[0].trim(),
+            secondaryText: pred?.secondaryText?.text || full.split(',').slice(1).join(',').trim(),
+            fullText: full,
+            source: 'google',
+            resolveCoords: async () => {
+              try {
+                const place = pred.toPlace();
+                await place.fetchFields({ fields: ['location', 'formattedAddress', 'displayName'] });
+                const loc = place.location;
+                if (loc) {
+                  return {
+                    lat: typeof loc.lat === 'function' ? loc.lat() : loc.lat,
+                    lng: typeof loc.lng === 'function' ? loc.lng() : loc.lng,
+                    formattedAddress: place.formattedAddress || full
+                  };
+                }
+              } catch {}
+              return geocodeAddressWithDetails(full);
+            }
+          });
+        }
+      } else if (placesLib?.AutocompleteService) {
+        const service = new placesLib.AutocompleteService();
+        const preds = await new Promise<any[]>((resolve) => {
+          service.getPlacePredictions(
+            {
+              input: normalized,
+              componentRestrictions: { country: 'in' }
+            },
+            (predictions: any[], status: any) => {
+              resolve(status === 'OK' && Array.isArray(predictions) ? predictions : []);
+            }
+          );
+        });
+        preds.forEach((p: any) => {
+          const full = p.description;
+          if (!full) return;
+          addSuggestion({
+            mainText: p.structured_formatting?.main_text || full.split(',')[0].trim(),
+            secondaryText: p.structured_formatting?.secondary_text || full.split(',').slice(1).join(',').trim(),
+            fullText: full,
+            source: 'google',
+            resolveCoords: () => geocodeAddressWithDetails(full)
+          });
+        });
+      }
+    } catch {
+      // Google Places unavailable or billing not enabled; fall through to Nominatim
+    }
+  }
+
+  // 2. Fallback / Augment with India & West Bengal biased Nominatim
+  if (normalized.length >= 3 && combined.size < limit) {
+    let osmResults = await queryNominatimSearch(normalized, limit, true);
+    if (osmResults.length < 3) {
+      const indiaWide = await queryNominatimSearch(normalized, limit, false);
+      const seen = new Set(osmResults.map((x: any) => x.place_id));
+      indiaWide.forEach((x: any) => {
+        if (!seen.has(x.place_id)) osmResults.push(x);
+      });
+    }
+    osmResults.forEach((item: any) => {
+      const displayName = String(item.display_name || '').trim();
+      if (!displayName) return;
+      const parts = displayName.split(',').map((s: string) => s.trim()).filter(Boolean);
+      const main = parts[0] || displayName;
+      const sec = parts.slice(1, 4).join(', ');
+      const lat = parseFloat(item.lat);
+      const lng = parseFloat(item.lon);
+      addSuggestion({
+        mainText: main,
+        secondaryText: sec,
+        fullText: displayName,
+        lat: !isNaN(lat) ? lat : undefined,
+        lng: !isNaN(lng) ? lng : undefined,
+        source: 'nominatim'
+      });
+    });
+  }
+
+  return Array.from(combined.values()).slice(0, limit);
+};
+
+const geocodeDetailCache = new Map<string, { lat: number; lng: number; formattedAddress?: string }>();
+
+// Geocode address to lat/lng + formattedAddress with caching, progressive address fallback & OpenStreetMap fallback
+export const geocodeAddressWithDetails = async (
+  address: string
+): Promise<{ lat: number; lng: number; formattedAddress?: string } | null> => {
+  if (!address || !address.trim()) return null;
+
+  // 0. Direct "lat, lng" coordinate input
+  const directCoords = parseLatLngQuery(address);
+  if (directCoords) {
+    const rev = await reverseGeocodeCoords(directCoords.lat, directCoords.lng);
+    return { ...directCoords, formattedAddress: rev.fullAddress || undefined };
+  }
+
+  const normalized = normalizePlaceQuery(address);
+  const cleanAddr = normalized.toLowerCase();
+
+  if (geocodeDetailCache.has(cleanAddr)) {
+    return geocodeDetailCache.get(cleanAddr)!;
   }
 
   // 1. Try Google Maps Geocoder if SDK loads
@@ -83,49 +347,123 @@ export const geocodeAddress = async (address: string): Promise<{ lat: number; ln
     const maps = await loadGoogleMapsApi();
     if (maps && maps.Geocoder) {
       const geocoder = new maps.Geocoder();
-      const coords = await new Promise<{ lat: number; lng: number } | null>((resolve) => {
-        geocoder.geocode({ address }, (results: any, status: any) => {
-          if (status === 'OK' && results && results[0]) {
-            const loc = results[0].geometry.location;
-            resolve({ lat: loc.lat(), lng: loc.lng() });
-          } else {
-            resolve(null);
+      const result = await new Promise<{ lat: number; lng: number; formattedAddress?: string } | null>((resolve) => {
+        geocoder.geocode(
+          { address: normalized, componentRestrictions: { country: 'IN' } },
+          (results: any, status: any) => {
+            if (status === 'OK' && results && results[0]) {
+              const loc = results[0].geometry.location;
+              resolve({
+                lat: loc.lat(),
+                lng: loc.lng(),
+                formattedAddress: results[0].formatted_address
+              });
+            } else {
+              resolve(null);
+            }
           }
-        });
+        );
       });
 
-      if (coords) {
-        geocodeCache.set(cleanAddr, coords);
-        return coords;
+      if (result) {
+        geocodeDetailCache.set(cleanAddr, result);
+        geocodeCache.set(cleanAddr, { lat: result.lat, lng: result.lng });
+        return result;
       }
     }
-  } catch (err) {
-    // Google Maps API not available or key invalid, proceed to OSM fallback
+
+    // 1b. Try Google Places (New) Text Search for POIs (hospitals, bus stops, railway stations, shops, landmarks)
+    const placesLib: any = typeof (maps as any).importLibrary === 'function'
+      ? await (maps as any).importLibrary('places').catch(() => (maps as any).places)
+      : (maps as any).places;
+    if (placesLib?.Place?.searchByText) {
+      const textRes = await placesLib.Place.searchByText({
+        textQuery: normalized,
+        fields: ['location', 'formattedAddress', 'displayName'],
+        region: 'IN',
+        locationBias: { west: 87.8, south: 22.2, east: 89.1, north: 23.1 },
+        maxResultCount: 1
+      });
+      const firstPlace = textRes?.places?.[0];
+      const loc = firstPlace?.location;
+      if (loc) {
+        const result = {
+          lat: typeof loc.lat === 'function' ? loc.lat() : loc.lat,
+          lng: typeof loc.lng === 'function' ? loc.lng() : loc.lng,
+          formattedAddress: firstPlace.formattedAddress || firstPlace.displayName || normalized
+        };
+        geocodeDetailCache.set(cleanAddr, result);
+        geocodeCache.set(cleanAddr, { lat: result.lat, lng: result.lng });
+        return result;
+      }
+    }
+  } catch {
+    // Google Maps API not available or key invalid, proceed to OSM/local fallback
   }
 
-  // 2. Fallback to OpenStreetMap Nominatim Forward Geocoding
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
-    const resp = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(address)}&limit=1`, {
-      signal: controller.signal,
-      headers: { 'Accept-Language': 'en' }
-    });
-    clearTimeout(timeoutId);
-
-    if (resp.ok) {
-      const data = await resp.json();
-      if (Array.isArray(data) && data[0] && data[0].lat && data[0].lon) {
-        const coords = { lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon) };
-        geocodeCache.set(cleanAddr, coords);
-        return coords;
+  // 2. Fallback to OpenStreetMap Nominatim (India + WB bias) with progressive segment fallback
+  const queriesToTry: string[] = [normalized];
+  const segments = normalized.split(',').map(s => s.trim()).filter(Boolean);
+  if (segments.length > 2) {
+    for (let i = 1; i < segments.length; i++) {
+      const seg = segments[i];
+      if (!/^(west bengal|india|kolkata|\d{6})$/i.test(seg)) {
+        queriesToTry.push(`${seg}, West Bengal`);
       }
     }
-  } catch (osmErr) {
-    console.warn(`All geocoding providers failed for "${address}":`, osmErr);
+  }
+  const pinMatch = normalized.match(/\b\d{6}\b/);
+  if (pinMatch) {
+    queriesToTry.push(`${pinMatch[0]}, West Bengal`);
+  }
+
+  for (const q of queriesToTry) {
+    const data = await queryNominatimSearch(q, 1, false);
+    if (data[0]?.lat && data[0]?.lon) {
+      const result = {
+        lat: parseFloat(data[0].lat),
+        lng: parseFloat(data[0].lon),
+        formattedAddress: data[0].display_name || undefined
+      };
+      geocodeDetailCache.set(cleanAddr, result);
+      geocodeCache.set(cleanAddr, { lat: result.lat, lng: result.lng });
+      return result;
+    }
+  }
+
+  // 3. Final fallback against curated West Bengal / Kolkata hubs
+  const hubMatches = matchLocalHubs(normalized);
+  if (hubMatches.length === 0 && segments.length > 0) {
+    for (const seg of segments) {
+      const segHubs = matchLocalHubs(seg);
+      if (segHubs.length > 0) {
+        hubMatches.push(...segHubs);
+        break;
+      }
+    }
+  }
+  if (hubMatches[0]?.lat && hubMatches[0]?.lng) {
+    const result = {
+      lat: hubMatches[0].lat,
+      lng: hubMatches[0].lng,
+      formattedAddress: hubMatches[0].fullText
+    };
+    geocodeDetailCache.set(cleanAddr, result);
+    geocodeCache.set(cleanAddr, { lat: result.lat, lng: result.lng });
+    return result;
   }
 
   return null;
+};
+
+export const geocodeAddress = async (address: string): Promise<{ lat: number; lng: number } | null> => {
+  if (!address || !address.trim()) return null;
+  const cleanAddr = normalizePlaceQuery(address).toLowerCase();
+  if (geocodeCache.has(cleanAddr)) {
+    return geocodeCache.get(cleanAddr)!;
+  }
+  const detail = await geocodeAddressWithDetails(address);
+  return detail ? { lat: detail.lat, lng: detail.lng } : null;
 };
 
 const reverseGeocodeCache = new Map<string, string>();

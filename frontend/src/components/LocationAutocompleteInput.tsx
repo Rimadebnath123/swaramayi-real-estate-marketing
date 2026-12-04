@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { MapPin, Search, Check, Sparkles, Navigation } from 'lucide-react';
-import { loadGoogleMapsApi } from '../utils/googleMapsLoader';
+import { MapPin } from 'lucide-react';
+import { fetchPlaceSuggestions, normalizePlaceQuery } from '../utils/googleMapsLoader';
 
 // Curated list of high-demand Indian real estate localities & hubs
 const DEFAULT_LOCALITIES = [
@@ -35,6 +35,10 @@ const DEFAULT_LOCALITIES = [
   'Dunlop Crossing, Kolkata',
   'Shyambazar Five Point, Kolkata',
   'Airport Gate 1, Dum Dum',
+  // West Bengal / Kolkata suburbs (Agarpara, Panihati, New Barrackpore, etc.)
+  'Agarpara, Kolkata',
+  'Panihati, Kolkata',
+  'New Barrackpore, Kolkata',
   'Belgharia, Kolkata',
   'Nimta, Birati',
 
@@ -126,22 +130,6 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
 
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const googleAutocompleteService = useRef<any>(null);
-
-  // Initialize Google Maps Places Autocomplete Service if available
-  useEffect(() => {
-    let isMounted = true;
-    loadGoogleMapsApi()
-      .then((maps) => {
-        if (isMounted && maps && maps.places && maps.places.AutocompleteService) {
-          googleAutocompleteService.current = new maps.places.AutocompleteService();
-        }
-      })
-      .catch(() => {
-        // Fallback to local + Nominatim
-      });
-    return () => { isMounted = false; };
-  }, []);
 
   // Determine active query token (for multi-value comma separated vs single input)
   const currentToken = useMemo(() => {
@@ -152,9 +140,9 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
 
   // Fetch suggestions when currentToken changes
   useEffect(() => {
-    const q = currentToken.trim().toLowerCase();
+    const qRaw = currentToken.trim().toLowerCase();
+    const q = normalizePlaceQuery(qRaw).toLowerCase();
     if (!q || q.length < 1) {
-      // If blank or focused without query, show default popular localities
       const defaultList = DEFAULT_LOCALITIES.slice(0, 7).map(loc => ({
         mainText: loc.split(',')[0].trim(),
         secondaryText: loc.includes(',') ? loc.split(',').slice(1).join(',').trim() : '',
@@ -168,8 +156,11 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
     let isSubscribed = true;
     setLoading(true);
 
-    // 1. Filter local default localities matching query
-    const localMatches = DEFAULT_LOCALITIES.filter(loc => loc.toLowerCase().includes(q)).map(loc => ({
+    // 1. Filter local default localities matching query (both raw and spelling-normalized)
+    const localMatches = DEFAULT_LOCALITIES.filter(loc => {
+      const low = loc.toLowerCase();
+      return low.includes(q) || low.includes(qRaw);
+    }).map(loc => ({
       mainText: loc.split(',')[0].trim(),
       secondaryText: loc.includes(',') ? loc.split(',').slice(1).join(',').trim() : '',
       fullText: loc,
@@ -179,70 +170,23 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
     const combinedMap = new Map<string, { mainText: string; secondaryText?: string; fullText: string; source: 'local' | 'google' | 'nominatim' }>();
     localMatches.forEach(item => combinedMap.set(item.fullText.toLowerCase(), item));
 
-    // Debounce remote APIs by 180ms
+    // Debounce remote/shared place suggestions by 180ms
     const timer = setTimeout(async () => {
-      // 2. Fetch Google Places Predictions if available
-      if (googleAutocompleteService.current && q.length >= 2) {
-        try {
-          googleAutocompleteService.current.getPlacePredictions(
-            {
-              input: currentToken.trim(),
-              componentRestrictions: { country: 'in' },
-              types: ['geocode', 'establishment']
-            },
-            (predictions: any[], status: any) => {
-              if (isSubscribed && status === 'OK' && Array.isArray(predictions)) {
-                predictions.forEach(p => {
-                  const main = p.structured_formatting?.main_text || p.description.split(',')[0];
-                  const sec = p.structured_formatting?.secondary_text || p.description.split(',').slice(1).join(',');
-                  const full = p.description;
-                  if (!combinedMap.has(full.toLowerCase())) {
-                    combinedMap.set(full.toLowerCase(), {
-                      mainText: main,
-                      secondaryText: sec,
-                      fullText: full,
-                      source: 'google'
-                    });
-                  }
-                });
-                if (isSubscribed) {
-                  setSuggestions(Array.from(combinedMap.values()).slice(0, 8));
-                  setLoading(false);
-                }
-              }
-            }
-          );
-        } catch (e) {}
-      }
-
-      // 3. Fallback / Augment with Nominatim Geocoding API if query is >= 3 chars
-      if (q.length >= 3 && combinedMap.size < 6) {
-        try {
-          const resp = await fetch(
-            `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(currentToken.trim())}&addressdetails=1&countrycodes=in&limit=6`,
-            { headers: { 'Accept-Language': 'en-US,en' } }
-          );
-          if (resp.ok) {
-            const data = await resp.json();
-            if (isSubscribed && Array.isArray(data)) {
-              data.forEach((item: any) => {
-                const name = item.display_name;
-                const parts = name.split(',');
-                const main = parts[0].trim();
-                const sec = parts.slice(1, 4).join(',').trim();
-                const cleanFull = `${main}, ${sec}`.replace(/,\s*,/g, ',');
-                if (!combinedMap.has(cleanFull.toLowerCase())) {
-                  combinedMap.set(cleanFull.toLowerCase(), {
-                    mainText: main,
-                    secondaryText: sec,
-                    fullText: cleanFull,
-                    source: 'nominatim'
-                  });
-                }
-              });
-            }
+      try {
+        const remote = await fetchPlaceSuggestions(currentToken.trim(), { includeLocal: true, limit: 8 });
+        remote.forEach(item => {
+          const key = item.fullText.toLowerCase();
+          if (!combinedMap.has(key)) {
+            combinedMap.set(key, {
+              mainText: item.mainText,
+              secondaryText: item.secondaryText,
+              fullText: item.fullText,
+              source: item.source
+            });
           }
-        } catch (err) {}
+        });
+      } catch {
+        // Local matches remain available
       }
 
       if (isSubscribed) {

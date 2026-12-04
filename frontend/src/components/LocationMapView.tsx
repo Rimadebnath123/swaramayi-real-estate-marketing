@@ -1,6 +1,12 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Compass, Search, Target, MapPin, X, Building, Sliders, Navigation, Loader2, Globe } from 'lucide-react';
-import { reverseGeocodeCoords } from '../utils/googleMapsLoader';
+import {
+  reverseGeocodeCoords,
+  fetchPlaceSuggestions,
+  geocodeAddressWithDetails,
+  normalizePlaceQuery,
+  PlaceSuggestion
+} from '../utils/googleMapsLoader';
 
 interface LocationMapViewProps {
   windowWidth?: number;
@@ -22,14 +28,9 @@ interface LocationMapViewProps {
 
 interface SearchedPin {
   name: string;
+  address?: string;
   lat: number;
   lng: number;
-}
-
-interface LocationSuggestion {
-  display_name: string;
-  lat: string;
-  lon: string;
 }
 
 // Haversine formula to compute distance in kilometers between two GPS coordinates
@@ -252,9 +253,11 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
   
   // Real-World Location Geocoding State
   const [searchedLocationPin, setSearchedLocationPin] = useState<SearchedPin | null>(null);
-  const [suggestions, setSuggestions] = useState<LocationSuggestion[]>([]);
+  const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
   const [isSearchingLocation, setIsSearchingLocation] = useState<boolean>(false);
   const [showSuggestionsDropdown, setShowSuggestionsDropdown] = useState<boolean>(false);
+  const [searchStatusMsg, setSearchStatusMsg] = useState<string | null>(null);
+  const skipNextSuggestRef = useRef<boolean>(false);
 
   // STRICTLY extract valid projects with latitude & longitude, filtering dummy/empty placeholder entries
   const basePropertiesList = useMemo(() => {
@@ -373,84 +376,123 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
     };
   }, [selectedProperty, basePropertiesList, reverseGeoMap]);
 
-  // Live Location Geocoding API fetch (OpenStreetMap Nominatim)
+  // Live Location Suggestions (Local WB hubs -> Google Places -> India/WB Nominatim)
   useEffect(() => {
-    if (!searchQuery.trim() || searchQuery.trim().length < 3) {
+    if (skipNextSuggestRef.current) {
+      skipNextSuggestRef.current = false;
+      return;
+    }
+
+    const q = searchQuery.trim();
+    if (!q || q.length < 2) {
       setSuggestions([]);
       setShowSuggestionsDropdown(false);
       return;
     }
 
+    let cancelled = false;
     const timer = setTimeout(async () => {
       try {
         setIsSearchingLocation(true);
-        const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(searchQuery.trim())}&limit=5`);
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data)) {
-            setSuggestions(data);
-            setShowSuggestionsDropdown(data.length > 0);
-          }
+        const results = await fetchPlaceSuggestions(q, { includeLocal: true, limit: 7 });
+        if (!cancelled) {
+          setSuggestions(results);
+          setShowSuggestionsDropdown(results.length > 0);
         }
       } catch (err) {
-        console.error('Geocoding search failed:', err);
+        console.error('Location suggestion fetch failed:', err);
       } finally {
-        setIsSearchingLocation(false);
+        if (!cancelled) setIsSearchingLocation(false);
       }
-    }, 400);
+    }, 280);
 
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [searchQuery]);
 
   // Execute explicit search on Form Submit / Enter Key
   const handlePerformLocationSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!searchQuery.trim()) return;
+    const rawQ = searchQuery.trim();
+    if (!rawQ) return;
 
-    // Check if search query matches existing property title/code first
-    const directPropMatch = basePropertiesList.find((p) => 
-      (p.title || '').toLowerCase().includes(searchQuery.toLowerCase().trim()) ||
-      (p.property_code || '').toLowerCase().includes(searchQuery.toLowerCase().trim())
-    );
+    setSearchStatusMsg(null);
+    const qRawLow = rawQ.toLowerCase();
+    const qNormLow = normalizePlaceQuery(rawQ).toLowerCase();
+
+    // Check if search query matches existing property title, code, or address/locality
+    const directPropMatch = basePropertiesList.find((p) => {
+      const fields = [p.title, p.property_code, p.locality, p.full_address, p.address, p.city];
+      return fields.some(f => {
+        const val = String(f || '').toLowerCase();
+        return val && (val.includes(qRawLow) || val.includes(qNormLow));
+      });
+    });
 
     if (directPropMatch) {
       setSelectedProperty(directPropMatch);
     }
 
-    // Also geocode location via Nominatim API to place exact location pin
+    // Geocode via Google Geocoder -> India/WB Nominatim (with segment/PIN fallback) -> Local hubs
     try {
       setIsSearchingLocation(true);
-      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(searchQuery.trim())}&limit=1`);
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          const topResult = data[0];
-          const pinName = topResult.display_name.split(',')[0] || searchQuery;
-          setSearchedLocationPin({
-            name: pinName,
-            lat: parseFloat(topResult.lat),
-            lng: parseFloat(topResult.lon)
-          });
-          setShowSuggestionsDropdown(false);
-        }
+      const geo = await geocodeAddressWithDetails(rawQ);
+      if (geo) {
+        const cleanPinName = normalizePlaceQuery(rawQ).split(',')[0] || rawQ;
+        const resolvedAddr = geo.formattedAddress || rawQ;
+        setSearchedLocationPin({
+          name: cleanPinName,
+          address: resolvedAddr,
+          lat: geo.lat,
+          lng: geo.lng
+        });
+        setShowSuggestionsDropdown(false);
+      } else if (!directPropMatch) {
+        setSearchStatusMsg(`Could not pinpoint "${rawQ}" on map. Try area name + Kolkata/PIN (e.g. Agarpara, 700109, Madhyamgram) or lat, lng.`);
+      } else {
+        setShowSuggestionsDropdown(false);
       }
     } catch (err) {
       console.error('Geocoding submit failed:', err);
+      if (!directPropMatch) {
+        setSearchStatusMsg('Location lookup failed. Check network or try searching by locality/PIN.');
+      }
     } finally {
       setIsSearchingLocation(false);
     }
   };
 
   // Select location from suggestion dropdown
-  const handleSelectSuggestion = (s: LocationSuggestion) => {
-    const pinName = s.display_name.split(',')[0] || searchQuery;
-    setSearchedLocationPin({
-      name: pinName,
-      lat: parseFloat(s.lat),
-      lng: parseFloat(s.lon)
-    });
-    setSearchQuery(pinName);
+  const handleSelectSuggestion = async (s: PlaceSuggestion) => {
+    skipNextSuggestRef.current = true;
+    const pinName = s.mainText || s.fullText.split(',')[0] || searchQuery;
+    setSearchQuery(s.fullText);
     setShowSuggestionsDropdown(false);
+    setSearchStatusMsg(null);
+
+    if (s.lat !== undefined && s.lng !== undefined && !isNaN(s.lat) && !isNaN(s.lng)) {
+      setSearchedLocationPin({ name: pinName, address: s.fullText, lat: s.lat, lng: s.lng });
+      return;
+    }
+
+    try {
+      setIsSearchingLocation(true);
+      const coords = s.resolveCoords ? await s.resolveCoords() : await geocodeAddressWithDetails(s.fullText);
+      if (coords) {
+        setSearchedLocationPin({
+          name: pinName,
+          address: (coords as any).formattedAddress || s.fullText,
+          lat: coords.lat,
+          lng: coords.lng
+        });
+      } else {
+        setSearchStatusMsg(`Selected "${pinName}", but coordinates could not be resolved.`);
+      }
+    } finally {
+      setIsSearchingLocation(false);
+    }
   };
 
   // Center anchor for distance calculation (searchedLocationPin takes priority over selectedProperty)
@@ -480,9 +522,9 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
     return propertiesWithDistance.filter((p) => {
       // 1. Locality Filter (only if explicit locality selected)
       if (selectedLocality !== 'ALL') {
-        const pLoc = (p.locality || '').toLowerCase().replace(/\s+/g, '');
-        const sLoc = selectedLocality.toLowerCase().replace(/\s+/g, '');
-        if (pLoc !== sLoc) return false;
+        const pLoc = normalizePlaceQuery(p.locality || p.full_address || '').toLowerCase().replace(/\s+/g, '');
+        const sLoc = normalizePlaceQuery(selectedLocality).toLowerCase().replace(/\s+/g, '');
+        if (pLoc !== sLoc && !pLoc.includes(sLoc) && !sLoc.includes(pLoc)) return false;
       }
 
       // 2. Radius Filter
@@ -525,6 +567,8 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
               setSearchQuery(''); 
               setSelectedRadius('ALL'); 
               setSearchedLocationPin(null);
+              setSearchStatusMsg(null);
+              setShowSuggestionsDropdown(false);
             }} 
             style={{ 
               padding: '6px 16px', 
@@ -557,6 +601,19 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
       }}>
         
         {/* ROW 1: REAL-WORLD LOCATION SEARCH + PROJECT QUICK SELECTOR DROPDOWN */}
+        {searchStatusMsg && (
+          <div style={{
+            fontSize: '0.76rem',
+            fontWeight: '700',
+            color: isLight ? '#b45309' : '#fbbf24',
+            background: isLight ? '#fef3c7' : 'rgba(245, 158, 11, 0.12)',
+            border: '1px solid rgba(245, 158, 11, 0.4)',
+            borderRadius: '8px',
+            padding: '7px 12px'
+          }}>
+            ⚠️ {searchStatusMsg}
+          </div>
+        )}
         <div style={{ display: 'grid', gridTemplateColumns: winWidth <= 1024 ? '1fr' : 'minmax(0, 1fr) minmax(0, 340px)', gap: '12px', alignItems: 'center' }}>
           
           {/* LOCATION SEARCH INPUT FORM WITH AUTOCOMPLETE */}
@@ -588,7 +645,7 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
               {searchQuery && (
                 <button 
                   type="button"
-                  onClick={() => { setSearchQuery(''); setSearchedLocationPin(null); setSuggestions([]); setShowSuggestionsDropdown(false); }}
+                  onClick={() => { setSearchQuery(''); setSearchedLocationPin(null); setSuggestions([]); setShowSuggestionsDropdown(false); setSearchStatusMsg(null); }}
                   style={{ background: 'transparent', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
                   title="Clear Search"
                 >
@@ -627,7 +684,7 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
                   borderRadius: '8px', 
                   boxShadow: '0 8px 24px rgba(0,0,0,0.3)', 
                   zIndex: 1000, 
-                  maxHeight: '220px', 
+                  maxHeight: '240px', 
                   overflowY: 'auto' 
                 }}
               >
@@ -643,14 +700,33 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
                       color: isLight ? '#0f172a' : '#ffffff',
                       display: 'flex',
                       alignItems: 'center',
+                      justifyContent: 'space-between',
                       gap: '8px',
                       transition: 'background 0.15s'
                     }}
                     onMouseEnter={(e) => (e.currentTarget.style.background = isLight ? '#e0f2fe' : 'rgba(2, 132, 199, 0.25)')}
                     onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
                   >
-                    <Globe size={14} color="#38bdf8" />
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.display_name}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
+                      <Globe size={14} color={s.source === 'google' ? '#22c55e' : '#38bdf8'} style={{ flexShrink: 0 }} />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontWeight: '800', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.mainText}</div>
+                        {s.secondaryText && (
+                          <div style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.secondaryText}</div>
+                        )}
+                      </div>
+                    </div>
+                    <span style={{
+                      fontSize: '0.65rem',
+                      fontWeight: '800',
+                      padding: '2px 6px',
+                      borderRadius: '4px',
+                      flexShrink: 0,
+                      background: s.source === 'google' ? 'rgba(34,197,94,0.15)' : (s.source === 'local' ? 'rgba(56,189,248,0.15)' : 'rgba(148,163,184,0.15)'),
+                      color: s.source === 'google' ? '#22c55e' : (s.source === 'local' ? '#38bdf8' : (isLight ? '#475569' : '#94a3b8'))
+                    }}>
+                      {s.source === 'google' ? 'Google' : (s.source === 'local' ? 'WB Hub' : 'India Map')}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -862,7 +938,9 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', width: winWidth <= 640 ? '100%' : 'auto' }}>
           <MapPin size={18} color={searchedLocationPin ? '#4ade80' : '#38bdf8'} />
           <span style={{ fontSize: '0.85rem', fontWeight: '800', color: searchedLocationPin ? (isLight ? '#166534' : '#dcfce7') : (isLight ? '#0369a1' : '#e0f2fe'), wordBreak: 'break-word' }}>
-            {searchedLocationPin ? `📍 Searched Target Location: ${searchedLocationPin.name}` : `Center Anchor: ${selectedProperty?.title || 'Property Location'}`}
+            {searchedLocationPin
+              ? `📍 Searched Target Location: ${searchedLocationPin.address && searchedLocationPin.address !== searchedLocationPin.name ? `${searchedLocationPin.name} — ${searchedLocationPin.address}` : searchedLocationPin.name}`
+              : `Center Anchor: ${selectedProperty?.title || 'Property Location'}`}
           </span>
           <span style={{ fontSize: '0.72rem', fontFamily: 'monospace', color: searchedLocationPin ? '#4ade80' : '#38bdf8', background: searchedLocationPin ? 'rgba(34, 197, 94, 0.2)' : 'rgba(2, 132, 199, 0.2)', padding: '2px 8px', borderRadius: '4px', fontWeight: '800' }}>
             GPS: {anchorCoords.lat.toFixed(4)}, {anchorCoords.lng.toFixed(4)}
@@ -994,8 +1072,28 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
               </div>
 
               {radiusWiseProjects.length === 0 ? (
-                <div style={{ padding: '20px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.8rem' }}>
-                  No projects found within the selected radius of this location.
+                <div style={{ padding: '18px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.8rem', display: 'flex', flexDirection: 'column', gap: '10px', alignItems: 'center' }}>
+                  <span>No projects found within {selectedRadius !== 'ALL' ? `${selectedRadius} km` : 'this filter'} of this location.</span>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                    {selectedRadius !== 'ALL' && Number(selectedRadius) < 10 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRadius('10')}
+                        style={{ background: '#0284c7', color: '#ffffff', border: 'none', borderRadius: '6px', padding: '5px 10px', fontSize: '0.74rem', fontWeight: '800', cursor: 'pointer' }}
+                      >
+                        Try 10 km Radius
+                      </button>
+                    )}
+                    {selectedRadius !== 'ALL' && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRadius('ALL')}
+                        style={{ background: isLight ? '#e2e8f0' : '#0f172a', color: isLight ? '#0f172a' : '#38bdf8', border: '1px solid #0284c7', borderRadius: '6px', padding: '5px 10px', fontSize: '0.74rem', fontWeight: '800', cursor: 'pointer' }}
+                      >
+                        🌐 Show All Radii
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto', paddingRight: '4px' }}>

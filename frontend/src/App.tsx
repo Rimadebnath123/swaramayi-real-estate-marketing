@@ -3862,6 +3862,13 @@ function InteractiveLeafletMap({
       });
 
       searchedMarkerRef.current = L.marker([pinLat, pinLng], { icon: searchedIcon }).addTo(map);
+      searchedMarkerRef.current.bindPopup(`
+        <div style="font-family: system-ui, sans-serif; padding: 6px; color: #0f172a; min-width: 190px;">
+          <div style="font-size: 13px; font-weight: 900; color: #0284c7; margin-bottom: 3px;">📍 ${searchedLocationPin.name || 'Searched Location'}</div>
+          ${searchedLocationPin.address ? `<div style="font-size: 11px; font-weight: 700; color: #334155; margin-bottom: 4px;">${searchedLocationPin.address}</div>` : ''}
+          <div style="font-size: 10px; font-family: monospace; color: #0284c7; background: #e0f2fe; padding: 2px 6px; border-radius: 4px; display: inline-block;">GPS: ${pinLat.toFixed(6)}, ${pinLng.toFixed(6)}</div>
+        </div>
+      `);
     }
 
     properties.forEach((p: any) => {

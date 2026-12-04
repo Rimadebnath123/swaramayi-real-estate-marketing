@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { CreditCard, Plus, Printer, Calendar, Link, CheckCircle2, Clock, Share2, Copy, Send, DollarSign, X, Edit3 } from 'lucide-react';
 import { PaginationControls, getPaginationSlice } from './PaginationControls';
+import { SearchablePropertySelect } from './SearchablePropertySelect';
+import { SearchableCustomerSelect } from './SearchableCustomerSelect';
 
 interface BillingManagementViewProps {
   isLight: boolean;
@@ -1666,52 +1668,54 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                   </span>
                 </div>
 
-                {/* QUICK SELECT STOCK INVENTORY DROPDOWN */}
+                {/* QUICK SELECT STOCK INVENTORY SEARCHABLE DROPDOWN */}
                 <div>
                   <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
-                    ⚡ Auto-Fetch from Stock Inventory Vault (Select Property Code / Title):
+                    ⚡ Auto-Fetch from Stock Inventory Vault (Search & Select Property Code / Title):
                   </label>
-                  <select
+                  <SearchablePropertySelect
+                    properties={properties || []}
                     value={editInvoiceForm.property_code || ''}
-                    onChange={(e) => {
-                      const pCode = e.target.value;
-                      const prop = (properties || []).find(p => p.property_code === pCode || p.id === pCode);
-                      if (prop) {
-                        const numPrice = typeof prop.final_price === 'number' ? prop.final_price : (parseInt(String(prop.final_price).replace(/[^0-9]/g, '')) || 8400000);
-                        const computedFlatPrice = Math.round(numPrice * 0.95);
-                        const computedParkPrice = Math.round(numPrice * 0.05);
-                        const computedAgreementVal = computedFlatPrice + computedParkPrice;
-                        const isDev = editInvoiceForm.invoice_category === 'DEVELOPER';
-                        const brokPct = Number(editInvoiceForm.brokerage_percent || 2.0);
-                        const computedTaxableVal = Math.round(computedAgreementVal * (brokPct / 100));
-
+                    isLight={isLight}
+                    onSelectProperty={(prop) => {
+                      if (!prop) {
                         setEditInvoiceForm({
                           ...editInvoiceForm,
-                          property_code: prop.property_code,
-                          property_title: prop.title || `${prop.property_code} Residence`,
-                          developer_name: prop.developer || prop.builder || '',
-                          developer_gstin: prop.developer_gstin || '',
-                          property_locality: prop.locality || prop.location || '',
-                          property_configuration: prop.configuration || prop.type || '',
-                          flat_price: String(computedFlatPrice),
-                          parking_price: String(computedParkPrice),
-                          agreement_value: String(computedAgreementVal),
-                          taxable_value: String(computedTaxableVal),
-                          particulars: isDev 
-                            ? `2.0% Channel Partner Success Fee / Brokerage for ${prop.title} [Code: ${prop.property_code}]` 
-                            : `Property Consultation & Processing Charges for ${prop.title} [Code: ${prop.property_code}]`
+                          property_code: '',
+                          property_title: '',
+                          developer_name: '',
+                          developer_gstin: '',
+                          property_locality: '',
+                          property_configuration: ''
                         });
+                        return;
                       }
+                      const numPrice = typeof prop.final_price === 'number' ? prop.final_price : (parseInt(String(prop.final_price).replace(/[^0-9]/g, '')) || 8400000);
+                      const computedFlatPrice = Math.round(numPrice * 0.95);
+                      const computedParkPrice = Math.round(numPrice * 0.05);
+                      const computedAgreementVal = computedFlatPrice + computedParkPrice;
+                      const isDev = editInvoiceForm.invoice_category === 'DEVELOPER';
+                      const brokPct = Number(editInvoiceForm.brokerage_percent || 2.0);
+                      const computedTaxableVal = Math.round(computedAgreementVal * (brokPct / 100));
+
+                      setEditInvoiceForm({
+                        ...editInvoiceForm,
+                        property_code: prop.property_code,
+                        property_title: prop.title || `${prop.property_code} Residence`,
+                        developer_name: prop.developer || prop.builder || '',
+                        developer_gstin: prop.developer_gstin || '',
+                        property_locality: prop.locality || prop.location || '',
+                        property_configuration: prop.configuration || prop.type || '',
+                        flat_price: String(computedFlatPrice),
+                        parking_price: String(computedParkPrice),
+                        agreement_value: String(computedAgreementVal),
+                        taxable_value: String(computedTaxableVal),
+                        particulars: isDev
+                          ? `2.0% Channel Partner Success Fee / Brokerage for ${prop.title} [Code: ${prop.property_code}]`
+                          : `Property Consultation & Processing Charges for ${prop.title} [Code: ${prop.property_code}]`
+                      });
                     }}
-                    style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #22c55e', color: '#4ade80', padding: '7px 10px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '800' }}
-                  >
-                    <option value="">-- Choose Stock Inventory Tracking Code --</option>
-                    {(properties || []).map((p: any, idx: number) => (
-                      <option key={idx} value={p.property_code}>
-                        🏢 {p.property_code} — {p.title} ({p.locality}) | Price: {p.final_price}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
 
                 {/* GRID ROW 1: PROPERTY CODE (LIVE MATCH), TITLE, DEVELOPER */}
@@ -1800,37 +1804,38 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                   </span>
                 </div>
 
-                {/* QUICK SELECT EXISTING CUSTOMER DROPDOWN */}
+                {/* QUICK SELECT EXISTING CUSTOMER SEARCHABLE DROPDOWN */}
                 <div>
                   <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>⚡ Auto-Fill from Customer Master Vault (Select Customer ID / Name):</label>
-                  <select
+                  <SearchableCustomerSelect
+                    customers={customers || []}
                     value={editInvoiceForm.customer_number || ''}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (!val) return;
-                      const selected = (customers || []).find((c: any) => c.customer_number === val || c.name === val || c.id === val || c.customerNumber === val);
-                      if (selected) {
+                    isLight={isLight}
+                    placeholder="-- Choose Customer to Auto-Populate Details --"
+                    onSelectCustomer={(selected) => {
+                      if (!selected) {
                         setEditInvoiceForm({
                           ...editInvoiceForm,
-                          customer_name: selected.name || selected.customer_name || selected.customerName || editInvoiceForm.customer_name,
-                          customer_number: selected.customer_number || selected.customerNumber || selected.id || '',
-                          customer_mobile: selected.mobile || selected.phone || editInvoiceForm.customer_mobile,
-                          customer_email: selected.email || `${(selected.name || 'customer').toLowerCase().replace(/[^a-z0-9]/g, '.')}@gmail.com`,
-                          customer_address: selected.address || selected.full_address || (selected.preferredArea ? `Jessore Road, ${selected.preferredArea}, West Bengal - 700124` : 'Jessore Road, Barasat, Kolkata, West Bengal - 700124'),
-                          place_of_supply: selected.state || selected.place_of_supply || (selected.preferredArea?.includes('Kolkata') || selected.preferredArea?.includes('Barasat') ? '19 - West Bengal' : '19 - West Bengal'),
-                          customer_gstin_pan: selected.gstin || selected.pan || '19ABCDE1234F1Z5'
+                          customer_name: '',
+                          customer_number: '',
+                          customer_mobile: '',
+                          customer_email: '',
+                          customer_address: ''
                         });
+                        return;
                       }
+                      setEditInvoiceForm({
+                        ...editInvoiceForm,
+                        customer_name: selected.name || selected.customer_name || selected.customerName || editInvoiceForm.customer_name,
+                        customer_number: selected.customer_number || selected.customerNumber || selected.id || '',
+                        customer_mobile: selected.mobile || selected.phone || selected.customer_mobile || editInvoiceForm.customer_mobile,
+                        customer_email: selected.email || `${(selected.name || selected.customer_name || 'customer').toLowerCase().replace(/[^a-z0-9]/g, '.')}@gmail.com`,
+                        customer_address: selected.address || selected.full_address || (selected.preferredArea ? `Jessore Road, ${selected.preferredArea}, West Bengal - 700124` : 'Jessore Road, Barasat, Kolkata, West Bengal - 700124'),
+                        place_of_supply: selected.state || selected.place_of_supply || '19 - West Bengal',
+                        customer_gstin_pan: selected.gstin || selected.pan || '19ABCDE1234F1Z5'
+                      });
                     }}
-                    style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #0284c7', color: '#38bdf8', padding: '7px 10px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '800' }}
-                  >
-                    <option value="">-- Choose Customer to Auto-Populate Details --</option>
-                    {(customers || []).map((c: any, idx: number) => (
-                      <option key={idx} value={c.customer_number || c.customerNumber || c.name}>
-                        🆔 {c.customer_number || c.customerNumber || ''} — {c.name || c.customer_name || c.customerName} ({c.mobile || c.phone})
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
 
                 {/* GRID ROW 1: ID (LIVE MATCH), NAME, MOBILE */}

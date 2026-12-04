@@ -67,7 +67,7 @@ export async function login(req: Request, res: Response) {
     return res.status(400).json({ status: 'ERROR', message: 'Email/Username and password are required.' });
   }
 
-  loadData();
+  await loadData();
   let user: any = dbStore.data.users.find((u: any) =>
     (u.email && String(u.email).trim().toLowerCase() === identifier) ||
     (u.username && String(u.username).trim().toLowerCase() === identifier) ||
@@ -174,7 +174,7 @@ export async function login(req: Request, res: Response) {
     sessionRecord,
     ...(dbStore.data.active_sessions || []).filter((s: any) => s.id !== sessionId)
   ].slice(0, 200);
-  saveData();
+  saveData(['active_sessions']);
 
   if (mongoose.connection.readyState === 1) {
     await UserSessionModel.create({
@@ -215,7 +215,7 @@ export async function getCurrentSession(req: AuthRequest, res: Response) {
     return res.status(401).json({ status: 'ERROR', message: 'Not authenticated.' });
   }
 
-  loadData();
+  await loadData();
   let user: any = dbStore.data.users.find((u: any) =>
     (u.id && u.id === req.user?.id) ||
     (u.email && req.user?.email && String(u.email).trim().toLowerCase() === String(req.user.email).trim().toLowerCase())
@@ -250,7 +250,7 @@ export async function updateUserPreferences(req: AuthRequest, res: Response) {
   }
 
   const { active_tab, theme_mode, current_role } = req.body || {};
-  loadData();
+  await loadData();
 
   let matchedUser: any = null;
   dbStore.data.users = dbStore.data.users.map((u: any) => {
@@ -285,7 +285,7 @@ export async function updateUserPreferences(req: AuthRequest, res: Response) {
         : s
     );
   }
-  saveData();
+  saveData(['active_sessions']);
 
   if (mongoose.connection.readyState === 1) {
     const userFilter: any[] = [];
@@ -325,7 +325,7 @@ export async function logout(req: Request, res: Response) {
             ? { ...s, revoked: true, status: 'REVOKED' as const }
             : s
         );
-        saveData();
+        saveData(['active_sessions']);
         if (mongoose.connection.readyState === 1) {
           await UserSessionModel.updateOne(
             { $or: [{ session_id: sessionId }, { id: sessionId }] },
@@ -548,7 +548,7 @@ export async function resetPasswordWithOTP(req: Request, res: Response) {
       return res.status(400).json({ status: 'ERROR', message: 'Invalid verification code.' });
     }
 
-    loadData();
+    await loadData();
     let updatedUser: any = null;
 
     dbStore.data.users = dbStore.data.users.map((u: any) => {
@@ -576,10 +576,10 @@ export async function resetPasswordWithOTP(req: Request, res: Response) {
       dbStore.data.users.push(updatedUser);
     }
 
-    saveData();
+    saveData(['users']);
 
-    // Commit to MongoDB Atlas
-    await syncToMongoDB(dbStore.data).catch((e) => console.warn('syncToMongoDB warning:', e));
+    // Commit only the updated user record to MongoDB Atlas
+    await syncToMongoDB({ users: [updatedUser] }).catch((e) => console.warn('syncToMongoDB warning:', e));
     if (mongoose.connection.readyState === 1) {
       await UserModel.updateOne(
         { $or: [{ id: record.userId }, { email: targetEmail }, { email: record.email }] },

@@ -478,6 +478,10 @@ async function syncCollection(model: mongoose.Model<any>, records: any[]) {
         filter = { role_key: String(rec.role_key || rec.role_code || rec.id) };
       } else if (model.modelName === 'CustomRole' && (rec.key || rec.id)) {
         filter = { key: String(rec.key || rec.id) };
+      } else if (model.modelName === 'User') {
+        filter = rec.id
+          ? { id: String(rec.id) }
+          : (rec.email ? { email: String(rec.email) } : (rec.username ? { username: String(rec.username) } : rec));
       } else if (model.modelName === 'VerifiedDevProject') {
         const devKey = String(rec.developer || '').toLowerCase().trim();
         const projKey = String(rec.project || '').toLowerCase().trim();
@@ -588,52 +592,42 @@ export async function syncToMongoDB(data: any) {
   }
 
   try {
-    if (Array.isArray(data.users)) {
-      if (data.users.length === 0) {
-        await UserModel.deleteMany({
-          id: { $ne: 'USR-01' },
-          username: { $nin: ['admin', 'Avishek Das (Super Admin)'] }
-        }).catch(() => {});
-      } else {
-        const activeIds = data.users.map((u: any) => String(u.id || '')).filter(Boolean);
-        const activeUsernames = data.users.map((u: any) => String(u.username || '')).filter(Boolean);
-        const activeEmails = data.users.map((u: any) => String(u.email || '')).filter(Boolean);
-        await UserModel.deleteMany({
-          $and: [
-            { id: { $nin: activeIds } },
-            { username: { $nin: activeUsernames } },
-            { email: { $nin: activeEmails } },
-            { id: { $ne: 'USR-01' } },
-            { username: { $nin: ['admin', 'Avishek Das (Super Admin)'] } }
-          ]
-        }).catch(() => {});
-      }
+    const allowDiffDeletes = !data._isImplicitBulkSave;
+    if (Array.isArray(data.users) && data.users.length > 0) {
+      // Non-destructive upsert only: never delete users via bulk sync so stale tabs or partial state
+      // can never wipe staff accounts from MongoDB. Explicit deletion uses DELETE /api/v1/security/users/:id.
       await syncCollection(UserModel, data.users);
     }
     if (Array.isArray(data.properties) && data.properties.length > 0) {
       await syncCollection(PropertyModel, data.properties);
     }
     if (Array.isArray(data.customers)) {
-      if (data.customers.length === 0) {
-        await CustomerModel.deleteMany({});
-      } else {
-        const activeCustNums = data.customers.map((c: any) => String(c.customer_number || c.customerNumber || c.id || '')).filter(Boolean);
-        const activeCustIds = data.customers.map((c: any) => String(c.id || c._id || '')).filter(Boolean);
-        await CustomerModel.deleteMany({
-          $and: [
-            { customer_number: { $nin: activeCustNums } },
-            { id: { $nin: [...activeCustNums, ...activeCustIds] } }
-          ]
-        }).catch(() => {});
+      if (allowDiffDeletes) {
+        if (data.customers.length === 0) {
+          if (data._allowFullReset === true) {
+            await CustomerModel.deleteMany({});
+          }
+        } else {
+          const activeCustNums = data.customers.map((c: any) => String(c.customer_number || c.customerNumber || c.id || '')).filter(Boolean);
+          const activeCustIds = data.customers.map((c: any) => String(c.id || c._id || '')).filter(Boolean);
+          await CustomerModel.deleteMany({
+            $and: [
+              { customer_number: { $nin: activeCustNums } },
+              { id: { $nin: [...activeCustNums, ...activeCustIds] } }
+            ]
+          }).catch(() => {});
+        }
       }
       await syncCollection(CustomerModel, data.customers);
     }
     if (Array.isArray(data.recycled_items)) {
-      if (data.recycled_items.length === 0) {
+      if (allowDiffDeletes && data.recycled_items.length === 0) {
         await RecycleBinModel.deleteMany({});
-      } else {
-        const currentIds = data.recycled_items.map((r: any) => String(r.id)).filter(Boolean);
-        await RecycleBinModel.deleteMany({ id: { $nin: currentIds } });
+      } else if (data.recycled_items.length > 0) {
+        if (allowDiffDeletes) {
+          const currentIds = data.recycled_items.map((r: any) => String(r.id)).filter(Boolean);
+          await RecycleBinModel.deleteMany({ id: { $nin: currentIds } });
+        }
         await syncCollection(RecycleBinModel, data.recycled_items);
       }
     }
@@ -684,17 +678,19 @@ export async function syncToMongoDB(data: any) {
     }
     if (Array.isArray(data.bookings)) {
       if (data.bookings.length === 0) {
-        await BookingModel.deleteMany({});
+        if (allowDiffDeletes) await BookingModel.deleteMany({});
       } else {
         await syncCollection(BookingModel, data.bookings);
-        const activeBkgCodes = data.bookings.map((b: any) => String(b.booking_code || b.id || '')).filter(Boolean);
-        const activeBkgIds = data.bookings.map((b: any) => String(b.id || b.booking_code || '')).filter(Boolean);
-        await BookingModel.deleteMany({
-          $and: [
-            { booking_code: { $nin: activeBkgCodes } },
-            { id: { $nin: activeBkgIds } }
-          ]
-        }).catch(() => {});
+        if (allowDiffDeletes) {
+          const activeBkgCodes = data.bookings.map((b: any) => String(b.booking_code || b.id || '')).filter(Boolean);
+          const activeBkgIds = data.bookings.map((b: any) => String(b.id || b.booking_code || '')).filter(Boolean);
+          await BookingModel.deleteMany({
+            $and: [
+              { booking_code: { $nin: activeBkgCodes } },
+              { id: { $nin: activeBkgIds } }
+            ]
+          }).catch(() => {});
+        }
       }
     }
     if (Array.isArray(data.invoices)) await syncCollection(InvoiceModel, data.invoices);
@@ -704,17 +700,19 @@ export async function syncToMongoDB(data: any) {
     }
     if (Array.isArray(data.agreements)) {
       if (data.agreements.length === 0) {
-        await AgreementModel.deleteMany({});
+        if (allowDiffDeletes) await AgreementModel.deleteMany({});
       } else {
         await syncCollection(AgreementModel, data.agreements);
-        const activeCodes = data.agreements.map((a: any) => String(a.agreement_code || a.id || '')).filter(Boolean);
-        const activeIds = data.agreements.map((a: any) => String(a.id || a.agreement_code || '')).filter(Boolean);
-        await AgreementModel.deleteMany({
-          $and: [
-            { agreement_code: { $nin: activeCodes } },
-            { id: { $nin: activeIds } }
-          ]
-        }).catch(() => {});
+        if (allowDiffDeletes) {
+          const activeCodes = data.agreements.map((a: any) => String(a.agreement_code || a.id || '')).filter(Boolean);
+          const activeIds = data.agreements.map((a: any) => String(a.id || a.agreement_code || '')).filter(Boolean);
+          await AgreementModel.deleteMany({
+            $and: [
+              { agreement_code: { $nin: activeCodes } },
+              { id: { $nin: activeIds } }
+            ]
+          }).catch(() => {});
+        }
       }
     }
     const siteVisitsList = Array.isArray(data.site_visits)
@@ -723,34 +721,80 @@ export async function syncToMongoDB(data: any) {
         ? data.scheduledVisits
         : (Array.isArray(data.scheduled_visits) ? data.scheduled_visits : null));
 
-    if (Array.isArray(siteVisitsList)) {
-      if (siteVisitsList.length === 0) {
-        await SiteVisitModel.deleteMany({});
+    if (Array.isArray(siteVisitsList) || (Array.isArray(data.deleted_visit_ids) && data.deleted_visit_ids.length > 0)) {
+      if (data._allowFullReset === true) {
+        const safeList = siteVisitsList || [];
+        if (safeList.length === 0) {
+          await SiteVisitModel.deleteMany({});
+        } else {
+          const activeVisitIds = safeList
+            .map((v: any) => String(v.visitId || v.visitScheduleId || v.site_visit_code || v.id || ''))
+            .filter(Boolean);
+          if (activeVisitIds.length > 0) {
+            await SiteVisitModel.deleteMany({
+              $and: [
+                { visitId: { $nin: activeVisitIds } },
+                { visitScheduleId: { $nin: activeVisitIds } },
+                { id: { $nin: activeVisitIds } }
+              ]
+            }).catch(() => {});
+          }
+        }
       } else {
-        const activeVisitIds = siteVisitsList
-          .map((v: any) => String(v.visitId || v.visitScheduleId || v.site_visit_code || v.id || ''))
-          .filter(Boolean);
-        if (activeVisitIds.length > 0) {
+        // Non-destructive sync: only remove visits explicitly listed in deleted_visit_ids or recycled_items
+        const explicitDeleteVisitIds = new Set<string>();
+        if (Array.isArray(data.deleted_visit_ids)) {
+          data.deleted_visit_ids.forEach((v: any) => {
+            const s = String(v || '').trim();
+            if (s) explicitDeleteVisitIds.add(s);
+          });
+        }
+        if (Array.isArray(data.recycled_items)) {
+          data.recycled_items.forEach((r: any) => {
+            const cat = String(r?.category || r?.type || '').toLowerCase();
+            if (cat.includes('visit')) {
+              [r.id, r.visitId, r.visitScheduleId, r.visitPlanId, r.originalData?.id, r.originalData?.visitId, r.originalData?.visitScheduleId, r.originalData?.visitPlanId]
+                .map((x: any) => String(x || '').trim())
+                .filter(Boolean)
+                .forEach(s => explicitDeleteVisitIds.add(s));
+            }
+          });
+        }
+        if (explicitDeleteVisitIds.size > 0) {
+          const delArr = Array.from(explicitDeleteVisitIds);
           await SiteVisitModel.deleteMany({
-            $and: [
-              { visitId: { $nin: activeVisitIds } },
-              { visitScheduleId: { $nin: activeVisitIds } },
-              { id: { $nin: activeVisitIds } }
+            $or: [
+              { id: { $in: delArr } },
+              { visitId: { $in: delArr } },
+              { visitScheduleId: { $in: delArr } },
+              { site_visit_code: { $in: delArr } }
             ]
           }).catch(() => {});
         }
       }
-      await syncCollection(SiteVisitModel, siteVisitsList);
+      if (Array.isArray(siteVisitsList)) {
+        await syncCollection(SiteVisitModel, siteVisitsList);
+      }
     }
     if (Array.isArray(data.brokerage_records)) await syncCollection(BrokerageModel, data.brokerage_records);
-    if (Array.isArray(data.followups)) {
-      if (data.followups.length === 0) {
-        await FollowupModel.deleteMany({});
-      } else {
-        const currentIds = data.followups.map((f: any) => String(f.id || f._id)).filter(Boolean);
-        if (currentIds.length > 0) {
-          await FollowupModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+    if (Array.isArray(data.followups) || (Array.isArray(data.deleted_followup_ids) && data.deleted_followup_ids.length > 0)) {
+      if (data._allowFullReset === true) {
+        const safeFolList = data.followups || [];
+        if (safeFolList.length === 0) {
+          await FollowupModel.deleteMany({});
+        } else {
+          const currentIds = safeFolList.map((f: any) => String(f.id || f._id)).filter(Boolean);
+          if (currentIds.length > 0) {
+            await FollowupModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+          }
         }
+      } else if (Array.isArray(data.deleted_followup_ids) && data.deleted_followup_ids.length > 0) {
+        const delIds = data.deleted_followup_ids.map((id: any) => String(id || '').trim()).filter(Boolean);
+        if (delIds.length > 0) {
+          await FollowupModel.deleteMany({ id: { $in: delIds } }).catch(() => {});
+        }
+      }
+      if (Array.isArray(data.followups)) {
         await syncCollection(FollowupModel, data.followups);
       }
     }
@@ -759,22 +803,26 @@ export async function syncToMongoDB(data: any) {
     if (Array.isArray(data.cost_sheets)) await syncCollection(CostSheetModel, data.cost_sheets);
     if (Array.isArray(data.cost_sheet_shares)) {
       if (data.cost_sheet_shares.length === 0) {
-        await CostSheetShareModel.deleteMany({});
+        if (allowDiffDeletes) await CostSheetShareModel.deleteMany({});
       } else {
-        const currentIds = data.cost_sheet_shares.map((s: any) => String(s.id || s._id)).filter(Boolean);
-        if (currentIds.length > 0) {
-          await CostSheetShareModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+        if (allowDiffDeletes) {
+          const currentIds = data.cost_sheet_shares.map((s: any) => String(s.id || s._id)).filter(Boolean);
+          if (currentIds.length > 0) {
+            await CostSheetShareModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+          }
         }
         await syncCollection(CostSheetShareModel, data.cost_sheet_shares);
       }
     }
     if (Array.isArray(data.property_units)) {
       if (data.property_units.length === 0) {
-        await PropertyUnitModel.deleteMany({});
+        if (allowDiffDeletes) await PropertyUnitModel.deleteMany({});
       } else {
-        const currentIds = data.property_units.map((u: any) => String(u.id || u.unit_code || u._id)).filter(Boolean);
-        if (currentIds.length > 0) {
-          await PropertyUnitModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+        if (allowDiffDeletes) {
+          const currentIds = data.property_units.map((u: any) => String(u.id || u.unit_code || u._id)).filter(Boolean);
+          if (currentIds.length > 0) {
+            await PropertyUnitModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+          }
         }
         await syncCollection(PropertyUnitModel, data.property_units);
       }
@@ -795,94 +843,108 @@ export async function syncToMongoDB(data: any) {
     }
     if (Array.isArray(data.role_permissions)) {
       if (data.role_permissions.length === 0) {
-        await RolePermissionModel.deleteMany({});
+        if (allowDiffDeletes) await RolePermissionModel.deleteMany({});
       } else {
-        const currentKeys = data.role_permissions.map((r: any) => String(r.role_key || r.role_code || r.id)).filter(Boolean);
-        if (currentKeys.length > 0) {
-          await RolePermissionModel.deleteMany({ role_key: { $nin: currentKeys } }).catch(() => {});
+        if (allowDiffDeletes) {
+          const currentKeys = data.role_permissions.map((r: any) => String(r.role_key || r.role_code || r.id)).filter(Boolean);
+          if (currentKeys.length > 0) {
+            await RolePermissionModel.deleteMany({ role_key: { $nin: currentKeys } }).catch(() => {});
+          }
         }
         await syncCollection(RolePermissionModel, data.role_permissions);
       }
     }
     if (Array.isArray(data.custom_roles)) {
       if (data.custom_roles.length === 0) {
-        await CustomRoleModel.deleteMany({});
+        if (allowDiffDeletes) await CustomRoleModel.deleteMany({});
       } else {
-        const currentKeys = data.custom_roles.map((r: any) => String(r.key || r.id)).filter(Boolean);
-        if (currentKeys.length > 0) {
-          await CustomRoleModel.deleteMany({ key: { $nin: currentKeys } }).catch(() => {});
+        if (allowDiffDeletes) {
+          const currentKeys = data.custom_roles.map((r: any) => String(r.key || r.id)).filter(Boolean);
+          if (currentKeys.length > 0) {
+            await CustomRoleModel.deleteMany({ key: { $nin: currentKeys } }).catch(() => {});
+          }
         }
         await syncCollection(CustomRoleModel, data.custom_roles);
       }
     }
     if (Array.isArray(data.notifications)) {
       if (data.notifications.length === 0) {
-        await NotificationModel.deleteMany({});
+        if (allowDiffDeletes) await NotificationModel.deleteMany({});
       } else {
-        const currentIds = data.notifications.map((n: any) => String(n.id || n._id)).filter(Boolean);
-        if (currentIds.length > 0) {
-          await NotificationModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+        if (allowDiffDeletes) {
+          const currentIds = data.notifications.map((n: any) => String(n.id || n._id)).filter(Boolean);
+          if (currentIds.length > 0) {
+            await NotificationModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+          }
         }
         await syncCollection(NotificationModel, data.notifications);
       }
     }
     if (Array.isArray(data.matching_requests)) {
-      if (data.matching_requests.length === 0) {
-        await MatchingRequestModel.deleteMany({});
-      } else {
-        const activeReqIds = data.matching_requests.map((r: any) => String(r.requestId || r.id || '')).filter(Boolean);
-        const activeCustNums = data.matching_requests.map((r: any) => String(r.customerNumber || r.customer_number || '')).filter(Boolean);
-        await MatchingRequestModel.deleteMany({
-          $and: [
-            { requestId: { $nin: activeReqIds } },
-            { id: { $nin: activeReqIds } },
-            ...(activeCustNums.length > 0 ? [{ customerNumber: { $nin: activeCustNums } }] : [])
-          ]
-        }).catch(() => {});
+      if (allowDiffDeletes) {
+        if (data.matching_requests.length === 0) {
+          await MatchingRequestModel.deleteMany({});
+        } else {
+          const activeReqIds = data.matching_requests.map((r: any) => String(r.requestId || r.id || '')).filter(Boolean);
+          const activeCustNums = data.matching_requests.map((r: any) => String(r.customerNumber || r.customer_number || '')).filter(Boolean);
+          await MatchingRequestModel.deleteMany({
+            $and: [
+              { requestId: { $nin: activeReqIds } },
+              { id: { $nin: activeReqIds } },
+              ...(activeCustNums.length > 0 ? [{ customerNumber: { $nin: activeCustNums } }] : [])
+            ]
+          }).catch(() => {});
+        }
       }
       await syncCollection(MatchingRequestModel, data.matching_requests);
     }
     const pvaList = Array.isArray(data.pva_agreements) ? data.pva_agreements : (Array.isArray(data.project_visit_agreements) ? data.project_visit_agreements : null);
     if (Array.isArray(pvaList)) {
       if (pvaList.length === 0) {
-        await ProjectVisitAgreementModel.deleteMany({});
+        if (allowDiffDeletes) await ProjectVisitAgreementModel.deleteMany({});
       } else {
         await syncCollection(ProjectVisitAgreementModel, pvaList);
-        const activePvaIds = pvaList.map((p: any) => String(p.projectVisitAgreementId || p.id || '')).filter(Boolean);
-        const activeIds = pvaList.map((p: any) => String(p.id || p.projectVisitAgreementId || '')).filter(Boolean);
-        await ProjectVisitAgreementModel.deleteMany({
-          $and: [
-            { projectVisitAgreementId: { $nin: activePvaIds } },
-            { id: { $nin: activeIds } }
-          ]
-        }).catch(() => {});
+        if (allowDiffDeletes) {
+          const activePvaIds = pvaList.map((p: any) => String(p.projectVisitAgreementId || p.id || '')).filter(Boolean);
+          const activeIds = pvaList.map((p: any) => String(p.id || p.projectVisitAgreementId || '')).filter(Boolean);
+          await ProjectVisitAgreementModel.deleteMany({
+            $and: [
+              { projectVisitAgreementId: { $nin: activePvaIds } },
+              { id: { $nin: activeIds } }
+            ]
+          }).catch(() => {});
+        }
       }
     }
     if (Array.isArray(data.sourcing_requests)) {
-      if (data.sourcing_requests.length === 0) {
-        await SourcingRequestModel.deleteMany({});
-      } else {
-        const activeSrcIds = data.sourcing_requests.map((s: any) => String(s.id || s.sourcing_id || '')).filter(Boolean);
-        if (activeSrcIds.length > 0) {
-          await SourcingRequestModel.deleteMany({ id: { $nin: activeSrcIds } }).catch(() => {});
+      if (allowDiffDeletes) {
+        if (data.sourcing_requests.length === 0) {
+          await SourcingRequestModel.deleteMany({});
+        } else {
+          const activeSrcIds = data.sourcing_requests.map((s: any) => String(s.id || s.sourcing_id || '')).filter(Boolean);
+          if (activeSrcIds.length > 0) {
+            await SourcingRequestModel.deleteMany({ id: { $nin: activeSrcIds } }).catch(() => {});
+          }
         }
       }
       await syncCollection(SourcingRequestModel, data.sourcing_requests);
     }
     if (Array.isArray(data.visit_feedbacks)) {
-      if (data.visit_feedbacks.length === 0) {
-        await VisitFeedbackModel.deleteMany({});
-      } else {
-        const activeFbIds = data.visit_feedbacks.map((fb: any) => String(fb.id || fb.visitId || '')).filter(Boolean);
-        if (activeFbIds.length > 0) {
-          await VisitFeedbackModel.deleteMany({ id: { $nin: activeFbIds } }).catch(() => {});
+      if (allowDiffDeletes) {
+        if (data.visit_feedbacks.length === 0) {
+          await VisitFeedbackModel.deleteMany({});
+        } else {
+          const activeFbIds = data.visit_feedbacks.map((fb: any) => String(fb.id || fb.visitId || '')).filter(Boolean);
+          if (activeFbIds.length > 0) {
+            await VisitFeedbackModel.deleteMany({ id: { $nin: activeFbIds } }).catch(() => {});
+          }
         }
       }
       await syncCollection(VisitFeedbackModel, data.visit_feedbacks);
     }
     if (Array.isArray(data.developers)) {
       // Safely delete ONLY developers explicitly marked as recycled in recycled_items
-      if (Array.isArray(data.recycled_items)) {
+      if (allowDiffDeletes && Array.isArray(data.recycled_items)) {
         const recycledDevIds = data.recycled_items
           .filter((r: any) => r && (r.category === 'Developer' || r.type === 'Developer'))
           .map((r: any) => String(r.id || r.originalData?.id || ''))
@@ -895,13 +957,15 @@ export async function syncToMongoDB(data: any) {
     }
     if (Array.isArray(data.verified_dev_projects)) {
       if (data.verified_dev_projects.length === 0) {
-        await VerifiedDevProjectModel.deleteMany({}).catch(() => {});
+        if (allowDiffDeletes) await VerifiedDevProjectModel.deleteMany({}).catch(() => {});
       } else {
-        const currentKeys = data.verified_dev_projects
-          .map((v: any) => v.key ? String(v.key) : `${String(v.developer || '').toLowerCase().trim()}:::${String(v.project || '').toLowerCase().trim()}`)
-          .filter(Boolean);
-        if (currentKeys.length > 0) {
-          await VerifiedDevProjectModel.deleteMany({ key: { $nin: currentKeys } }).catch(() => {});
+        if (allowDiffDeletes) {
+          const currentKeys = data.verified_dev_projects
+            .map((v: any) => v.key ? String(v.key) : `${String(v.developer || '').toLowerCase().trim()}:::${String(v.project || '').toLowerCase().trim()}`)
+            .filter(Boolean);
+          if (currentKeys.length > 0) {
+            await VerifiedDevProjectModel.deleteMany({ key: { $nin: currentKeys } }).catch(() => {});
+          }
         }
         await syncCollection(VerifiedDevProjectModel, data.verified_dev_projects);
       }
@@ -909,10 +973,12 @@ export async function syncToMongoDB(data: any) {
     if (Array.isArray(data.rating_invites)) await syncCollection(RatingInviteModel, data.rating_invites);
     if (Array.isArray(data.files)) {
       if (data.files.length === 0) {
-        await FileModel.deleteMany({});
+        if (allowDiffDeletes) await FileModel.deleteMany({});
       } else {
-        const currentIds = data.files.map((f: any) => String(f.id || f._id)).filter(Boolean);
-        await FileModel.deleteMany({ id: { $nin: currentIds } });
+        if (allowDiffDeletes) {
+          const currentIds = data.files.map((f: any) => String(f.id || f._id)).filter(Boolean);
+          await FileModel.deleteMany({ id: { $nin: currentIds } });
+        }
         await syncCollection(FileModel, data.files);
       }
     }
@@ -1050,50 +1116,6 @@ export async function loadDataFromMongoDB() {
         const tb = new Date(b?.updated_at || b?.created_at || 0).getTime() || 0;
         return tb - ta;
       });
-
-    // Dynamically delete corrupted/flagged test customer records by their database identifiers
-    if (mongoCustomers.length > sanitizedCustomers.length) {
-      const purgeCustIds: any[] = [];
-      const purgeCustCustomIds: string[] = [];
-      mongoCustomers.forEach((c: any) => {
-        if (isTestRecord(c)) {
-          if (c._id) purgeCustIds.push(c._id);
-          if (c.id) purgeCustCustomIds.push(String(c.id));
-          if (c.customer_number) purgeCustCustomIds.push(String(c.customer_number));
-        }
-      });
-      const conditions: any[] = [];
-      if (purgeCustIds.length > 0) conditions.push({ _id: { $in: purgeCustIds } });
-      if (purgeCustCustomIds.length > 0) {
-        conditions.push({ id: { $in: purgeCustCustomIds } });
-        conditions.push({ customer_number: { $in: purgeCustCustomIds } });
-      }
-      if (conditions.length > 0) {
-        CustomerModel.deleteMany({ $or: conditions }).catch(() => {});
-      }
-    }
-
-    // Dynamically delete corrupted/flagged test lead records by their database identifiers
-    if (mongoLeads.length > sanitizedLeads.length) {
-      const purgeLeadIds: any[] = [];
-      const purgeLeadCustomIds: string[] = [];
-      mongoLeads.forEach((l: any) => {
-        if (isTestRecord(l)) {
-          if (l._id) purgeLeadIds.push(l._id);
-          if (l.id) purgeLeadCustomIds.push(String(l.id));
-          if (l.lead_number) purgeLeadCustomIds.push(String(l.lead_number));
-        }
-      });
-      const conditions: any[] = [];
-      if (purgeLeadIds.length > 0) conditions.push({ _id: { $in: purgeLeadIds } });
-      if (purgeLeadCustomIds.length > 0) {
-        conditions.push({ id: { $in: purgeLeadCustomIds } });
-        conditions.push({ lead_number: { $in: purgeLeadCustomIds } });
-      }
-      if (conditions.length > 0) {
-        LeadModel.deleteMany({ $or: conditions }).catch(() => {});
-      }
-    }
 
     // Exclude any properties that have been moved to the recycle bin
     const recycledPropCodes = new Set<string>();

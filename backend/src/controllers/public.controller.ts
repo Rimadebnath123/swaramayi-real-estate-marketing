@@ -1095,7 +1095,7 @@ export async function getPublicFiles(req: Request, res: Response) {
       }
     ];
     (dbStore.data as any).files = files;
-    saveData();
+    saveData(['files']);
   }
 
   const { category } = req.query;
@@ -1143,7 +1143,7 @@ export async function createPublicFile(req: Request, res: Response) {
     };
 
     (dbStore.data as any).files.unshift(newFile);
-    saveData();
+    saveData(['files']);
 
     return res.status(201).json({
       status: 'success',
@@ -1194,7 +1194,7 @@ export async function updatePublicFile(req: Request, res: Response) {
     };
 
     files[index] = updatedFile;
-    saveData();
+    saveData(['files']);
 
     return res.json({
       status: 'success',
@@ -1233,7 +1233,7 @@ export async function deletePublicFile(req: Request, res: Response) {
       });
     }
 
-    saveData();
+    saveData(['files']);
 
     return res.json({
       status: 'success',
@@ -1381,7 +1381,7 @@ export async function getPublicAdvisorRatings(req: Request, res: Response) {
     });
   }
 
-  saveData();
+  saveData(['rating_invites', 'users']);
 
   return res.json({
     status: 'success',
@@ -1421,7 +1421,7 @@ export async function createPublicAdvisorRatingInvite(req: Request, res: Respons
   };
 
   (dbStore.data as any).rating_invites.unshift(newInvite);
-  saveData();
+  saveData(['rating_invites']);
 
   try {
     await RatingInviteModel.findOneAndUpdate(
@@ -1431,7 +1431,7 @@ export async function createPublicAdvisorRatingInvite(req: Request, res: Respons
     );
   } catch (e) {}
 
-  syncToMongoDB(dbStore.data).catch(() => {});
+  syncToMongoDB({ rating_invites: (dbStore.data as any).rating_invites }).catch(() => {});
 
   return res.json({
     status: 'success',
@@ -1534,8 +1534,14 @@ export async function submitPublicAdvisorRating(req: Request, res: Response) {
     );
   } catch (e) {}
 
-  saveData();
-  syncToMongoDB(dbStore.data).catch(() => {});
+  saveData(['rating_invites']);
+  syncToMongoDB({ rating_invites: (dbStore.data as any).rating_invites }).catch(() => {});
+  if (targetUser && mongoose.connection.readyState === 1) {
+    try {
+      const { UserModel } = await import('../db/mongoPersistence.js');
+      await UserModel.updateOne({ id: targetUser.id }, { $set: { rating: advisorAvgRating } }).catch(() => {});
+    } catch {}
+  }
 
   return res.status(200).json({
     status: 'success',
@@ -1559,7 +1565,7 @@ export async function clearPublicAdvisorRatings(req: Request, res: Response) {
       v.visit_status !== 'RATED' && !String(v.site_visit_code || '').includes('RATING') && !String(v.feedback_notes || '').includes('Rating')
     );
   }
-  saveData();
+  saveData(['rating_invites', 'site_visits']);
 
   try {
     const { RatingInviteModel, SiteVisitModel } = await import('../db/mongoPersistence.js');
@@ -1582,7 +1588,7 @@ export async function clearPublicAdvisorRatings(req: Request, res: Response) {
 }
 
 export async function deletePublicAdvisorRatingById(req: Request, res: Response) {
-  loadData();
+  await loadData();
   const { id } = req.params;
   const targetId = String(id).trim();
 
@@ -1631,7 +1637,7 @@ export async function deletePublicAdvisorRatingById(req: Request, res: Response)
     });
   }
 
-  saveData();
+  saveData(['rating_invites', 'site_visits']);
 
   try {
     const { RatingInviteModel, SiteVisitModel } = await import('../db/mongoPersistence.js');

@@ -25,6 +25,8 @@ interface MatchingManagementViewProps {
   setActiveTab: (tab: string) => void;
   setActiveCostSheetShareSubTab: (tab: string) => void;
   setSearchQuery: (query: string) => void;
+  setIndividualCostSheetsSearch?: (val: string) => void;
+  setIndividualCostSheetsStatusFilter?: (val: string) => void;
   customers: any[];
   setCustomers?: React.Dispatch<React.SetStateAction<any[]>>;
   setSelectedCust: (cust: any) => void;
@@ -37,6 +39,7 @@ interface MatchingManagementViewProps {
   handleRowLevelCreateCostSheet: (prop: any) => void;
   handleBulkCreateCostSheets: () => void;
   individualCostSheets?: any[];
+  setIndividualCostSheets?: React.Dispatch<React.SetStateAction<any[]>>;
   sourcingRequests?: any[];
   setSourcingRequests?: React.Dispatch<React.SetStateAction<any[]>>;
   bookings?: any[];
@@ -179,6 +182,8 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
   setActiveTab,
   setActiveCostSheetShareSubTab,
   setSearchQuery,
+  setIndividualCostSheetsSearch,
+  setIndividualCostSheetsStatusFilter,
   customers = [],
   setCustomers,
   setSelectedCust,
@@ -191,6 +196,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
   handleRowLevelCreateCostSheet,
   handleBulkCreateCostSheets,
   individualCostSheets = [],
+  setIndividualCostSheets,
   sourcingRequests = [],
   setSourcingRequests,
   bookings = [],
@@ -205,6 +211,19 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
   const roleUpper = (currentRole || '').toUpperCase().replace(/_/g, ' ');
   const isStrictSuperAdmin = !currentRole || roleUpper.includes('SUPER') || roleUpper.includes('OWNER');
   const isSuperAdmin = isStrictSuperAdmin;
+
+  const activeIndividualCostSheets = React.useMemo(
+    () => (individualCostSheets || []).filter((cs: any) => cs && cs.status !== 'CANCELLED'),
+    [individualCostSheets]
+  );
+
+  const navigateToCostSheetSharing = () => {
+    setSearchQuery('');
+    if (setIndividualCostSheetsSearch) setIndividualCostSheetsSearch('');
+    if (setIndividualCostSheetsStatusFilter) setIndividualCostSheetsStatusFilter('ALL');
+    setActiveTab('cost_sheet_share');
+    setActiveCostSheetShareSubTab('individual_cost_sheets');
+  };
 
   // Auto-clear lingering external search query (e.g. COST-SHEET-..., SRM-INV-...) when viewing Matching Management
   useEffect(() => {
@@ -228,6 +247,23 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
       }
     }
   }, []);
+
+  const getSuperBuiltupAreaDisplay = (p: any): string => {
+    const rawSuper = p?.super_builtup_area ?? p?.superBuiltupArea ?? p?.built_up_area ?? p?.builtup_area;
+    if (rawSuper !== undefined && rawSuper !== null && String(rawSuper).trim() !== '') {
+      const str = String(rawSuper).trim();
+      return str.toLowerCase().includes('sq') ? str : `${str} Sq.Ft.`;
+    }
+    const carpetNum = parseFloat(String(p?.carpet_area || '').replace(/[^0-9.]/g, ''));
+    if (!isNaN(carpetNum) && carpetNum > 0) {
+      return `${Math.round(carpetNum / 0.7)} Sq.Ft.`;
+    }
+    if (p?.area_sqft) {
+      const str = String(p.area_sqft).trim();
+      return str.toLowerCase().includes('sq') ? str : `${str} Sq.Ft.`;
+    }
+    return 'N/A';
+  };
 
   // Dynamic property status helper
   const getDynamicPropertyStatus = (p: any) => {
@@ -1113,7 +1149,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
             req.customerNumber || req.customerId,
             req.customerName || req.name,
             req.mobile,
-            individualCostSheets,
+            activeIndividualCostSheets,
             costSheetShares,
             scheduledVisits
           );
@@ -1474,11 +1510,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                         <div style={{ borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '10px', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
                           {isCostSheetCreated ? (
                             <button 
-                              onClick={() => {
-                                setActiveTab('cost_sheet_share');
-                                setActiveCostSheetShareSubTab('individual_cost_sheets');
-                                setSearchQuery(req.costSheetId || req.customerNumber);
-                              }} 
+                              onClick={() => navigateToCostSheetSharing()} 
                               style={{ flex: '1 1 100%', justifyContent: 'center', background: 'linear-gradient(135deg, #22c55e 0%, #16a34a 100%)', color: '#ffffff', border: 'none', padding: '8px 12px', borderRadius: '6px', fontWeight: '900', fontSize: '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}
                             >
                               📋 View in Cost Sheet Sharing →
@@ -1648,11 +1680,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                               <div style={{ display: 'flex', gap: '6px', justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap' }}>
                                 {isCostSheetCreated ? (
                                   <button 
-                                    onClick={() => {
-                                      setActiveTab('cost_sheet_share');
-                                      setActiveCostSheetShareSubTab('individual_cost_sheets');
-                                      setSearchQuery(req.costSheetId || req.customerNumber);
-                                    }} 
+                                    onClick={() => navigateToCostSheetSharing()} 
                                     style={{ background: 'linear-gradient(135deg, #22c55e 0%, #16a34a 100%)', color: '#ffffff', border: 'none', padding: '6px 12px', borderRadius: '6px', fontWeight: '900', fontSize: '0.75rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}
                                   >
                                     📋 View in Cost Sheet Sharing →
@@ -1829,9 +1857,24 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                     </div>
                     <button 
                       onClick={() => {
-                        setActiveTab('cost_sheet_share');
-                        setActiveCostSheetShareSubTab('individual_cost_sheets');
-                        setSearchQuery(activeMatchingReq.costSheetId || activeMatchingReq.customerNumber);
+                        if (selectedPropertyIds.length > 0) {
+                          const shouldCreate = window.confirm(
+                            `You have ${selectedPropertyIds.length} selected property/properties (${selectedPropertyIds.join(', ')}) that do not have Cost Sheets created yet.\n\nClick OK to create their Cost Sheet(s) now before opening Cost Sheet Sharing, or Cancel to open Cost Sheet Sharing without creating.`
+                          );
+                          if (shouldCreate) {
+                            if (selectedPropertyIds.length === 1) {
+                              const codeUpper = String(selectedPropertyIds[0] || '').trim().toUpperCase();
+                              const singleProp = properties.find(p => String(p.property_code || p.id || '').trim().toUpperCase() === codeUpper);
+                              if (singleProp) {
+                                handleRowLevelCreateCostSheet(singleProp);
+                                return;
+                              }
+                            }
+                            handleBulkCreateCostSheets();
+                            return;
+                          }
+                        }
+                        navigateToCostSheetSharing();
                       }} 
                       style={{ width: windowWidth <= 640 ? '100%' : 'auto', justifyContent: 'center', background: '#22c55e', color: '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
                     >
@@ -1887,7 +1930,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                     activeMatchingReq.customerNumber || activeMatchingReq.customerId,
                     activeMatchingReq.customerName || activeMatchingReq.name,
                     activeMatchingReq.mobile,
-                    individualCostSheets,
+                    activeIndividualCostSheets,
                     costSheetShares,
                     scheduledVisits
                   );
@@ -2057,7 +2100,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                         activeMatchingReq.customerNumber || activeMatchingReq.customerId,
                         activeMatchingReq.customerName || activeMatchingReq.name,
                         activeMatchingReq.mobile,
-                        individualCostSheets,
+                        activeIndividualCostSheets,
                         costSheetShares,
                         scheduledVisits
                       )
@@ -2316,7 +2359,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                             activeMatchingReq.customerNumber || activeMatchingReq.customerId,
                             activeMatchingReq.customerName || activeMatchingReq.name,
                             activeMatchingReq.mobile,
-                            individualCostSheets,
+                            activeIndividualCostSheets,
                             costSheetShares,
                             scheduledVisits
                           )
@@ -2357,7 +2400,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                     activeMatchingReq.customerNumber || activeMatchingReq.customerId,
                     activeMatchingReq.customerName || activeMatchingReq.name,
                     activeMatchingReq.mobile,
-                    individualCostSheets,
+                    activeIndividualCostSheets,
                     costSheetShares,
                     scheduledVisits
                   )
@@ -2907,7 +2950,9 @@ const matchedPropsList = evaluatedPropsList
                             <div>
                               <span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.7rem', display: 'block' }}>Config & Area:</span>
                               <strong style={{ color: '#fbbf24' }}>{p.configuration}</strong>
-                              <div style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8' }}>{p.carpet_area || p.area_sqft}</div>
+                              <div style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8' }} title="Super Built-up Area">
+                                {getSuperBuiltupAreaDisplay(p)} <span style={{ fontSize: '0.64rem', opacity: 0.85 }}>(Super Built-up)</span>
+                              </div>
                             </div>
                             <div style={{ gridColumn: windowWidth <= 480 ? '1' : 'span 2', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: isLight ? '1px solid #e2e8f0' : '1px solid #334155', paddingTop: '6px', marginTop: '2px' }}>
                               <span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Total Base price with Others:</span>
@@ -2959,11 +3004,7 @@ const matchedPropsList = evaluatedPropsList
                           <div style={{ borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '10px', display: 'flex', justifyContent: 'flex-end' }}>
                             {isUsedInCostSheet ? (
                               <button 
-                                onClick={() => {
-                                  setActiveTab('cost_sheet_share');
-                                  setActiveCostSheetShareSubTab('individual_cost_sheets');
-                                  setSearchQuery(usedObj?.costSheetId || p.property_code);
-                                }} 
+                                onClick={() => navigateToCostSheetSharing()} 
                                 style={{ width: '100%', justifyContent: 'center', background: 'rgba(234, 179, 8, 0.2)', color: '#fbbf24', border: '1px solid #eab308', padding: '10px 14px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
                               >
                                 🔒 Cost Sheet Created ({usedObj?.costSheetId || 'View'}) →
@@ -3074,7 +3115,8 @@ const matchedPropsList = evaluatedPropsList
                             </td>
                             <td style={{ padding: '12px' }}>
                               <span style={{ color: '#fbbf24', fontWeight: '800' }}>{p.configuration}</span>
-                              <br /><span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>{p.carpet_area}</span>
+                              <br /><span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }} title="Super Built-up Area">{getSuperBuiltupAreaDisplay(p)}</span>
+                              <div style={{ fontSize: '0.64rem', color: isLight ? '#94a3b8' : '#64748b' }}>Super Built-up</div>
                             </td>
                             <td style={{ padding: '12px', color: '#4ade80', fontWeight: '900', fontSize: '0.95rem' }}>
                               <div>{computeTotalBaseWithOtherCharges(p)}</div>
@@ -3150,11 +3192,7 @@ const matchedPropsList = evaluatedPropsList
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'center' }}>
                               {isUsedInCostSheet ? (
                                 <button 
-                                  onClick={() => {
-                                    setActiveTab('cost_sheet_share');
-                                    setActiveCostSheetShareSubTab('individual_cost_sheets');
-                                    setSearchQuery(usedObj?.costSheetId || p.property_code);
-                                  }} 
+                                  onClick={() => navigateToCostSheetSharing()} 
                                   style={{ background: 'rgba(234, 179, 8, 0.2)', color: '#fbbf24', border: '1px solid #eab308', padding: '6px 12px', borderRadius: '6px', fontWeight: '900', fontSize: '0.75rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}
                                 >
                                   🔒 Cost Sheet Created ({usedObj?.costSheetId || 'View'}) →
@@ -3277,8 +3315,16 @@ const matchedPropsList = evaluatedPropsList
                     return;
                   }
                   if (selectedPropertyIds.length === 1) {
-                    const singleProp = properties.find(p => p.property_code === selectedPropertyIds[0]) || properties[0];
-                    handleRowLevelCreateCostSheet(singleProp);
+                    const targetCodeUpper = String(selectedPropertyIds[0] || '').trim().toUpperCase();
+                    const singleProp = properties.find(p =>
+                      String(p.property_code || '').trim().toUpperCase() === targetCodeUpper ||
+                      String(p.id || '').trim().toUpperCase() === targetCodeUpper
+                    );
+                    if (singleProp) {
+                      handleRowLevelCreateCostSheet(singleProp);
+                    } else {
+                      handleBulkCreateCostSheets();
+                    }
                   } else {
                     handleBulkCreateCostSheets();
                   }

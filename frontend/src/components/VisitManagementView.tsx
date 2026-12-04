@@ -1,5 +1,5 @@
-import React, { useState, useMemo } from 'react';
-import { Plus, Navigation, MapPin, Trash2, TrendingUp, Users, Building2, CheckCircle2, Award, Calendar, BarChart3, Filter, ArrowUpRight, DollarSign, Target, Star, Flame, Zap, ShieldAlert, Sparkles, RefreshCw, Send, Copy, Share2, Mail, MessageSquare, Check, Phone, ExternalLink, Link2, Search, X } from 'lucide-react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { Plus, Navigation, MapPin, Trash2, TrendingUp, Users, Building2, CheckCircle2, Award, Calendar, BarChart3, Filter, ArrowUpRight, DollarSign, Target, Star, Flame, Zap, ShieldAlert, Sparkles, RefreshCw, Send, Copy, Share2, Mail, MessageSquare, Check, Phone, ExternalLink, Link2, Search, X, ChevronDown } from 'lucide-react';
 import { getCustomerUsedPropertyCodes } from './MatchingManagementView';
 
 interface VisitManagementViewProps {
@@ -42,6 +42,11 @@ interface VisitManagementViewProps {
   setSelectedCust: (val: any) => void;
   setActiveMatchingSubTab: (tab: string) => void;
   setShowLogSalesFeedbackModal: (val: boolean) => void;
+  showLogSalesFeedbackModal?: boolean;
+  salesFeedbackForm?: any;
+  setSalesFeedbackForm?: React.Dispatch<React.SetStateAction<any>>;
+  handleSaveFeedback?: (e?: React.FormEvent) => void;
+  dynamicSalesExecutives?: any[];
   handleOpenFeedbackModal?: (visitItem?: any) => void;
   visitFeedbacks?: any[];
   setVisitFeedbacks?: React.Dispatch<React.SetStateAction<any[]>>;
@@ -108,6 +113,11 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
   setSelectedCust,
   setActiveMatchingSubTab,
   setShowLogSalesFeedbackModal,
+  showLogSalesFeedbackModal = false,
+  salesFeedbackForm,
+  setSalesFeedbackForm,
+  handleSaveFeedback,
+  dynamicSalesExecutives = [],
   handleOpenFeedbackModal,
   visitFeedbacks = [],
   setVisitFeedbacks,
@@ -134,6 +144,151 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
   const roleUpper = (currentRole || '').toUpperCase().replace(/_/g, ' ');
   const isStrictSuperAdmin = !currentRole || roleUpper.includes('SUPER') || roleUpper.includes('OWNER');
   const isSuperAdmin = isStrictSuperAdmin;
+
+  const [isFeedbackModalMinimized, setIsFeedbackModalMinimized] = useState<boolean>(false);
+  const [feedbackCustomerDropdownOpen, setFeedbackCustomerDropdownOpen] = useState<boolean>(false);
+  const [feedbackCustomerSearch, setFeedbackCustomerSearch] = useState<string>('');
+  const [feedbackCustomPropertyMode, setFeedbackCustomPropertyMode] = useState<boolean>(false);
+  const feedbackCustDropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (showLogSalesFeedbackModal) {
+      setIsFeedbackModalMinimized(false);
+      setFeedbackCustomerDropdownOpen(false);
+      setFeedbackCustomerSearch('');
+      setFeedbackCustomPropertyMode(false);
+    }
+  }, [showLogSalesFeedbackModal]);
+
+  useEffect(() => {
+    const handleClickOutsideFeedbackCust = (e: MouseEvent) => {
+      if (feedbackCustDropdownRef.current && !feedbackCustDropdownRef.current.contains(e.target as Node)) {
+        setFeedbackCustomerDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutsideFeedbackCust);
+    return () => document.removeEventListener('mousedown', handleClickOutsideFeedbackCust);
+  }, []);
+
+  const getCustomerVisitedPropertiesForFeedback = (custName?: string, custMobile?: string, custCode?: string) => {
+    const cleanName = (custName || '').trim().toLowerCase();
+    const cleanMobDigits = (custMobile || '').replace(/\D/g, '');
+    const cleanCode = (custCode || '').trim().toLowerCase();
+
+    if (!cleanName && cleanMobDigits.length < 7 && !cleanCode) return [];
+
+    const matchesCust = (rec: any) => {
+      if (!rec) return false;
+      const rCode = (rec.customerNumber || rec.customerId || rec.customer_number || '').toString().trim().toLowerCase();
+      const rMob = (rec.mobile || rec.phone || rec.customer_mobile || '').toString().replace(/\D/g, '');
+      const rName = (rec.customerName || rec.customer_name || rec.full_name || rec.name || '').toString().trim().toLowerCase();
+
+      if (cleanCode && rCode && rCode === cleanCode) return true;
+      if (cleanMobDigits.length >= 7 && rMob.length >= 7 && (rMob === cleanMobDigits || rMob.slice(-10) === cleanMobDigits.slice(-10))) return true;
+      if (cleanName.length > 1 && cleanName !== 'customer' && cleanName !== 'valued customer' && rName === cleanName) return true;
+      return false;
+    };
+
+    const collected: any[] = [];
+    const seenKeys = new Set<string>();
+
+    const addStopEntry = (stop: any, parent: any, fallbackVisitId: string) => {
+      if (!stop || (stop.status || '').toUpperCase() === 'CANCELLED') return;
+      const propertyTitle = (stop.propertyTitle || stop.property_title || stop.title || parent.propertyTitle || '').toString().trim();
+      const propertyCode = (stop.propertyCode || stop.property_code || stop.propCode || stop.unitCode || parent.propertyCode || '').toString().trim();
+      const matchedProp = (properties || []).find(
+        (p: any) =>
+          p &&
+          ((propertyCode && (p.property_code || p.id || '').toString().toLowerCase() === propertyCode.toLowerCase()) ||
+            (propertyTitle && (p.title || p.name || '').toString().toLowerCase() === propertyTitle.toLowerCase()))
+      );
+      const locality = (stop.locality || stop.location || parent.locality || matchedProp?.locality || 'Kolkata').toString().trim();
+      const visitId = (stop.visitId || parent.visitPlanId || parent.visitScheduleId || parent.visitId || parent.id || fallbackVisitId || '').toString().trim();
+      const exec = (stop.assignedFieldExecutive || stop.assignedExecutive || parent.assignedExecutive || parent.assignedFieldExecutive || '').toString().trim();
+      const status = (stop.status || parent.status || 'SCHEDULED').toString().trim();
+      const visitDate = (stop.visitDate || parent.visitDate || '').toString().trim();
+
+      if (!propertyTitle && !propertyCode) return;
+      const dedupeKey = propertyCode ? propertyCode.toLowerCase() : propertyTitle.toLowerCase();
+      if (seenKeys.has(dedupeKey)) return;
+      seenKeys.add(dedupeKey);
+      collected.push({
+        key: `${propertyCode || propertyTitle}__${visitId || collected.length}`,
+        propertyTitle: propertyTitle || propertyCode,
+        propertyCode,
+        locality,
+        visitId,
+        exec,
+        status,
+        visitDate
+      });
+    };
+
+    (visitPlans || []).forEach((vp: any, idx: number) => {
+      if (!vp || (vp.status || '').toUpperCase() === 'CANCELLED') return;
+      if (!matchesCust(vp)) return;
+      const stops = Array.isArray(vp.stops) && vp.stops.length > 0 ? vp.stops : [vp];
+      stops.forEach((st: any) => addStopEntry(st, vp, `SRM-VP-${idx + 1}`));
+    });
+
+    (scheduledVisits || []).forEach((sv: any, idx: number) => {
+      if (!sv || (sv.status || '').toUpperCase() === 'CANCELLED') return;
+      if (!matchesCust(sv)) return;
+      const stops = Array.isArray(sv.stops) && sv.stops.length > 0 ? sv.stops : [sv];
+      stops.forEach((st: any) => addStopEntry(st, sv, `SRM-VS-${idx + 1}`));
+    });
+
+    return collected;
+  };
+
+  const feedbackCustomerOptions = useMemo(() => {
+    const map = new Map<string, { name: string; mobile: string; custCode: string; visitCount: number }>();
+
+    const upsert = (rawName: any, rawMobile: any, rawCode: any) => {
+      const name = (rawName || '').toString().trim();
+      const mobile = (rawMobile || '').toString().trim();
+      const custCode = (rawCode || '').toString().trim();
+      if (!name || name.toLowerCase() === 'customer' || name.toLowerCase() === 'valued customer') return;
+
+      const mobDigits = mobile.replace(/\D/g, '');
+      const key = mobDigits.length >= 7
+        ? `m:${mobDigits.slice(-10)}`
+        : custCode
+          ? `c:${custCode.toLowerCase()}`
+          : `n:${name.toLowerCase()}`;
+
+      const existing = map.get(key);
+      if (existing) {
+        if (!existing.mobile && mobile) existing.mobile = mobile;
+        if (!existing.custCode && custCode) existing.custCode = custCode;
+        if (name.length > existing.name.length) existing.name = name;
+      } else {
+        map.set(key, { name, mobile, custCode, visitCount: 0 });
+      }
+    };
+
+    (visitPlans || []).forEach((vp: any) => {
+      if (!vp || (vp.status || '').toUpperCase() === 'CANCELLED') return;
+      upsert(vp.customerName, vp.mobile, vp.customerNumber || vp.customerId);
+    });
+    (scheduledVisits || []).forEach((sv: any) => {
+      if (!sv || (sv.status || '').toUpperCase() === 'CANCELLED') return;
+      upsert(sv.customerName || sv.name, sv.mobile, sv.customerNumber || sv.customerId);
+    });
+    (customers || []).forEach((c: any) => {
+      upsert(c.customer_name || c.full_name || c.name, c.mobile || c.phone || c.customer_mobile, c.customer_number || c.id);
+    });
+
+    const list = Array.from(map.values()).map((entry) => ({
+      ...entry,
+      visitCount: getCustomerVisitedPropertiesForFeedback(entry.name, entry.mobile, entry.custCode).length
+    }));
+
+    return list.sort((a, b) => {
+      if (b.visitCount !== a.visitCount) return b.visitCount - a.visitCount;
+      return a.name.localeCompare(b.name);
+    });
+  }, [visitPlans, scheduledVisits, customers, properties]);
 
   const assignedAdvisors = useMemo(() => {
     if (!Array.isArray(users)) return [];
@@ -258,6 +413,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     priority: 'HIGH',
     remarks: ''
   });
+  const [expandedMultiStopKeys, setExpandedMultiStopKeys] = useState<Record<string, boolean>>({});
 
   const localFollowupList = useMemo(() => {
     return (followups || []).filter((f: any) =>
@@ -579,8 +735,571 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     return false;
   }, [recycledVisitIds]);
 
+  const isVisitActivelyInFollowup = React.useCallback((v: any) => {
+    if (!v) return false;
+    const flagged = v.sent_to_followup === true || v.status === 'SENT_TO_FOLLOWUP' || v.visit_status === 'SENT_TO_FOLLOWUP';
+    if (!flagged) return false;
+
+    // Only hide from active visit tabs when an actual follow-up task exists;
+    // orphaned flags (e.g. deleted follow-up task) must not black-hole a visit.
+    const vIds = [v.visitId, v.visitScheduleId, v.visitPlanId, v.id, v.costSheetId]
+      .filter(Boolean)
+      .map((x: any) => String(x).trim().toLowerCase());
+    const vCustNo = String(v.customerNumber || v.customerId || '').trim().toLowerCase();
+    const vMob = String(v.mobile || v.customerMobile || '').replace(/\D/g, '');
+
+    return (localFollowupList || []).some((f: any) => {
+      if (!f) return false;
+      const fVisitId = String(f.visitScheduleId || '').trim().toLowerCase();
+      const fCsId = String(f.costSheetId || '').trim().toLowerCase();
+      const fCustNo = String(f.customerNumber || '').trim().toLowerCase();
+      const fMob = String(f.customerMobile || '').replace(/\D/g, '');
+
+      if (fVisitId && vIds.some(id => id === fVisitId || id.includes(fVisitId) || fVisitId.includes(id))) return true;
+      if (fCsId && vIds.some(id => id === fCsId)) return true;
+      if (vCustNo && fCustNo && vCustNo === fCustNo) return true;
+      if (vMob.length >= 7 && fMob.length >= 7 && vMob === fMob) return true;
+      return false;
+    });
+  }, [localFollowupList]);
+
+  const isVisitExcludedFromActiveQueue = React.useCallback((v: any) => {
+    if (!v || isVisitRecycled(v)) return true;
+    if (isVisitActivelyInFollowup(v)) return true;
+    if (v.status === 'SHIFTED_TO_MATCHING' || v.status === 'RETURNED_TO_COST_SHEET' || v.status === 'CANCELLED') return true;
+
+    // STRICT 1-PLACE PIPELINE CHECK: Exclude visits that have already graduated to Booking
+    if (v.bookingStatus === 'BOOKED' || v.status === 'BOOKED' || v.visit_status === 'BOOKED') return true;
+
+    const vId = v.visitId || v.id || v.site_visit_code || v.visitScheduleId || v.visitPlanId || v.costSheetId;
+    const vMob = (v.mobile || v.customerMobile || '').replace(/\D/g, '');
+    const vCustNo = v.customerNumber || v.customerId;
+
+    const isAlreadyBooked = (bookings || []).some((b: any) => {
+      const bMob = (b.customer_mobile || '').replace(/\D/g, '');
+      const bCustNo = (b.customer_number || '').trim().toLowerCase();
+      const vCustNoClean = (vCustNo || '').trim().toLowerCase();
+      if (vCustNoClean && bCustNo && vCustNoClean === bCustNo) return true;
+      if (vMob && bMob && vMob.length >= 7 && vMob === bMob) return true;
+      if (v.bookingCode && b.booking_code && v.bookingCode === b.booking_code) return true;
+      return false;
+    });
+    if (isAlreadyBooked) return true;
+
+    // STRICT 1-PLACE CHECK: Only remove from Visit if THIS SPECIFIC visit was actually shifted back to Matching from Visit Management
+    const isShiftedToMatching = (matchingRequestsQueue || []).some((r: any) => {
+      if (r.status !== 'PENDING') return false;
+      const isShiftedFromVisitNote = Boolean(
+        (r.handoffNote && String(r.handoffNote).includes('Shifted from Visit')) ||
+        (r.notes && String(r.notes).includes('Shifted from Visit'))
+      );
+      if (!isShiftedFromVisitNote) return false;
+      const shiftedId = r.shiftedVisitId || r.visitId;
+      if (shiftedId && (shiftedId === vId || shiftedId === v.visitScheduleId || shiftedId === v.visitPlanId)) return true;
+      const rCustNo = (r.customerNumber || r.customerId || '').toLowerCase().trim();
+      const rMob = (r.mobile || '').replace(/\D/g, '');
+      const targetCustNo = (vCustNo || '').toLowerCase().trim();
+      if (targetCustNo && rCustNo && targetCustNo === rCustNo) return true;
+      if (vMob && rMob && vMob.length >= 7 && vMob === rMob) return true;
+      return false;
+    });
+    if (isShiftedToMatching) return true;
+
+    // STRICT 1-PLACE CHECK: Only exclude if THIS visit's specific cost sheet(s) are SHARED/ACTIVE in Cost Sheet Sharing
+    const visitCsIds = new Set<string>();
+    if (v.costSheetId) visitCsIds.add(String(v.costSheetId).trim().toLowerCase());
+    if (Array.isArray(v.stops)) {
+      v.stops.forEach((st: any) => {
+        if (st?.costSheetId) visitCsIds.add(String(st.costSheetId).trim().toLowerCase());
+      });
+    }
+    const isCostSheetActiveInSharing = visitCsIds.size > 0 && (individualCostSheets || []).some((cs: any) => {
+      if (cs.status !== 'SHARED' && cs.status !== 'ACTIVE') return false;
+      const csId = String(cs.costSheetId || cs.id || '').trim().toLowerCase();
+      return Boolean(csId && visitCsIds.has(csId));
+    });
+    if (isCostSheetActiveInSharing) return true;
+
+    return false;
+  }, [isVisitRecycled, isVisitActivelyInFollowup, bookings, matchingRequestsQueue, individualCostSheets]);
+
+  const resolveStopPropertyDetails = (stopLike: any, fallbackCtx?: any) => {
+    const rawCode = String(stopLike?.propertyCode || fallbackCtx?.propertyCode || fallbackCtx?.propCode || '').trim();
+    const rawId = String(stopLike?.propertyId || fallbackCtx?.propertyId || '').trim();
+    const rawCsId = String(stopLike?.costSheetId || fallbackCtx?.costSheetId || '').trim();
+    const rawTitle = String(stopLike?.propertyTitle || fallbackCtx?.propertyTitle || '').trim();
+
+    const matchedCs = (individualCostSheets || []).find((cs: any) => {
+      if (rawCsId && rawCsId !== 'N/A' && (cs.costSheetId === rawCsId || cs.id === rawCsId)) return true;
+      if (rawCode && rawCode !== 'N/A' && (cs.propertyCode === rawCode || cs.propertySnapshot?.propertyCode === rawCode)) {
+        const ctxCust = String(fallbackCtx?.customerNumber || fallbackCtx?.customerId || '').trim();
+        const ctxMob = String(fallbackCtx?.mobile || fallbackCtx?.customerMobile || '').replace(/\D/g, '');
+        const csCust = String(cs.customerNumber || cs.customerSnapshot?.customerNumber || '').trim();
+        const csMob = String(cs.customerMobile || cs.customerSnapshot?.mobile || '').replace(/\D/g, '');
+        if (ctxCust && csCust && ctxCust === csCust) return true;
+        if (ctxMob.length >= 7 && csMob.length >= 7 && ctxMob === csMob) return true;
+        if (!ctxCust && ctxMob.length < 7) return true;
+      }
+      return false;
+    });
+
+    const effectiveCode = (rawCode && rawCode !== 'N/A')
+      ? rawCode
+      : String(matchedCs?.propertyCode || matchedCs?.propertySnapshot?.propertyCode || '').trim();
+
+    const matchedProp = (properties || []).find((p: any) =>
+      (effectiveCode && (p.property_code === effectiveCode || p.propertyCode === effectiveCode || p.id === effectiveCode)) ||
+      (rawId && (p.id === rawId || p.property_code === rawId)) ||
+      (rawTitle && !rawTitle.includes('(+') && p.title && p.title.trim().toLowerCase() === rawTitle.toLowerCase())
+    );
+
+    const propSnap = matchedCs?.propertySnapshot || {};
+    const pricingSnap = matchedCs?.pricingSnapshot || {};
+    const pBreakup = matchedCs?.formattedPriceBreakup || {};
+
+    const formatFloor = (raw: any): string => {
+      const s = String(raw ?? '').trim();
+      if (!s || s.toUpperCase() === 'N/A') return '';
+      if (/^\d+$/.test(s)) {
+        const n = parseInt(s, 10);
+        const mod100 = n % 100;
+        const suffix = (mod100 >= 11 && mod100 <= 13) ? 'th' : (n % 10 === 1 ? 'st' : (n % 10 === 2 ? 'nd' : (n % 10 === 3 ? 'rd' : 'th')));
+        return `${n}${suffix} Floor`;
+      }
+      return s;
+    };
+
+    let towerFloorUnit = String(stopLike?.towerFloorUnit || '').trim();
+    if (!towerFloorUnit || towerFloorUnit.toUpperCase() === 'N/A') {
+      const explicitSnap = String(propSnap?.towerUnit || propSnap?.unitNo || '').trim();
+      if (explicitSnap && explicitSnap.toUpperCase() !== 'N/A' && (explicitSnap.includes('Floor') || explicitSnap.includes(','))) {
+        towerFloorUnit = explicitSnap;
+      } else {
+        const rawTower = String(
+          stopLike?.tower || propSnap?.tower || propSnap?.tower_block ||
+          matchedProp?.tower_block || matchedProp?.tower || matchedProp?.block || ''
+        ).trim();
+        const towerStr = rawTower && rawTower.toUpperCase() !== 'N/A'
+          ? ((/tower|block|wing|phase/i.test(rawTower) || rawTower.length > 4) ? rawTower : `Tower ${rawTower}`)
+          : '';
+        const floorStr = formatFloor(
+          stopLike?.floor || propSnap?.floor || propSnap?.floor_num || propSnap?.floor_number || propSnap?.unit_floor ||
+          matchedProp?.floor_num || matchedProp?.floor_number || matchedProp?.floor || matchedProp?.unit_floor || ''
+        );
+        const rawUnit = String(
+          stopLike?.unit || stopLike?.unitNumber || propSnap?.unitNumber || propSnap?.unit || propSnap?.unit_number || propSnap?.unit_no ||
+          matchedProp?.unit_number || matchedProp?.unit || matchedProp?.unit_no || ''
+        ).trim();
+        const unitStr = rawUnit && rawUnit.toUpperCase() !== 'N/A'
+          ? (/unit|flat|shop|plot|villa/i.test(rawUnit) ? rawUnit : `Unit ${rawUnit}`)
+          : '';
+        const parts = [towerStr, floorStr, unitStr].filter(Boolean);
+        towerFloorUnit = parts.length > 0 ? parts.join(' • ') : 'N/A';
+      }
+    }
+
+    const formatSqft = (rawVal: any): string => {
+      if (rawVal === null || rawVal === undefined) return 'N/A';
+      const s = String(rawVal).trim();
+      if (!s || s.toUpperCase() === 'N/A' || s === '0') return 'N/A';
+      if (/sq\.?\s*ft/i.test(s)) return s;
+      const num = parseFloat(s.replace(/,/g, ''));
+      if (!isNaN(num) && num > 0) return `${num.toLocaleString('en-IN')} Sq.Ft.`;
+      return s;
+    };
+
+    const superBuiltUpArea = formatSqft(
+      stopLike?.superBuiltUpArea || stopLike?.superBuiltupArea ||
+      propSnap?.superBuiltupArea || propSnap?.super_builtup_area ||
+      matchedProp?.super_builtup_area || matchedProp?.superBuiltupArea ||
+      matchedProp?.built_up_area_sqft || matchedProp?.built_up_area || matchedProp?.areaSqft
+    );
+
+    const carpetArea = formatSqft(
+      stopLike?.carpetArea || stopLike?.carpet_area ||
+      propSnap?.carpetArea || propSnap?.carpet_area ||
+      matchedProp?.carpet_area || matchedProp?.carpetArea || matchedProp?.carpet_area_sqft
+    );
+
+    const parseNum = (val: any): number => {
+      if (typeof val === 'number') return isFinite(val) ? val : 0;
+      const n = parseFloat(String(val ?? '').replace(/[^0-9.]/g, ''));
+      return isNaN(n) ? 0 : n;
+    };
+    const explicitRateRaw =
+      stopLike?.askingRatePerSqft || stopLike?.askingRate ||
+      pBreakup?.ratePerSqftStr || pricingSnap?.ratePerSqft || pricingSnap?.askingRate ||
+      propSnap?.ratePerSqft || propSnap?.price_sqft ||
+      matchedProp?.price_sqft || matchedProp?.price_per_sqft || matchedProp?.rate_per_sqft ||
+      matchedProp?.asking_rate || matchedProp?.asking_rate_per_sqft;
+    let askingRateNum = parseNum(explicitRateRaw);
+    if (!askingRateNum) {
+      const baseNum = parseNum(pricingSnap?.basePrice || pBreakup?.basePriceStr || matchedProp?.final_price || matchedProp?.base_price);
+      const sbaNum = parseNum(
+        stopLike?.superBuiltUpArea || propSnap?.superBuiltupArea || propSnap?.super_builtup_area ||
+        matchedProp?.super_builtup_area || matchedProp?.superBuiltupArea
+      );
+      if (baseNum > 0 && sbaNum > 0) askingRateNum = Math.round(baseNum / sbaNum);
+    }
+    const askingRatePerSqft = askingRateNum > 0
+      ? `₹${askingRateNum.toLocaleString('en-IN')}/Sq.Ft.`
+      : (explicitRateRaw && String(explicitRateRaw).trim() && String(explicitRateRaw).trim().toUpperCase() !== 'N/A'
+          ? String(explicitRateRaw).trim()
+          : 'N/A');
+
+    const rawBhk = String(
+      stopLike?.bhk || stopLike?.configuration ||
+      propSnap?.bhk || propSnap?.configuration ||
+      matchedProp?.configuration || matchedProp?.bhk || matchedProp?.bhk_type || ''
+    ).trim();
+    const bhk = rawBhk && rawBhk.toUpperCase() !== 'N/A' ? rawBhk : 'N/A';
+
+    return {
+      towerFloorUnit,
+      superBuiltUpArea,
+      carpetArea,
+      askingRatePerSqft,
+      bhk,
+      propertyCode: effectiveCode || rawCode || 'N/A',
+      locality: stopLike?.locality || propSnap?.locality || matchedProp?.locality || '',
+      developer: stopLike?.developer || propSnap?.developer || matchedProp?.developer || matchedProp?.developer_name || ''
+    };
+  };
+
+  const renderStopPropertySpecs = (stopLike: any, fallbackCtx?: any) => {
+    const specs = resolveStopPropertyDetails(stopLike, fallbackCtx);
+    const boxBg = isLight ? '#ffffff' : 'rgba(2, 6, 23, 0.72)';
+    const boxBorder = isLight ? '1px solid #cbd5e1' : '1px solid #1e293b';
+    const labelColor = isLight ? '#64748b' : '#94a3b8';
+
+    return (
+      <div style={{
+        marginTop: '4px',
+        padding: '6px 8px',
+        borderRadius: '6px',
+        background: boxBg,
+        border: boxBorder,
+        display: 'grid',
+        gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+        gap: '4px 8px',
+        fontSize: '0.67rem',
+        lineHeight: 1.3
+      }}>
+        <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap', borderBottom: isLight ? '1px dashed #e2e8f0' : '1px dashed #334155', paddingBottom: '3px' }}>
+          <span>
+            <span style={{ color: labelColor, fontWeight: '700' }}>Tower / Floor / Unit: </span>
+            <strong style={{ color: isLight ? '#0f172a' : '#f8fafc' }}>{specs.towerFloorUnit}</strong>
+          </span>
+          <span>
+            <span style={{ color: labelColor, fontWeight: '700' }}>BHK: </span>
+            <strong style={{ color: '#c084fc' }}>{specs.bhk}</strong>
+          </span>
+        </div>
+        <div>
+          <span style={{ color: labelColor, fontWeight: '700', display: 'block', fontSize: '0.61rem' }}>Super Built-Up</span>
+          <strong style={{ color: '#38bdf8' }}>{specs.superBuiltUpArea}</strong>
+        </div>
+        <div>
+          <span style={{ color: labelColor, fontWeight: '700', display: 'block', fontSize: '0.61rem' }}>Carpet Area</span>
+          <strong style={{ color: '#4ade80' }}>{specs.carpetArea}</strong>
+        </div>
+        <div>
+          <span style={{ color: labelColor, fontWeight: '700', display: 'block', fontSize: '0.61rem' }}>Rate / Sq.Ft</span>
+          <strong style={{ color: '#fbbf24' }}>{specs.askingRatePerSqft}</strong>
+        </div>
+      </div>
+    );
+  };
+
+  const renderCustomerCostSheetsBadge = (
+    custNo?: string,
+    custName?: string,
+    mobile?: string,
+    scheduledStops?: any[],
+    fallbackCostSheetId?: string,
+    fallbackPropertyCode?: string
+  ) => {
+    const cleanCustNo = (custNo || '').trim().toLowerCase();
+    const cleanMob = (mobile || '').replace(/\D/g, '');
+    const cleanName = (custName || '').trim().toLowerCase();
+
+    const custCostSheets = (individualCostSheets || []).filter((cs: any) => {
+      if (!cs || cs.status === 'CANCELLED') return false;
+      const csNo = (cs.customerNumber || cs.customerId || '').trim().toLowerCase();
+      const csMob = (cs.mobile || cs.phone || '').replace(/\D/g, '');
+      const csName = (cs.customerName || '').trim().toLowerCase();
+      if (cleanCustNo && csNo && csNo === cleanCustNo) return true;
+      if (cleanMob.length >= 7 && csMob.length >= 7 && (csMob === cleanMob || csMob.endsWith(cleanMob.slice(-10)) || cleanMob.endsWith(csMob.slice(-10)))) return true;
+      if (cleanName.length > 2 && cleanName !== 'valued customer' && cleanName !== 'customer' && csName === cleanName) return true;
+      return false;
+    });
+
+    if (custCostSheets.length === 0) return null;
+
+    const scheduledCsIds = new Set<string>();
+    const scheduledPropCodes = new Set<string>();
+    if (fallbackCostSheetId) scheduledCsIds.add(String(fallbackCostSheetId).trim().toLowerCase());
+    if (fallbackPropertyCode) scheduledPropCodes.add(String(fallbackPropertyCode).trim().toLowerCase());
+    (scheduledStops || []).forEach((s: any) => {
+      const sCsId = (s?.costSheetId || s?.csId || '').trim().toLowerCase();
+      const sProp = (s?.propertyCode || s?.unitCode || '').trim().toLowerCase();
+      if (sCsId) scheduledCsIds.add(sCsId);
+      if (sProp) scheduledPropCodes.add(sProp);
+    });
+
+    const enriched = custCostSheets.map((cs: any) => {
+      const csId = (cs.id || cs.costSheetId || '').trim();
+      const propCode = (cs.propertyCode || '').trim();
+      const inVisit =
+        (csId && scheduledCsIds.has(csId.toLowerCase())) ||
+        (propCode && scheduledPropCodes.has(propCode.toLowerCase())) ||
+        cs.status === 'CONVERTED_TO_VISIT';
+      return { csId, propCode, title: cs.propertyTitle || '', inVisit };
+    });
+
+    const inVisitCount = enriched.filter((x: any) => x.inVisit).length;
+    const unscheduledCount = enriched.length - inVisitCount;
+
+    return (
+      <div style={{ marginTop: '6px', background: isLight ? 'rgba(2, 132, 199, 0.08)' : 'rgba(2, 132, 199, 0.12)', border: '1px solid #0284c7', borderRadius: '6px', padding: '5px 7px', fontSize: '0.68rem', textAlign: 'left' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '4px' }}>
+          <span style={{ color: isLight ? '#0369a1' : '#38bdf8', fontWeight: '800' }}>
+            📄 Customer Cost Sheets ({enriched.length} Total)
+          </span>
+          <span style={{ color: isLight ? '#334155' : '#cbd5e1', fontWeight: '700', fontSize: '0.64rem' }}>
+            <span style={{ color: '#4ade80' }}>{inVisitCount} In Visit</span>
+            {unscheduledCount > 0 && (
+              <> • <span style={{ color: '#fbbf24' }}>{unscheduledCount} Not Scheduled</span></>
+            )}
+          </span>
+        </div>
+        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+          {enriched.map((item: any, idx: number) => (
+            <span
+              key={`${item.csId || item.propCode}-${idx}`}
+              title={`${item.csId}${item.propCode ? ` (${item.propCode})` : ''}${item.title ? ` — ${item.title}` : ''} [${item.inVisit ? 'In Visit' : 'Not Scheduled'}]`}
+              style={{
+                background: item.inVisit ? (isLight ? '#dcfce7' : 'rgba(22, 101, 52, 0.35)') : (isLight ? '#fef3c7' : '#0f172a'),
+                border: `1px solid ${item.inVisit ? '#22c55e' : '#eab308'}`,
+                color: item.inVisit ? (isLight ? '#166534' : '#86efac') : (isLight ? '#92400e' : '#fbbf24'),
+                padding: '1px 5px',
+                borderRadius: '4px',
+                fontFamily: 'monospace',
+                fontWeight: '800',
+                fontSize: '0.64rem'
+              }}
+            >
+              {item.inVisit ? '✅' : '📄'} {item.csId}{item.propCode ? ` · ${item.propCode}` : ''}
+            </span>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  const renderMultiStopScheduleCards = (
+    stopsList: any[],
+    fallbackCtx?: any,
+    extraHeaderBadge?: React.ReactNode,
+    expandKey?: string
+  ) => {
+    const resolvedKey = expandKey || String(fallbackCtx?.visitId || fallbackCtx?.visitScheduleId || fallbackCtx?.id || 'default');
+    const isCollapsible = stopsList.length > 2;
+    const isExpanded = !isCollapsible || Boolean(expandedMultiStopKeys[resolvedKey]);
+    const visibleStops = isExpanded ? stopsList : stopsList.slice(0, 2);
+    const hiddenCount = Math.max(0, stopsList.length - 2);
+    const toggleExpand = () => {
+      setExpandedMultiStopKeys(prev => ({ ...prev, [resolvedKey]: !prev[resolvedKey] }));
+    };
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            <span style={{ background: 'rgba(168, 85, 247, 0.2)', color: '#c084fc', border: '1px solid #a855f7', padding: '2px 8px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: '900', width: 'fit-content' }}>
+              🚘 MULTI-PROPERTY SCHEDULE ({stopsList.length} STOPS)
+            </span>
+            {extraHeaderBadge}
+          </div>
+          {isCollapsible && (
+            <button
+              type="button"
+              onClick={toggleExpand}
+              style={{
+                background: isExpanded ? 'rgba(56, 189, 248, 0.18)' : 'rgba(234, 179, 8, 0.18)',
+                color: isExpanded ? '#38bdf8' : '#fbbf24',
+                border: isExpanded ? '1px solid #0284c7' : '1px solid #eab308',
+                padding: '2px 9px',
+                borderRadius: '4px',
+                fontSize: '0.7rem',
+                fontWeight: '900',
+                cursor: 'pointer'
+              }}
+            >
+              {isExpanded ? `▲ Collapse (${stopsList.length} Stops)` : `▼ Show All ${stopsList.length} Stops (+${hiddenCount} more)`}
+            </button>
+          )}
+        </div>
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, minmax(215px, 1fr))',
+          gap: '8px'
+        }}>
+          {visibleStops.map((stop: any, sIdx: number) => {
+            const stopNum = stop.stopNum || stop.stopNo || (sIdx + 1);
+            const csId = stop.costSheetId;
+            const pTitle = stop.propertyTitle || 'Property Site';
+            const resolved = resolveStopPropertyDetails(stop, fallbackCtx);
+            const pCode = (stop.propertyCode && stop.propertyCode !== 'N/A') ? stop.propertyCode : resolved.propertyCode;
+            const loc = stop.locality || resolved.locality || fallbackCtx?.locality || '';
+            const dev = stop.developer || resolved.developer || '';
+
+            return (
+              <div key={sIdx} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', borderRadius: '8px', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <span style={{ background: '#eab308', color: '#0f172a', padding: '1px 6px', borderRadius: '3px', fontSize: '0.68rem', fontWeight: '900' }}>
+                    STOP 0{stopNum}
+                  </span>
+                  {csId && csId !== 'N/A' && (
+                    <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontSize: '0.7rem', fontWeight: '900' }}>
+                      {csId}
+                    </span>
+                  )}
+                </div>
+                <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.82rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={pTitle}>
+                  🏢 {pTitle}
+                </strong>
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #0284c7', color: '#38bdf8', fontSize: '0.68rem', fontWeight: '800', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace' }}>
+                    {pCode}
+                  </span>
+                  {loc && (
+                    <span style={{ fontSize: '0.68rem', color: isLight ? '#64748b' : '#94a3b8' }}>
+                      📍 {loc} {dev ? `• ${dev}` : ''}
+                    </span>
+                  )}
+                </div>
+                {renderStopPropertySpecs(stop, fallbackCtx)}
+              </div>
+            );
+          })}
+        </div>
+        {isCollapsible && !isExpanded && (
+          <button
+            type="button"
+            onClick={toggleExpand}
+            style={{
+              background: isLight ? '#f1f5f9' : 'rgba(15, 23, 42, 0.9)',
+              border: '1px dashed #0284c7',
+              color: '#38bdf8',
+              borderRadius: '6px',
+              padding: '5px 10px',
+              fontSize: '0.72rem',
+              fontWeight: '800',
+              cursor: 'pointer',
+              textAlign: 'center'
+            }}
+          >
+            ▼ +{hiddenCount} more stop{hiddenCount > 1 ? 's' : ''} hidden ({stopsList.slice(2).map((st: any, i: number) => `Stop 0${st.stopNum || st.stopNo || (i + 3)}`).join(', ')}) — Click to expand 2-column grid
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const resolveFollowupStops = (item: any): any[] => {
+    if (Array.isArray(item?.stops) && item.stops.length > 0) return item.stops;
+
+    const fVId = String(item?.visitScheduleId || '').trim().toLowerCase();
+    const fCsId = String(item?.costSheetId || '').trim().toLowerCase();
+    const fCust = String(item?.customerNumber || '').trim().toLowerCase();
+    const fMob = String(item?.customerMobile || '').replace(/\D/g, '');
+
+    const rawCandidates = [...(visitPlans || []), ...(scheduledVisits || [])];
+    const matchedWithStops = rawCandidates.find((r: any) => {
+      if (!Array.isArray(r?.stops) || r.stops.length === 0) return false;
+      const rIds = [r.visitId, r.visitScheduleId, r.visitPlanId, r.id, r.site_visit_code, r.costSheetId]
+        .filter(Boolean).map((x: any) => String(x).trim().toLowerCase());
+      if (fVId && rIds.some(id => id === fVId || id.includes(fVId) || fVId.includes(id))) return true;
+      if (fCsId && rIds.some(id => id === fCsId)) return true;
+      const rCust = String(r.customerNumber || r.customerId || '').trim().toLowerCase();
+      const rMob = String(r.mobile || r.customerMobile || '').replace(/\D/g, '');
+      if (fCust && rCust && fCust === rCust) return true;
+      if (fMob.length >= 7 && rMob.length >= 7 && fMob === rMob) return true;
+      return false;
+    });
+    if (matchedWithStops?.stops?.length) return matchedWithStops.stops;
+
+    // Fallback: parse "FIRST (+N more: T2, T3, ...)" and pair with customer's cost sheets / properties
+    const rawPropTitle = String(item?.propertyTitle || '').trim();
+    const moreMatch = rawPropTitle.match(/^(.*?)\s*\(\+\d+\s+more:\s*(.*?)\)\s*$/i);
+    const parsedTitles = moreMatch
+      ? [moreMatch[1].trim(), ...moreMatch[2].split(',').map(s => s.trim()).filter(Boolean)]
+      : (rawPropTitle ? [rawPropTitle] : []);
+
+    const custSheets = (individualCostSheets || []).filter((cs: any) => {
+      const csCust = String(cs.customerNumber || cs.customerSnapshot?.customerNumber || '').trim().toLowerCase();
+      const csMob = String(cs.customerMobile || cs.customerSnapshot?.mobile || '').replace(/\D/g, '');
+      if (fCust && csCust && fCust === csCust) return true;
+      if (fMob.length >= 7 && csMob.length >= 7 && fMob === csMob) return true;
+      return false;
+    });
+
+    if (parsedTitles.length > 1) {
+      const usedCodes = new Set<string>();
+      return parsedTitles.map((title, idx) => {
+        const lowerTitle = title.toLowerCase();
+        const csMatch = custSheets.find((cs: any) => {
+          const pTitle = String(cs.propertyTitle || cs.propertySnapshot?.title || '').trim().toLowerCase();
+          const pCode = String(cs.propertyCode || cs.propertySnapshot?.propertyCode || '').trim();
+          if (!pCode || usedCodes.has(pCode)) return false;
+          return pTitle === lowerTitle || pTitle.includes(lowerTitle) || lowerTitle.includes(pTitle);
+        });
+        const propMatch = (properties || []).find((p: any) => {
+          const pCode = String(p.property_code || p.propertyCode || p.id || '').trim();
+          if (csMatch) return pCode === (csMatch.propertyCode || csMatch.propertySnapshot?.propertyCode);
+          if (!pCode || usedCodes.has(pCode)) return false;
+          const pTitle = String(p.title || '').trim().toLowerCase();
+          return pTitle === lowerTitle || pTitle.includes(lowerTitle) || lowerTitle.includes(pTitle);
+        });
+        const resolvedCode = String(
+          csMatch?.propertyCode || csMatch?.propertySnapshot?.propertyCode ||
+          propMatch?.property_code || propMatch?.propertyCode || propMatch?.id || ''
+        ).trim();
+        if (resolvedCode) usedCodes.add(resolvedCode);
+        return {
+          stopNum: idx + 1,
+          costSheetId: csMatch?.costSheetId || '',
+          propertyCode: resolvedCode || 'N/A',
+          propertyTitle: title,
+          locality: csMatch?.propertySnapshot?.locality || propMatch?.locality || '',
+          developer: csMatch?.propertySnapshot?.developer || propMatch?.developer || ''
+        };
+      });
+    }
+
+    if (custSheets.length > 1 && !item?.propertyCode) {
+      return custSheets.map((cs: any, idx: number) => ({
+        stopNum: idx + 1,
+        costSheetId: cs.costSheetId || '',
+        propertyCode: cs.propertyCode || cs.propertySnapshot?.propertyCode || 'N/A',
+        propertyTitle: cs.propertyTitle || cs.propertySnapshot?.title || rawPropTitle || 'Property Site',
+        locality: cs.propertySnapshot?.locality || '',
+        developer: cs.propertySnapshot?.developer || ''
+      }));
+    }
+
+    return [{
+      stopNum: 1,
+      costSheetId: item?.costSheetId || custSheets[0]?.costSheetId || '',
+      propertyCode: item?.propertyCode || custSheets[0]?.propertyCode || '',
+      propertyTitle: rawPropTitle || 'Property Site',
+      locality: item?.locality || ''
+    }];
+  };
+
   const unifiedVisits = React.useMemo(() => {
-    let list: any[] = [...(scheduledVisits || [])].map((v: any) => {
+    const list: any[] = [...(scheduledVisits || [])].map((v: any) => {
       let vId = v.visitId || v.visitScheduleId || v.visitPlanId || v.site_visit_code || v.id;
       if (typeof vId === 'string' && vId.startsWith('COST-SHEET-')) {
         vId = v.visitScheduleId || v.visitPlanId || v.site_visit_code || '';
@@ -595,137 +1314,18 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
         ...v,
         visitId: vId || v.visitId
       };
-    }).filter(v => {
-      if (isVisitRecycled(v)) {
-        return false;
-      }
-
-      const vId = v.visitId || v.id || v.site_visit_code || v.visitScheduleId || v.costSheetId;
-      const vMob = (v.mobile || v.customerMobile || '').replace(/\D/g, '');
-      const vCustNo = v.customerNumber || v.customerId;
-      const vCustName = (v.customerName || v.name || '').toLowerCase().trim();
-
-      if (v.sent_to_followup === true || v.status === 'SENT_TO_FOLLOWUP' || v.visit_status === 'SENT_TO_FOLLOWUP' || v.status === 'SHIFTED_TO_MATCHING' || v.status === 'RETURNED_TO_COST_SHEET' || v.status === 'CANCELLED') return false;
-
-      // STRICT 1-PLACE PIPELINE CHECK: Exclude visits that have already graduated to Booking
-      if (v.bookingStatus === 'BOOKED' || v.status === 'BOOKED' || v.visit_status === 'BOOKED') {
-        return false;
-      }
-      const isAlreadyBooked = (bookings || []).some((b: any) => {
-        const bMob = (b.customer_mobile || '').replace(/\D/g, '');
-        const bCustNo = (b.customer_number || '').trim().toLowerCase();
-        const vCustNoClean = (vCustNo || '').trim().toLowerCase();
-        if (vCustNoClean && bCustNo && vCustNoClean === bCustNo) return true;
-        if (vMob && bMob && vMob.length >= 7 && vMob === bMob) return true;
-        if (v.bookingCode && b.booking_code && v.bookingCode === b.booking_code) return true;
-        return false;
-      });
-      if (isAlreadyBooked) {
-        return false;
-      }
-
-      // STRICT 1-PLACE CHECK: Only remove from Visit if THIS SPECIFIC visit was shifted back to Matching
-      const isShiftedToMatching = (matchingRequestsQueue || []).some((r: any) => {
-        if (r.status !== 'PENDING') return false;
-        if (r.visitId && (r.visitId === vId || r.visitId === v.visitScheduleId)) return true;
-        const isShiftNote = Boolean((r.handoffNote && r.handoffNote.includes('Shifted from Visit')) || (r.notes && r.notes.includes('Shifted from Visit')));
-        if (isShiftNote) {
-          const rCustNo = (r.customerNumber || r.customerId || '').toLowerCase().trim();
-          const targetCustNo = (vCustNo || '').toLowerCase().trim();
-          if (targetCustNo && rCustNo && targetCustNo === rCustNo) return true;
-        }
-        return false;
-      });
-      if (isShiftedToMatching) return false;
-
-      // STRICT 1-PLACE CHECK: If THIS SPECIFIC cost sheet is SHARED/ACTIVE (returned to Cost Sheet Sharing), remove from Visit
-      const isCostSheetActiveInSharing = (individualCostSheets || []).some((cs: any) => {
-        if (cs.status !== 'SHARED' && cs.status !== 'ACTIVE') return false;
-        if (v.costSheetId && (cs.costSheetId === v.costSheetId || cs.id === v.costSheetId)) return true;
-        return false;
-      });
-      if (isCostSheetActiveInSharing) return false;
-
-      return true;
-    });
+    }).filter(v => !isVisitExcludedFromActiveQueue(v));
 
     return list;
-  }, [scheduledVisits, isVisitRecycled, matchingRequestsQueue, individualCostSheets, bookings]);
+  }, [scheduledVisits, isVisitExcludedFromActiveQueue]);
 
   const effectiveVisitPlans = React.useMemo(() => {
-    const list: any[] = [...(visitPlans || [])].filter(plan => {
-      if (isVisitRecycled(plan)) return false;
-      const planCustNo = (plan.customerNumber || plan.customerId || '').toLowerCase().trim();
-      const planMob = (plan.mobile || '').replace(/\D/g, '');
-      const planCustName = (plan.customerName || plan.name || '').toLowerCase().trim();
-
-      if (plan.sent_to_followup === true || plan.status === 'SENT_TO_FOLLOWUP' || plan.status === 'SHIFTED_TO_MATCHING' || plan.status === 'RETURNED_TO_COST_SHEET' || plan.status === 'CANCELLED' || plan.status === 'BOOKED' || plan.bookingStatus === 'BOOKED') return false;
-      if ((bookings || []).some((b: any) => (planCustNo && b.customer_number && planCustNo === b.customer_number.toLowerCase().trim()) || (planMob && b.customer_mobile && planMob === b.customer_mobile.replace(/\D/g, '')))) return false;
-
-      const isShiftedToMatching = (matchingRequestsQueue || []).some((r: any) => {
-        if (r.status !== 'PENDING') return false;
-        const rCustNo = (r.customerNumber || r.customerId || '').toLowerCase().trim();
-        const rMob = (r.mobile || '').replace(/\D/g, '');
-        const rName = (r.customerName || r.name || '').toLowerCase().trim();
-
-        if (planCustNo && rCustNo && planCustNo === rCustNo) return true;
-        if (planMob && rMob && planMob.length >= 7 && planMob === rMob) return true;
-        if (planCustName && rName && planCustName.length > 2 && planCustName === rName && (r.handoffNote || (r.notes && r.notes.includes('Shifted')))) return true;
-        return false;
-      });
-      if (isShiftedToMatching) return false;
-
-      const isCostSheetActiveInSharing = (individualCostSheets || []).some((cs: any) => {
-        if (cs.status !== 'SHARED' && cs.status !== 'ACTIVE') return false;
-        const csCustNo = (cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerId || cs.customerSnapshot?.customerNumber || '').toLowerCase().trim();
-        const csMob = (cs.mobile || cs.customerSnapshot?.mobile || '').replace(/\D/g, '');
-
-        if (planCustNo && csCustNo && planCustNo === csCustNo) return true;
-        if (planMob && csMob && planMob.length >= 7 && planMob === csMob) return true;
-        return false;
-      });
-      if (isCostSheetActiveInSharing) return false;
-
-      return true;
-    });
+    const list: any[] = [...(visitPlans || [])].filter(plan => !isVisitExcludedFromActiveQueue(plan));
 
     (scheduledVisits || []).forEach((sv: any) => {
-      if (isVisitRecycled(sv)) return;
+      if (isVisitExcludedFromActiveQueue(sv)) return;
       const svId = sv.visitPlanId || sv.visitScheduleId || sv.visitId || sv.id || (sv.costSheetId ? `SRM-VS-${sv.costSheetId}` : null);
       if (!svId) return;
-
-      if (sv.sent_to_followup === true || sv.status === 'SENT_TO_FOLLOWUP' || sv.visit_status === 'SENT_TO_FOLLOWUP' || sv.status === 'SHIFTED_TO_MATCHING' || sv.status === 'RETURNED_TO_COST_SHEET' || sv.status === 'CANCELLED' || sv.bookingStatus === 'BOOKED' || sv.status === 'BOOKED') return;
-
-      const svCustNo = (sv.customerNumber || sv.customerId || '').toLowerCase().trim();
-      const svMob = (sv.mobile || '').replace(/\D/g, '');
-      const svCustName = (sv.customerName || sv.name || '').toLowerCase().trim();
-
-      if ((bookings || []).some((b: any) => (svCustNo && b.customer_number && svCustNo === b.customer_number.toLowerCase().trim()) || (svMob && b.customer_mobile && svMob === b.customer_mobile.replace(/\D/g, '')))) return;
-
-      const isShiftedToMatching = (matchingRequestsQueue || []).some((r: any) => {
-        if (r.status !== 'PENDING') return false;
-        const rCustNo = (r.customerNumber || r.customerId || '').toLowerCase().trim();
-        const rMob = (r.mobile || '').replace(/\D/g, '');
-        const rName = (r.customerName || r.name || '').toLowerCase().trim();
-
-        if (svCustNo && rCustNo && svCustNo === rCustNo) return true;
-        if (svMob && rMob && svMob.length >= 7 && svMob === rMob) return true;
-        if (svCustName && rName && svCustName.length > 2 && svCustName === rName && (r.handoffNote || (r.notes && r.notes.includes('Shifted')))) return true;
-        return false;
-      });
-      if (isShiftedToMatching) return;
-
-      const isCostSheetActiveInSharing = (individualCostSheets || []).some((cs: any) => {
-        if (cs.status !== 'SHARED' && cs.status !== 'ACTIVE') return false;
-        const csCustNo = (cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerId || cs.customerSnapshot?.customerNumber || '').toLowerCase().trim();
-        const csMob = (cs.mobile || cs.customerSnapshot?.mobile || '').replace(/\D/g, '');
-
-        if (sv.costSheetId && (cs.costSheetId === sv.costSheetId || cs.id === sv.costSheetId)) return true;
-        if (svCustNo && csCustNo && svCustNo === csCustNo) return true;
-        if (svMob && csMob && svMob.length >= 7 && svMob === csMob) return true;
-        return false;
-      });
-      if (isCostSheetActiveInSharing) return;
 
       const exists = list.some(p => 
         p.visitPlanId === svId || 
@@ -797,7 +1397,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     });
 
     return list;
-  }, [visitPlans, scheduledVisits, isVisitRecycled, matchingRequestsQueue, individualCostSheets]);
+  }, [visitPlans, scheduledVisits, isVisitExcludedFromActiveQueue]);
 
   const getPvaMatch = (v: any) => {
     const cleanMob = (v?.mobile || '').replace(/\D/g, '');
@@ -868,6 +1468,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
           transport: rescheduleForm.transport,
           rescheduleReason: rescheduleForm.rescheduleReason,
           rescheduledCount: prevRescheduledCount + 1,
+          sent_to_followup: false,
           status: sv.status === 'COMPLETED' ? 'COMPLETED' : 'RESCHEDULED',
           visit_status: sv.status === 'COMPLETED' ? 'COMPLETED' : 'RESCHEDULED',
           stayType: rescheduleForm.stayType,
@@ -1139,10 +1740,11 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           </td>
 
                           {/* 2. CUSTOMER & ID */}
-                          <td style={{ padding: '12px' }}>
+                          <td style={{ padding: '12px', maxWidth: '280px' }}>
                             <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.88rem' }}>{plan.customerName}</strong>
                             <br /><span style={{ fontSize: '0.72rem', color: '#38bdf8', fontFamily: 'monospace' }}>{plan.customerNumber}</span>
                             <br /><span style={{ fontSize: '0.72rem', color: '#4ade80', fontFamily: 'monospace' }}>{plan.mobile}</span>
+                            {renderCustomerCostSheetsBadge(plan.customerNumber, plan.customerName, plan.mobile, plan.stops)}
                           </td>
 
                           {/* 3. DATE & TIME */}
@@ -1862,7 +2464,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           );
                         })()}
                       </td>
-                      <td style={{ padding: '10px' }}>
+                      <td style={{ padding: '10px', maxWidth: '280px' }}>
                         <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.88rem' }}>{v.customerName}</strong>
                         <br /><span style={{ fontSize: '0.75rem', color: '#4ade80', fontFamily: 'monospace' }}>{v.mobile}</span>
                         {v.customerNumber && (
@@ -1870,8 +2472,16 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                             <br /><span style={{ fontSize: '0.72rem', color: '#38bdf8', fontFamily: 'monospace' }}>{v.customerNumber}</span>
                           </>
                         )}
+                        {renderCustomerCostSheetsBadge(
+                          v.customerNumber || v.customerId,
+                          v.customerName || v.name,
+                          v.mobile,
+                          stopsList,
+                          v.costSheetId,
+                          v.propertyCode || v.propCode
+                        )}
                       </td>
-                      <td style={{ padding: '10px', minWidth: '280px' }}>
+                      <td style={{ padding: '10px', minWidth: stopsList.length > 1 && windowWidth > 640 ? '440px' : '280px' }}>
                         {(() => {
                           if (stopsList.length <= 1) {
                             return (
@@ -1889,6 +2499,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                                     📍 {cleanLocality}
                                   </span>
                                 </div>
+                                {renderStopPropertySpecs(firstStop || v, { ...v, propertyCode: cleanPropCode, propertyTitle: cleanPropTitle, locality: cleanLocality })}
                                 <div style={{ marginTop: '4px', display: 'flex', alignItems: 'center', gap: '4px', background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', padding: '2px 6px', borderRadius: '4px', width: 'fit-content' }}>
                                   <MapPin size={11} color="#38bdf8" />
                                   <span style={{ fontSize: '0.68rem', color: '#38bdf8', fontFamily: 'monospace', fontWeight: '800' }}>
@@ -1899,49 +2510,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                             );
                           }
 
-                          return (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                              <span style={{ background: 'rgba(168, 85, 247, 0.2)', color: '#c084fc', border: '1px solid #a855f7', padding: '2px 8px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: '900', width: 'fit-content' }}>
-                                🚘 MULTI-PROPERTY SCHEDULE ({stopsList.length} STOPS)
-                              </span>
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                {stopsList.map((stop: any, sIdx: number) => {
-                                  const stopNum = stop.stopNum || stop.stopNo || (sIdx + 1);
-                                  const csId = stop.costSheetId;
-                                  const pTitle = stop.propertyTitle || 'Property Site';
-                                  const pCode = stop.propertyCode || cleanPropCode;
-                                  const loc = stop.locality || cleanLocality;
-                                  const dev = stop.developer;
-
-                                  return (
-                                    <div key={sIdx} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', borderRadius: '8px', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                        <span style={{ background: '#eab308', color: '#0f172a', padding: '1px 6px', borderRadius: '3px', fontSize: '0.68rem', fontWeight: '900' }}>
-                                          STOP 0{stopNum}
-                                        </span>
-                                        {csId && (
-                                          <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontSize: '0.72rem', fontWeight: '900' }}>
-                                            {csId}
-                                          </span>
-                                        )}
-                                      </div>
-                                      <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.84rem' }}>
-                                        🏢 {pTitle}
-                                      </strong>
-                                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-                                        <span style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #0284c7', color: '#38bdf8', fontSize: '0.7rem', fontWeight: '800', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace' }}>
-                                          Code: {pCode}
-                                        </span>
-                                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                                          📍 {loc} {dev ? `• ${dev}` : ''}
-                                        </span>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          );
+                          return renderMultiStopScheduleCards(stopsList, { ...v, propertyCode: cleanPropCode, locality: cleanLocality }, undefined, `scheduler-${v.visitId || v.id || idx}`);
                         })()}
                       </td>
                       <td style={{ padding: '10px', color: '#cbd5e1' }}>
@@ -2287,7 +2856,13 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                                 priority: 'HIGH',
                                 remarks: 'Call customer regarding site visit feedback and cost sheet quotation negotiation.'
                               });
-                              setShowSendToFollowupModal({ open: true, visit: v });
+                              setShowSendToFollowupModal({
+                                open: true,
+                                visit: {
+                                  ...v,
+                                  stops: (stopsList && stopsList.length > 0) ? stopsList : v.stops
+                                }
+                              });
                             }}
                             style={{ background: 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '3px', whiteSpace: 'nowrap' }}
                             title="Send customer to Need to Followup list with remarks, date and time"
@@ -2622,35 +3197,22 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900' }}>{v.visitId}</span>
                           <br /><span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>📅 {v.visitDate} at {v.visitTime}</span>
                         </td>
-                        <td style={{ padding: '12px' }}>
+                        <td style={{ padding: '12px', maxWidth: '280px' }}>
                           <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.9rem' }}>{v.customerName}</strong>
                           <br /><span style={{ fontSize: '0.75rem', color: '#4ade80', fontFamily: 'monospace' }}>{v.mobile}</span>
                           {v.customerNumber && (
                             <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontFamily: 'monospace', display: 'block' }}>{v.customerNumber}</span>
                           )}
-                          {(() => {
-                            const usedProps = getCustomerUsedPropertyCodes(
-                              v.customerNumber || v.customerId,
-                              v.customerName || v.name,
-                              v.mobile,
-                              individualCostSheets
-                            );
-                            if (usedProps.length === 0) return null;
-                            return (
-                              <div style={{ marginTop: '4px', background: 'rgba(2, 132, 199, 0.12)', border: '1px solid #0284c7', borderRadius: '4px', padding: '2px 6px', fontSize: '0.68rem' }}>
-                                <span style={{ color: '#38bdf8', fontWeight: '800' }}>🏢 Cost Sheet Property Codes ({usedProps.length}):</span>
-                                <div style={{ color: '#fbbf24', fontWeight: '900', fontFamily: 'monospace', display: 'flex', gap: '3px', flexWrap: 'wrap', marginTop: '2px' }}>
-                                  {usedProps.map(p => (
-                                    <span key={p.propertyCode} style={{ background: '#0f172a', border: '1px solid #eab308', padding: '1px 4px', borderRadius: '3px' }}>
-                                      {p.propertyCode}
-                                    </span>
-                                  ))}
-                                </div>
-                              </div>
-                            );
-                          })()}
+                          {renderCustomerCostSheetsBadge(
+                            v.customerNumber || v.customerId,
+                            v.customerName || v.name,
+                            v.mobile,
+                            v.stops,
+                            v.costSheetId,
+                            v.propertyCode || v.propCode
+                          )}
                         </td>
-                        <td style={{ padding: '12px', minWidth: '260px' }}>
+                        <td style={{ padding: '12px', minWidth: isMultiStop && windowWidth > 640 ? '440px' : '260px' }}>
                           {!isMultiStop ? (
                             <div>
                               <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{v.propertyTitle}</strong>
@@ -2659,50 +3221,11 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                                   🏢 Property Code: {v.propertyCode || v.propCode || 'N/A'}
                                 </span>
                               </div>
-                              <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontFamily: 'monospace' }}>📍 GPS: {v.latitude || '22.722351° N'}, {v.longitude || '88.485484° E'}</span>
+                              {renderStopPropertySpecs(stopsList?.[0] || v, v)}
+                              <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontFamily: 'monospace', display: 'block', marginTop: '4px' }}>📍 GPS: {v.latitude || '22.722351° N'}, {v.longitude || '88.485484° E'}</span>
                             </div>
                           ) : (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                              <span style={{ background: 'rgba(168, 85, 247, 0.2)', color: '#c084fc', border: '1px solid #a855f7', padding: '2px 8px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '900', width: 'fit-content' }}>
-                                🚘 MULTI-PROPERTY SCHEDULE ({stopsList.length} STOPS)
-                              </span>
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                {stopsList.map((stop: any, sIdx: number) => {
-                                  const stopNum = stop.stopNum || stop.stopNo || (sIdx + 1);
-                                  const csId = stop.costSheetId;
-                                  const pTitle = stop.propertyTitle || 'Property Site';
-                                  const pCode = stop.propertyCode || v.propertyCode;
-                                  const loc = stop.locality || v.locality;
-                                  const dev = stop.developer;
-
-                                  return (
-                                    <div key={sIdx} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', borderRadius: '8px', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                        <span style={{ background: '#eab308', color: '#0f172a', padding: '1px 6px', borderRadius: '3px', fontSize: '0.68rem', fontWeight: '900' }}>
-                                          STOP 0{stopNum}
-                                        </span>
-                                        {csId && (
-                                          <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontSize: '0.72rem', fontWeight: '900' }}>
-                                            {csId}
-                                          </span>
-                                        )}
-                                      </div>
-                                      <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.84rem' }}>
-                                        🏢 {pTitle}
-                                      </strong>
-                                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-                                        <span style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #0284c7', color: '#38bdf8', fontSize: '0.7rem', fontWeight: '800', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace' }}>
-                                          Code: {pCode}
-                                        </span>
-                                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                                          📍 {loc} {dev ? `• ${dev}` : ''}
-                                        </span>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </div>
+                            renderMultiStopScheduleCards(stopsList, v, undefined, `otp-${v.visitId || v.id || idx}`)
                           )}
                         </td>
                         <td style={{ padding: '12px' }}>
@@ -4191,11 +4714,36 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                             <div style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>📱 {item.customerMobile}</div>
                           </td>
 
-                          <td style={{ padding: '12px' }}>
-                            <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>{item.propertyTitle}</strong>
-                            <span style={{ fontSize: '0.72rem', color: '#a855f7', fontFamily: 'monospace' }}>
-                              {item.visitScheduleId || item.costSheetId || 'SRM-PROP'}
-                            </span>
+                          <td style={{ padding: '12px', minWidth: windowWidth > 640 ? '420px' : '280px' }}>
+                            {(() => {
+                              const fStops = resolveFollowupStops(item);
+                              const scheduleIdBadge = (
+                                <span style={{ fontSize: '0.72rem', color: '#a855f7', fontFamily: 'monospace', fontWeight: '800' }}>
+                                  {item.visitScheduleId || item.costSheetId || 'SRM-PROP'}
+                                </span>
+                              );
+                              if (fStops.length > 1) {
+                                return renderMultiStopScheduleCards(fStops, item, scheduleIdBadge, `followup-${item.id}`);
+                              }
+                              const singleStop = fStops[0] || item;
+                              const resolvedSingle = resolveStopPropertyDetails(singleStop, item);
+                              return (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                  <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>
+                                    🏢 {singleStop.propertyTitle || item.propertyTitle}
+                                  </strong>
+                                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                                    {scheduleIdBadge}
+                                    {resolvedSingle.propertyCode && resolvedSingle.propertyCode !== 'N/A' && (
+                                      <span style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #0284c7', color: '#38bdf8', fontSize: '0.7rem', fontWeight: '800', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace' }}>
+                                        Code: {resolvedSingle.propertyCode}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {renderStopPropertySpecs(singleStop, item)}
+                                </div>
+                              );
+                            })()}
                           </td>
 
                           <td style={{ padding: '12px', fontSize: '0.8rem', color: '#fbbf24', fontWeight: '800' }}>
@@ -4282,11 +4830,41 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                                       );
                                     };
 
-                                    const nextVisits = (scheduledVisits || []).map((v: any) =>
-                                      matchesVisit(v)
-                                        ? { ...v, sent_to_followup: false, status: v.status === 'SENT_TO_FOLLOWUP' ? 'ASSIGNED' : v.status, visit_status: v.visit_status === 'SENT_TO_FOLLOWUP' ? 'ASSIGNED' : v.visit_status }
-                                        : v
-                                    );
+                                    let matchedAnyVisit = false;
+                                    const nextVisits = (scheduledVisits || []).map((v: any) => {
+                                      if (!matchesVisit(v)) return v;
+                                      matchedAnyVisit = true;
+                                      return { ...v, sent_to_followup: false, status: v.status === 'SENT_TO_FOLLOWUP' ? 'ASSIGNED' : v.status, visit_status: v.visit_status === 'SENT_TO_FOLLOWUP' ? 'ASSIGNED' : v.visit_status };
+                                    });
+                                    if (!matchedAnyVisit) {
+                                      const recoveredStops = resolveFollowupStops(item);
+                                      const planMatch = (visitPlans || []).find((p: any) => matchesVisit(p));
+                                      const firstStop = recoveredStops[0] || {};
+                                      const restoredId = vId || planMatch?.visitScheduleId || planMatch?.visitPlanId || `SRM-VS-2026-${String(Date.now()).slice(-6)}`;
+                                      nextVisits.unshift({
+                                        ...(planMatch || {}),
+                                        id: restoredId,
+                                        visitId: restoredId,
+                                        visitScheduleId: restoredId,
+                                        visitPlanId: restoredId,
+                                        costSheetId: item.costSheetId || firstStop.costSheetId || planMatch?.costSheetId || '',
+                                        customerName: item.customerName || planMatch?.customerName || 'Customer',
+                                        customerNumber: item.customerNumber || planMatch?.customerNumber || '',
+                                        mobile: item.customerMobile || planMatch?.mobile || '',
+                                        propertyTitle: item.propertyTitle || firstStop.propertyTitle || 'Property Site',
+                                        propertyCode: item.propertyCode || firstStop.propertyCode || '',
+                                        locality: firstStop.locality || planMatch?.locality || '',
+                                        visitDate: planMatch?.visitDate || item.followupDate || new Date().toISOString().split('T')[0],
+                                        visitTime: planMatch?.startTime || planMatch?.visitTime || '10:00 AM',
+                                        assignedExecutive: item.assignedExecutive || planMatch?.assignedExecutive || 'Unassigned',
+                                        transport: planMatch?.transport || 'Self Driving / Direct Arrival',
+                                        totalStops: recoveredStops.length || 1,
+                                        stops: recoveredStops,
+                                        sent_to_followup: false,
+                                        status: 'ASSIGNED',
+                                        visit_status: 'ASSIGNED'
+                                      });
+                                    }
                                     if (setScheduledVisits) setScheduledVisits(nextVisits);
                                     if (setVisitPlans) {
                                       setVisitPlans(prev => (prev || []).map((p: any) =>
@@ -4295,7 +4873,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                                     }
 
                                     const updated = localFollowupList.filter(f => f.id !== item.id);
-                                    saveFollowupsToStorage(updated, { site_visits: nextVisits });
+                                    saveFollowupsToStorage(updated, { site_visits: nextVisits, deleted_followup_ids: [item.id] });
 
                                     setActiveVisitSubTab('visit_scheduler');
                                     alert(`📅 Visit for "${item.customerName}" restored to Single Site Visit Scheduler!`);
@@ -4324,7 +4902,41 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                                 onClick={() => {
                                   if (window.confirm(`Delete follow-up task (${item.id}) for customer "${item.customerName}"?`)) {
                                     const updated = localFollowupList.filter(f => f.id !== item.id);
-                                    saveFollowupsToStorage(updated);
+                                    const vId = String(item.visitScheduleId || item.costSheetId || '');
+                                    const cleanMob = String(item.customerMobile || '').replace(/\D/g, '');
+                                    const custNo = String(item.customerNumber || '');
+
+                                    const matchesFollowupTarget = (row: any) => {
+                                      const rowId = String(row.visitId || row.visitScheduleId || row.visitPlanId || row.id || '');
+                                      const rowMob = String(row.mobile || row.customerMobile || '').replace(/\D/g, '');
+                                      const rowCust = String(row.customerNumber || row.customerId || '');
+                                      return Boolean(
+                                        (vId && rowId && (rowId === vId || rowId.includes(vId) || vId.includes(rowId))) ||
+                                        (vId && row.costSheetId && row.costSheetId === vId) ||
+                                        (custNo && rowCust && rowCust === custNo) ||
+                                        (cleanMob && cleanMob.length >= 7 && rowMob && rowMob === cleanMob)
+                                      );
+                                    };
+
+                                    const hasOtherFollowup = updated.some((f: any) => matchesFollowupTarget(f));
+                                    if (!hasOtherFollowup) {
+                                      const nextVisits = (scheduledVisits || []).map((v: any) =>
+                                        matchesFollowupTarget(v)
+                                          ? { ...v, sent_to_followup: false, status: v.status === 'SENT_TO_FOLLOWUP' ? 'ASSIGNED' : v.status, visit_status: v.visit_status === 'SENT_TO_FOLLOWUP' ? 'ASSIGNED' : v.visit_status }
+                                          : v
+                                      );
+                                      if (setScheduledVisits) setScheduledVisits(nextVisits);
+                                      if (setVisitPlans) {
+                                        setVisitPlans(prev => (prev || []).map((p: any) =>
+                                          matchesFollowupTarget(p)
+                                            ? { ...p, sent_to_followup: false, status: p.status === 'SENT_TO_FOLLOWUP' ? 'ASSIGNED' : p.status, visit_status: p.visit_status === 'SENT_TO_FOLLOWUP' ? 'ASSIGNED' : p.visit_status }
+                                            : p
+                                        ));
+                                      }
+                                      saveFollowupsToStorage(updated, { site_visits: nextVisits, deleted_followup_ids: [item.id] });
+                                    } else {
+                                      saveFollowupsToStorage(updated, { deleted_followup_ids: [item.id] });
+                                    }
                                   }
                                 }}
                                 style={{ background: isLight ? '#f1f5f9' : '#0f172a', border: '1px solid #ef4444', color: '#ef4444', padding: '5px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.74rem' }}
@@ -5020,13 +5632,22 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                     return alert('Please enter Follow-up Remarks!');
                   }
                   const todayStr = new Date().toISOString().split('T')[0];
+                  const resolvedStopsForNewFollowup = resolveFollowupStops({
+                    ...v,
+                    visitScheduleId: visitId,
+                    customerMobile: custMobile,
+                    propertyTitle: propTitle
+                  });
                   const newItem = {
                     id: `FOL-2026-${String(Math.floor(100 + Math.random() * 900))}`,
                     customerName: custName,
                     customerNumber: v.customerNumber || `SRM-CUS-2026-${Math.floor(100 + Math.random() * 900)}`,
                     customerMobile: custMobile,
                     propertyTitle: propTitle,
+                    propertyCode: v.propertyCode || resolvedStopsForNewFollowup[0]?.propertyCode || '',
+                    costSheetId: v.costSheetId || resolvedStopsForNewFollowup[0]?.costSheetId || '',
                     visitScheduleId: visitId,
+                    stops: resolvedStopsForNewFollowup,
                     assignedExecutive: execName,
                     followupDate: sendFollowupForm.followupDate || todayStr,
                     followupTime: sendFollowupForm.followupTime || '05:00 PM',
@@ -5511,6 +6132,651 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
         </div>
       </div>
     )}
+
+      {/* MODAL: LOG EXECUTIVE VISIT 5-STAR STRUCTURED FEEDBACK */}
+      {showLogSalesFeedbackModal && salesFeedbackForm && setSalesFeedbackForm && handleSaveFeedback && (
+        <>
+          {/* MINIMIZED FLOATING BAR */}
+          {isFeedbackModalMinimized && (
+            <div
+              style={{
+                position: 'fixed',
+                bottom: '20px',
+                right: '20px',
+                zIndex: 2450,
+                background: isLight ? '#ffffff' : '#0f172a',
+                border: '2px solid #fbbf24',
+                borderRadius: '12px',
+                padding: '10px 14px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '12px',
+                boxShadow: '0 10px 30px rgba(0, 0, 0, 0.45)',
+                maxWidth: '420px'
+              }}
+            >
+              <span style={{ fontSize: '1.2rem' }}>⭐</span>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: '0.75rem', fontWeight: '900', color: '#fbbf24', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  5-STAR FEEDBACK FORM (MINIMIZED)
+                </div>
+                <div style={{ fontSize: '0.78rem', fontWeight: '700', color: isLight ? '#0f172a' : '#ffffff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {salesFeedbackForm.customerName || 'Select Customer'}
+                  {salesFeedbackForm.propTitle ? ` · ${salesFeedbackForm.propTitle}` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsFeedbackModalMinimized(false)}
+                style={{
+                  background: '#fbbf24',
+                  color: '#0f172a',
+                  border: 'none',
+                  borderRadius: '6px',
+                  padding: '5px 10px',
+                  fontSize: '0.74rem',
+                  fontWeight: '900',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                🔼 Expand
+              </button>
+              <X
+                size={18}
+                color="#94a3b8"
+                style={{ cursor: 'pointer', flexShrink: 0 }}
+                onClick={() => {
+                  setShowLogSalesFeedbackModal(false);
+                  setIsFeedbackModalMinimized(false);
+                }}
+              />
+            </div>
+          )}
+
+          {/* FULL FEEDBACK FORM MODAL CONTAINER */}
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: isLight ? 'rgba(255, 255, 255, 0.85)' : 'rgba(0, 0, 0, 0.88)',
+              display: isFeedbackModalMinimized ? 'none' : 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 2400,
+              padding: '20px'
+            }}
+          >
+            <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #fbbf24', width: '100%', maxWidth: '720px', maxHeight: '92vh', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', overflowY: 'auto' }}>
+
+              {/* MODAL HEADER WITH MINIMIZE & CLOSE BUTTONS */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '12px', gap: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <span style={{ fontSize: '1.6rem' }}>⭐</span>
+                  <div>
+                    <h3 style={{ fontSize: '1.25rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>
+                      STRUCTURED 5-STAR POST-VISIT FEEDBACK FORM
+                    </h3>
+                    <p style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>
+                      Record customer satisfaction, rating, objections, and buyer intent for Visit: <strong style={{ color: '#38bdf8', fontFamily: 'monospace' }}>{salesFeedbackForm.visitId || 'SRM-VS-2026'}</strong>
+                    </p>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    title="Minimize container"
+                    onClick={() => setIsFeedbackModalMinimized(true)}
+                    style={{
+                      background: isLight ? '#f1f5f9' : '#0f172a',
+                      border: isLight ? '1px solid #cbd5e1' : '1px solid #475569',
+                      color: isLight ? '#334155' : '#e2e8f0',
+                      borderRadius: '6px',
+                      padding: '5px 10px',
+                      fontSize: '0.75rem',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px'
+                    }}
+                  >
+                    ➖ Minimize
+                  </button>
+                  <X
+                    size={22}
+                    color="#94a3b8"
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => {
+                      setShowLogSalesFeedbackModal(false);
+                      setIsFeedbackModalMinimized(false);
+                    }}
+                  />
+                </div>
+              </div>
+
+              {(() => {
+                const customerVisitedProperties = getCustomerVisitedPropertiesForFeedback(
+                  salesFeedbackForm.customerName,
+                  salesFeedbackForm.custMobile,
+                  salesFeedbackForm.custCode
+                );
+                const searchTokens = feedbackCustomerSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+                const filteredCustomerOptions = searchTokens.length === 0
+                  ? feedbackCustomerOptions
+                  : feedbackCustomerOptions.filter((c) => {
+                      const hay = `${c.name} ${c.mobile} ${c.custCode}`.toLowerCase();
+                      return searchTokens.every((tok) => hay.includes(tok));
+                    });
+
+                const handleSelectFeedbackCustomer = (cust: { name: string; mobile: string; custCode: string }) => {
+                  const visitedProps = getCustomerVisitedPropertiesForFeedback(cust.name, cust.mobile, cust.custCode);
+                  const firstProp = visitedProps[0];
+                  setFeedbackCustomPropertyMode(visitedProps.length === 0);
+                  setSalesFeedbackForm((prev: any) => ({
+                    ...prev,
+                    customerName: cust.name,
+                    custMobile: cust.mobile || prev.custMobile || '',
+                    custCode: cust.custCode || prev.custCode || '',
+                    propTitle: firstProp ? firstProp.propertyTitle : '',
+                    propCode: firstProp ? firstProp.propertyCode : '',
+                    locality: firstProp?.locality || prev.locality || '',
+                    visitId: firstProp?.visitId || prev.visitId || '',
+                    exec: firstProp?.exec || prev.exec || ''
+                  }));
+                  setFeedbackCustomerDropdownOpen(false);
+                  setFeedbackCustomerSearch('');
+                };
+
+                const matchedVisitedProp = customerVisitedProperties.find(
+                  (vp: any) =>
+                    (salesFeedbackForm.propCode && vp.propertyCode && vp.propertyCode.toLowerCase() === salesFeedbackForm.propCode.toLowerCase()) ||
+                    (salesFeedbackForm.propTitle && vp.propertyTitle.toLowerCase() === salesFeedbackForm.propTitle.toLowerCase())
+                );
+
+                return (
+                  <form onSubmit={handleSaveFeedback} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+
+                    {/* ROW 1: CUSTOMER DETAILS (SEARCHABLE DROPDOWN + TYPING + AUTO MOBILE FETCH) */}
+                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
+                      <div ref={feedbackCustDropdownRef} style={{ position: 'relative' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                          <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>
+                            👤 Customer Full Name *
+                          </label>
+                          <span style={{ fontSize: '0.68rem', color: '#38bdf8', fontWeight: '800' }}>
+                            Dropdown + Search + Typing ({feedbackCustomerOptions.length})
+                          </span>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', position: 'relative' }}>
+                          <input
+                            type="text"
+                            value={salesFeedbackForm.customerName}
+                            onFocus={() => setFeedbackCustomerDropdownOpen(true)}
+                            onChange={(e) => {
+                              const typedVal = e.target.value;
+                              setFeedbackCustomerSearch(typedVal);
+                              setFeedbackCustomerDropdownOpen(true);
+
+                              const exactMatch = feedbackCustomerOptions.find(
+                                (c) => c.name.toLowerCase() === typedVal.trim().toLowerCase()
+                              );
+                              if (exactMatch) {
+                                const visitedProps = getCustomerVisitedPropertiesForFeedback(exactMatch.name, exactMatch.mobile, exactMatch.custCode);
+                                const firstProp = visitedProps[0];
+                                setFeedbackCustomPropertyMode(visitedProps.length === 0);
+                                setSalesFeedbackForm((prev: any) => ({
+                                  ...prev,
+                                  customerName: typedVal,
+                                  custMobile: exactMatch.mobile || prev.custMobile,
+                                  custCode: exactMatch.custCode || prev.custCode,
+                                  propTitle: firstProp ? firstProp.propertyTitle : prev.propTitle,
+                                  propCode: firstProp ? firstProp.propertyCode : prev.propCode,
+                                  locality: firstProp?.locality || prev.locality,
+                                  visitId: firstProp?.visitId || prev.visitId,
+                                  exec: firstProp?.exec || prev.exec
+                                }));
+                              } else {
+                                setSalesFeedbackForm((prev: any) => ({
+                                  ...prev,
+                                  customerName: typedVal
+                                }));
+                              }
+                            }}
+                            placeholder="Type or select customer name..."
+                            style={{
+                              width: '100%',
+                              background: isLight ? '#f8fafc' : '#0f172a',
+                              border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                              color: isLight ? '#0f172a' : '#ffffff',
+                              fontWeight: '700',
+                              padding: '8px 36px 8px 12px',
+                              borderRadius: '6px',
+                              fontSize: '0.85rem'
+                            }}
+                            required
+                          />
+                          <button
+                            type="button"
+                            title="Open Customer Dropdown"
+                            onClick={() => {
+                              setFeedbackCustomerDropdownOpen((prev) => {
+                                const next = !prev;
+                                if (next) setFeedbackCustomerSearch('');
+                                return next;
+                              });
+                            }}
+                            style={{
+                              position: 'absolute',
+                              right: '6px',
+                              background: 'transparent',
+                              border: 'none',
+                              color: '#38bdf8',
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              padding: '4px'
+                            }}
+                          >
+                            <ChevronDown
+                              size={16}
+                              style={{
+                                transform: feedbackCustomerDropdownOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                                transition: 'transform 0.15s ease'
+                              }}
+                            />
+                          </button>
+                        </div>
+
+                        {feedbackCustomerDropdownOpen && (
+                          <div
+                            style={{
+                              position: 'absolute',
+                              top: 'calc(100% + 4px)',
+                              left: 0,
+                              right: 0,
+                              zIndex: 2600,
+                              background: isLight ? '#ffffff' : '#0f172a',
+                              border: '1px solid #38bdf8',
+                              borderRadius: '8px',
+                              boxShadow: '0 12px 28px rgba(0, 0, 0, 0.45)',
+                              overflow: 'hidden'
+                            }}
+                          >
+                            {/* SEARCH TEXT MENU INSIDE DROPDOWN */}
+                            <div style={{ padding: '8px', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #334155', display: 'flex', alignItems: 'center', gap: '6px', background: isLight ? '#f8fafc' : '#1e293b' }}>
+                              <Search size={14} color="#38bdf8" />
+                              <input
+                                type="text"
+                                value={feedbackCustomerSearch}
+                                onChange={(e) => setFeedbackCustomerSearch(e.target.value)}
+                                placeholder="Search customer name, mobile, or ID..."
+                                style={{
+                                  width: '100%',
+                                  background: 'transparent',
+                                  border: 'none',
+                                  outline: 'none',
+                                  color: isLight ? '#0f172a' : '#ffffff',
+                                  fontSize: '0.8rem',
+                                  fontWeight: '700'
+                                }}
+                              />
+                              {feedbackCustomerSearch && (
+                                <button
+                                  type="button"
+                                  onClick={() => setFeedbackCustomerSearch('')}
+                                  style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: '0.75rem', fontWeight: '900' }}
+                                >
+                                  ✕
+                                </button>
+                              )}
+                            </div>
+
+                            <div style={{ maxHeight: '220px', overflowY: 'auto' }}>
+                              {filteredCustomerOptions.length === 0 ? (
+                                <div style={{ padding: '12px', textAlign: 'center', fontSize: '0.78rem', color: '#94a3b8' }}>
+                                  No matching customer found. You can continue typing the customer name directly.
+                                </div>
+                              ) : (
+                                filteredCustomerOptions.map((c, cIdx) => {
+                                  const isSelected = salesFeedbackForm.customerName?.trim().toLowerCase() === c.name.toLowerCase();
+                                  return (
+                                    <button
+                                      key={`${c.custCode || c.mobile || c.name}-${cIdx}`}
+                                      type="button"
+                                      onClick={() => handleSelectFeedbackCustomer(c)}
+                                      style={{
+                                        width: '100%',
+                                        textAlign: 'left',
+                                        padding: '8px 10px',
+                                        border: 'none',
+                                        borderBottom: isLight ? '1px solid #f1f5f9' : '1px solid #1e293b',
+                                        background: isSelected ? (isLight ? '#e0f2fe' : 'rgba(56, 189, 248, 0.16)') : 'transparent',
+                                        cursor: 'pointer',
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        gap: '8px'
+                                      }}
+                                    >
+                                      <div style={{ minWidth: 0 }}>
+                                        <div style={{ fontSize: '0.82rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                          {c.name}
+                                        </div>
+                                        <div style={{ fontSize: '0.7rem', color: '#4ade80', fontFamily: 'monospace', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                                          {c.mobile && <span>📱 {c.mobile}</span>}
+                                          {c.custCode && <span style={{ color: '#38bdf8' }}>{c.custCode}</span>}
+                                        </div>
+                                      </div>
+                                      <span
+                                        style={{
+                                          fontSize: '0.66rem',
+                                          fontWeight: '900',
+                                          padding: '2px 6px',
+                                          borderRadius: '4px',
+                                          flexShrink: 0,
+                                          background: c.visitCount > 0 ? 'rgba(34, 197, 94, 0.16)' : 'rgba(148, 163, 184, 0.16)',
+                                          color: c.visitCount > 0 ? '#4ade80' : '#94a3b8',
+                                          border: `1px solid ${c.visitCount > 0 ? '#22c55e' : '#475569'}`
+                                        }}
+                                      >
+                                        {c.visitCount > 0 ? `${c.visitCount} Visited` : 'Customer'}
+                                      </span>
+                                    </button>
+                                  );
+                                })
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                          <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>
+                            📱 Mobile Number
+                          </label>
+                          <span style={{ fontSize: '0.68rem', color: '#4ade80', fontWeight: '800' }}>
+                            Auto-Fetch + Typing
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          value={salesFeedbackForm.custMobile}
+                          onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, custMobile: e.target.value })}
+                          placeholder="+91 00000 00000"
+                          style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem' }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* ROW 2: VISITED PROPERTY (DROPDOWN BY CUSTOMER) & LOCALITY */}
+                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1.2fr 1fr', gap: '12px' }}>
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px', gap: '6px' }}>
+                          <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>
+                            🏢 Visited Property Title / Code *
+                          </label>
+                          {customerVisitedProperties.length > 0 && (
+                            <span style={{ fontSize: '0.68rem', color: '#fbbf24', fontWeight: '900' }}>
+                              {customerVisitedProperties.length} Visited by Customer
+                            </span>
+                          )}
+                        </div>
+
+                        {customerVisitedProperties.length > 0 && !feedbackCustomPropertyMode ? (
+                          <select
+                            value={matchedVisitedProp ? matchedVisitedProp.key : ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__CUSTOM__') {
+                                setFeedbackCustomPropertyMode(true);
+                                return;
+                              }
+                              const picked = customerVisitedProperties.find((vp: any) => vp.key === val);
+                              if (picked) {
+                                setSalesFeedbackForm((prev: any) => ({
+                                  ...prev,
+                                  propTitle: picked.propertyTitle,
+                                  propCode: picked.propertyCode || prev.propCode,
+                                  locality: picked.locality || prev.locality,
+                                  visitId: picked.visitId || prev.visitId,
+                                  exec: picked.exec || prev.exec
+                                }));
+                              }
+                            }}
+                            style={{
+                              width: '100%',
+                              background: isLight ? '#f8fafc' : '#0f172a',
+                              border: '1px solid #0284c7',
+                              color: isLight ? '#0f172a' : '#ffffff',
+                              fontWeight: '800',
+                              padding: '8px 10px',
+                              borderRadius: '6px',
+                              fontSize: '0.84rem',
+                              cursor: 'pointer'
+                            }}
+                            required
+                          >
+                            <option value="">-- Select Visited Property ({customerVisitedProperties.length}) --</option>
+                            {customerVisitedProperties.map((vp: any) => (
+                              <option key={vp.key} value={vp.key}>
+                                🏢 {vp.propertyTitle}{vp.propertyCode ? ` (${vp.propertyCode})` : ''}{vp.locality ? ` — ${vp.locality}` : ''}
+                              </option>
+                            ))}
+                            <option value="__CUSTOM__">✏️ Type Other Property Manually...</option>
+                          </select>
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                            <input
+                              type="text"
+                              value={salesFeedbackForm.propTitle}
+                              onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, propTitle: e.target.value })}
+                              placeholder="e.g. Property Title / Project Name"
+                              style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem' }}
+                              required
+                            />
+                            {customerVisitedProperties.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setFeedbackCustomPropertyMode(false)}
+                                style={{
+                                  alignSelf: 'flex-start',
+                                  background: 'rgba(56, 189, 248, 0.14)',
+                                  border: '1px solid #0284c7',
+                                  color: '#38bdf8',
+                                  borderRadius: '4px',
+                                  padding: '2px 8px',
+                                  fontSize: '0.7rem',
+                                  fontWeight: '800',
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                ↩ Choose from Visited Properties ({customerVisitedProperties.length})
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <div>
+                        <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                          📍 Location / Area
+                        </label>
+                        <input
+                          type="text"
+                          value={salesFeedbackForm.locality}
+                          onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, locality: e.target.value })}
+                          placeholder="e.g. Barasat, Kolkata"
+                          style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem' }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* ROW 3: STAR RATING (1-5 INTERACTIVE) & SATISFACTION */}
+                    <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #fbbf24', borderRadius: '10px', padding: '14px', display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1.2fr 1.8fr', gap: '14px', alignItems: 'center' }}>
+                      <div>
+                        <label style={{ fontSize: '0.75rem', color: '#fbbf24', fontWeight: '900', display: 'block', marginBottom: '6px' }}>
+                          ⭐ 5-STAR RATING SELECTOR:
+                        </label>
+                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                          {[1, 2, 3, 4, 5].map((starVal) => (
+                            <button
+                              key={starVal}
+                              type="button"
+                              onClick={() => {
+                                let autoSatis = '😍 Highly Satisfied (Ready for Booking)';
+                                let autoIntent = '🔥 HOT - Booking Lead';
+                                if (starVal === 4) { autoSatis = '🙂 Moderately Interested (Comparing Options)'; autoIntent = '⚡ WARM - Comparing Options'; }
+                                if (starVal === 3) { autoSatis = '😐 Neutral / Follow-up Needed'; autoIntent = '⚡ WARM - Needs Alternative'; }
+                                if (starVal === 2) { autoSatis = '😕 Not Satisfied (Requires Alternative)'; autoIntent = '⚡ WARM - Needs Alternative'; }
+                                if (starVal === 1) { autoSatis = '❌ Rejected Property'; autoIntent = '❄️ COLD - Rejected'; }
+                                setSalesFeedbackForm({ ...salesFeedbackForm, rating: starVal, satisfaction: autoSatis, buyer_intent: autoIntent });
+                              }}
+                              style={{
+                                background: starVal <= Number(salesFeedbackForm.rating) ? '#fbbf24' : (isLight ? '#e2e8f0' : '#334155'),
+                                color: starVal <= Number(salesFeedbackForm.rating) ? '#0f172a' : '#94a3b8',
+                                border: 'none',
+                                padding: '6px 10px',
+                                borderRadius: '6px',
+                                cursor: 'pointer',
+                                fontWeight: '900',
+                                fontSize: '0.9rem',
+                                transition: 'all 0.15s'
+                              }}
+                            >
+                              {starVal} ★
+                            </button>
+                          ))}
+                        </div>
+                        <span style={{ fontSize: '0.72rem', color: '#fbbf24', fontWeight: '800', marginTop: '4px', display: 'block' }}>
+                          {'⭐'.repeat(Number(salesFeedbackForm.rating))} ({salesFeedbackForm.rating}/5 Stars)
+                        </span>
+                      </div>
+
+                      <div>
+                        <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                          Customer Satisfaction Level *
+                        </label>
+                        <select
+                          value={salesFeedbackForm.satisfaction}
+                          onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, satisfaction: e.target.value })}
+                          style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem' }}
+                        >
+                          <option value="😍 Highly Satisfied (Ready for Booking)">😍 Highly Satisfied (Ready for Booking)</option>
+                          <option value="🙂 Moderately Interested (Comparing Options)">🙂 Moderately Interested (Comparing Options)</option>
+                          <option value="😐 Neutral / Follow-up Needed">😐 Neutral / Follow-up Needed</option>
+                          <option value="😕 Not Satisfied (Requires Alternative)">😕 Not Satisfied (Requires Alternative)</option>
+                          <option value="❌ Rejected Property">❌ Rejected Property</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* ROW 4: BUYER INTENT & ASSIGNED EXECUTIVE */}
+                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
+                      <div>
+                        <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                          🎯 Buyer Intent Status *
+                        </label>
+                        <select
+                          value={salesFeedbackForm.buyer_intent}
+                          onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, buyer_intent: e.target.value })}
+                          style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: (salesFeedbackForm.buyer_intent || '').includes('HOT') ? '#22c55e' : '#fbbf24', fontWeight: '900', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem' }}
+                        >
+                          <option value="🔥 HOT - Booking Lead">🔥 HOT - Ready for Booking / Token</option>
+                          <option value="⚡ WARM - Comparing Options">⚡ WARM - Comparing with Other Options</option>
+                          <option value="⚡ WARM - Needs Alternative">⚡ WARM - Needs Alternative Property</option>
+                          <option value="❄️ COLD - Not Interested">❄️ COLD - Not Interested / Budget Mismatch</option>
+                          <option value="❄️ COLD - Rejected">❄️ COLD - Disliked Location / Floor</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                          👤 Assigned Sales Executive
+                        </label>
+                        {(() => {
+                          const allExecs = (dynamicSalesExecutives && dynamicSalesExecutives.length > 0)
+                            ? dynamicSalesExecutives
+                            : (users || []).map((u: any) => ({
+                                id: u.id || u.username,
+                                name: (u.full_name || u.name || u.username || '').replace(/\(.*\)/, '').trim(),
+                                designation: u.designation || u.role
+                              }));
+
+                          const matchedExec = allExecs.find((u: any) =>
+                            u.name?.toLowerCase().trim() === (salesFeedbackForm.exec || '').toLowerCase().trim()
+                          );
+                          const selectedVal = matchedExec ? matchedExec.name : salesFeedbackForm.exec;
+
+                          return (
+                            <select
+                              value={selectedVal}
+                              onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, exec: e.target.value })}
+                              style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem', fontWeight: '700', outline: 'none', cursor: 'pointer' }}
+                            >
+                              <option value="" disabled>-- Select Assigned Executive --</option>
+                              {selectedVal && !matchedExec && (
+                                <option value={selectedVal}>{selectedVal}</option>
+                              )}
+                              {allExecs.map((u: any) => {
+                                const displayName = u.name;
+                                const desig = u.designation ? ` (${u.designation})` : '';
+                                return (
+                                  <option key={u.id || displayName} value={displayName}>
+                                    {displayName}{desig}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          );
+                        })()}
+                      </div>
+                    </div>
+
+                    {/* ROW 5: OBJECTION / FEEDBACK DETAILS */}
+                    <div>
+                      <label style={{ fontSize: '0.75rem', color: '#fbbf24', fontWeight: '900', display: 'block', marginBottom: '4px' }}>
+                        💬 Sales Person Feedback & Customer Objection Details *
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={salesFeedbackForm.reason}
+                        onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, reason: e.target.value })}
+                        placeholder="Describe customer feedback, budget gap (e.g. Over budget by ₹5L), preferred facing, amenities preference, or why they liked/disliked the property..."
+                        style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '10px 12px', borderRadius: '6px', fontSize: '0.85rem' }}
+                        required
+                      />
+                    </div>
+
+                    {/* MODAL FOOTER */}
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '14px' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowLogSalesFeedbackModal(false);
+                          setIsFeedbackModalMinimized(false);
+                        }}
+                        style={{ background: isLight ? '#e2e8f0' : '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '10px 20px', borderRadius: '8px', fontWeight: '800', cursor: 'pointer', fontSize: '0.85rem' }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        style={{ background: 'linear-gradient(135deg, #fbbf24 0%, #d97706 100%)', color: '#0f172a', border: 'none', padding: '10px 24px', borderRadius: '8px', fontWeight: '900', cursor: 'pointer', fontSize: '0.88rem', display: 'flex', alignItems: 'center', gap: '6px' }}
+                      >
+                        💾 Save 5-Star Feedback
+                      </button>
+                    </div>
+
+                  </form>
+                );
+              })()}
+            </div>
+          </div>
+        </>
+      )}
 
       </div>
     );

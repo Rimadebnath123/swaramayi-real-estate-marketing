@@ -435,9 +435,9 @@ export async function smartSearch(req: AuthRequest, res: Response) {
 }
 
 import { 
-  syncToMongoDB, loadDataFromMongoDB, PropertyModel, DeveloperModel, 
+  syncToMongoDB, loadDataFromMongoDB, UserModel, PropertyModel, DeveloperModel, 
   CustomerModel, LeadModel, AgreementModel, ProjectVisitAgreementModel, CostSheetModel, 
-  InvoiceModel, SiteVisitModel, MatchingRequestModel, SourcingRequestModel, VisitFeedbackModel, RecycleBinModel,
+  InvoiceModel, SiteVisitModel, FollowupModel, MatchingRequestModel, SourcingRequestModel, VisitFeedbackModel, RecycleBinModel,
   AgencyBankDetailModel, getCountersSnapshot, reserveNextSequenceCodes, VALID_SEQUENCE_TYPES, SequenceType
 } from '../db/mongoPersistence.js';
 import { resolveAndPersistLocationAsync, cleanAddressText, isGenericLocation } from '../utils/locationResolver.js';
@@ -498,11 +498,23 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
   if (!force && dbStore.data && Array.isArray(dbStore.data.properties) && dbStore.data.properties.length > 0) {
     // Always fetch latest agency_bank_details, recycled_items, and live leads directly from MongoDB
     try {
-      const [freshBankDetails, freshLeads, freshRecycled] = await Promise.all([
+      const [freshBankDetails, freshLeads, freshRecycled, freshUsers, freshSiteVisits, freshFollowups] = await Promise.all([
         AgencyBankDetailModel.find({}).lean(),
         mongoose.connection.readyState === 1 ? LeadModel.find({}).sort({ created_at: -1 }).lean() : Promise.resolve(null),
-        mongoose.connection.readyState === 1 ? RecycleBinModel.find({}).lean() : Promise.resolve(null)
+        mongoose.connection.readyState === 1 ? RecycleBinModel.find({}).lean() : Promise.resolve(null),
+        mongoose.connection.readyState === 1 ? UserModel.find({}).lean() : Promise.resolve(null),
+        mongoose.connection.readyState === 1 ? SiteVisitModel.find({}).lean() : Promise.resolve(null),
+        mongoose.connection.readyState === 1 ? FollowupModel.find({}).lean() : Promise.resolve(null)
       ]);
+      if (Array.isArray(freshUsers) && freshUsers.length > 0) {
+        dbStore.data.users = freshUsers as any;
+      }
+      if (Array.isArray(freshSiteVisits)) {
+        dbStore.data.site_visits = freshSiteVisits as any;
+      }
+      if (Array.isArray(freshFollowups)) {
+        dbStore.data.followups = freshFollowups as any;
+      }
       if (Array.isArray(freshBankDetails) && freshBankDetails.length > 0) {
         (dbStore.data as any).agency_bank_details = freshBankDetails;
         (dbStore.data as any).bank_details = freshBankDetails;
@@ -770,8 +782,31 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
       dbStore.data.customers = payload.customers;
     }
     if (Array.isArray(payload.agreements)) dbStore.data.agreements = payload.agreements;
-    if (Array.isArray(payload.users)) {
-      dbStore.data.users = payload.users;
+    if (Array.isArray(payload.users) && payload.users.length > 0) {
+      // Non-destructive merge so stale/partial client tabs never drop existing users from memory or MongoDB
+      let baseUsers: any[] = Array.isArray(dbStore.data.users) ? [...dbStore.data.users] : [];
+      if (mongoose.connection.readyState === 1) {
+        try {
+          const mongoUsers = await UserModel.find({}).lean();
+          if (Array.isArray(mongoUsers) && mongoUsers.length > 0) {
+            baseUsers = mongoUsers;
+          }
+        } catch (_e) {}
+      }
+      const userMap = new Map<string, any>();
+      const getUserMergeKey = (u: any) => String(u?.id || u?.email || u?.username || '').trim().toLowerCase();
+      baseUsers.forEach((u: any) => {
+        const k = getUserMergeKey(u);
+        if (k) userMap.set(k, u);
+      });
+      payload.users.forEach((u: any) => {
+        const k = getUserMergeKey(u);
+        if (k) {
+          const prev = userMap.get(k);
+          userMap.set(k, prev ? { ...prev, ...u } : u);
+        }
+      });
+      dbStore.data.users = Array.from(userMap.values());
     }
     if (Array.isArray(payload.teams)) dbStore.data.teams = payload.teams;
     if (Array.isArray(payload.branches)) dbStore.data.branches = payload.branches;
@@ -783,12 +818,75 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
         ? payload.scheduledVisits
         : (Array.isArray(payload.scheduled_visits) ? payload.scheduled_visits : null));
     if (Array.isArray(incomingVisits)) {
-      dbStore.data.site_visits = incomingVisits;
-      payload.site_visits = incomingVisits;
+      if (payload._allowFullReset === true) {
+        dbStore.data.site_visits = incomingVisits;
+        payload.site_visits = incomingVisits;
+      } else {
+        const delVisitSet = new Set<string>(
+          (Array.isArray(payload.deleted_visit_ids) ? payload.deleted_visit_ids : [])
+            .map((x: any) => String(x || '').trim().toLowerCase())
+            .filter(Boolean)
+        );
+        const getVisitKey = (v: any) => String(v?.visitId || v?.visitScheduleId || v?.visitPlanId || v?.site_visit_code || v?.id || '').trim().toLowerCase();
+        const visitMap = new Map<string, any>();
+        (Array.isArray(dbStore.data.site_visits) ? dbStore.data.site_visits : []).forEach((v: any) => {
+          const k = getVisitKey(v);
+          if (k && !delVisitSet.has(k)) visitMap.set(k, v);
+        });
+        incomingVisits.forEach((v: any) => {
+          const k = getVisitKey(v);
+          if (k && !delVisitSet.has(k)) {
+            const prev = visitMap.get(k);
+            visitMap.set(k, prev ? { ...prev, ...v } : v);
+          }
+        });
+        const mergedVisits = Array.from(visitMap.values());
+        dbStore.data.site_visits = mergedVisits;
+        payload.site_visits = incomingVisits;
+      }
+    } else if (Array.isArray(payload.deleted_visit_ids) && payload.deleted_visit_ids.length > 0) {
+      const delVisitSet = new Set<string>(
+        payload.deleted_visit_ids.map((x: any) => String(x || '').trim().toLowerCase()).filter(Boolean)
+      );
+      dbStore.data.site_visits = (Array.isArray(dbStore.data.site_visits) ? dbStore.data.site_visits : []).filter((v: any) => {
+        const k = String(v?.visitId || v?.visitScheduleId || v?.visitPlanId || v?.site_visit_code || v?.id || '').trim().toLowerCase();
+        return !k || !delVisitSet.has(k);
+      });
     }
     if (Array.isArray(payload.cost_sheets)) (dbStore.data as any).cost_sheets = payload.cost_sheets;
     if (Array.isArray(payload.cost_sheet_shares)) (dbStore.data as any).cost_sheet_shares = payload.cost_sheet_shares;
-    if (Array.isArray(payload.followups)) dbStore.data.followups = payload.followups;
+    if (Array.isArray(payload.followups)) {
+      if (payload._allowFullReset === true) {
+        dbStore.data.followups = payload.followups;
+      } else {
+        const delFollowSet = new Set<string>(
+          (Array.isArray(payload.deleted_followup_ids) ? payload.deleted_followup_ids : [])
+            .map((x: any) => String(x || '').trim().toLowerCase())
+            .filter(Boolean)
+        );
+        const folMap = new Map<string, any>();
+        (Array.isArray(dbStore.data.followups) ? dbStore.data.followups : []).forEach((f: any) => {
+          const k = String(f?.id || f?._id || '').trim().toLowerCase();
+          if (k && !delFollowSet.has(k)) folMap.set(k, f);
+        });
+        payload.followups.forEach((f: any) => {
+          const k = String(f?.id || f?._id || '').trim().toLowerCase();
+          if (k && !delFollowSet.has(k)) {
+            const prev = folMap.get(k);
+            folMap.set(k, prev ? { ...prev, ...f } : f);
+          }
+        });
+        dbStore.data.followups = Array.from(folMap.values());
+      }
+    } else if (Array.isArray(payload.deleted_followup_ids) && payload.deleted_followup_ids.length > 0) {
+      const delFollowSet = new Set<string>(
+        payload.deleted_followup_ids.map((x: any) => String(x || '').trim().toLowerCase()).filter(Boolean)
+      );
+      dbStore.data.followups = (Array.isArray(dbStore.data.followups) ? dbStore.data.followups : []).filter((f: any) => {
+        const k = String(f?.id || f?._id || '').trim().toLowerCase();
+        return !k || !delFollowSet.has(k);
+      });
+    }
     if (Array.isArray(payload.property_units)) dbStore.data.property_units = payload.property_units;
     if (payload.parking_stock_config && typeof payload.parking_stock_config === 'object') {
       (dbStore.data as any).parking_stock_config = payload.parking_stock_config;

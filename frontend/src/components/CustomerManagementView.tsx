@@ -3855,25 +3855,6 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                           style={inputStyle}
                         />
                       </div>
-                      <div>
-                        <label style={labelStyle}>Next Follow-Up Time</label>
-                        <input
-                          type="time"
-                          value={er.followup_time || ''}
-                          onChange={e => setEditingCustomerRecord({ ...er, followup_time: e.target.value })}
-                          style={inputStyle}
-                        />
-                      </div>
-                      <div style={{ gridColumn: windowWidth <= 640 ? undefined : 'span 2' }}>
-                        <label style={labelStyle}>Follow-Up Purpose / Action Remarks</label>
-                        <input
-                          type="text"
-                          value={er.followup_remarks || ''}
-                          onChange={e => setEditingCustomerRecord({ ...er, followup_remarks: e.target.value })}
-                          placeholder="e.g. Callback scheduled for price discussion"
-                          style={inputStyle}
-                        />
-                      </div>
                     </div>
                   </div>
 

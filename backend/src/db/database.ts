@@ -558,61 +558,90 @@ export const dbStore = new MongoStoreDatabase();
 
 import { syncToMongoDB, loadDataFromMongoDB } from './mongoPersistence.js';
 
+let isHydratedFromMongo = false;
+let activeLoadPromise: Promise<void> | null = null;
+
 export async function loadData() {
   dbStore.load();
-  try {
-    const mongoData = await loadDataFromMongoDB();
-    if (mongoData) {
-      if (Array.isArray(mongoData.users) && mongoData.users.length > 0) {
-        dbStore.data.users = mongoData.users as any;
+  if (activeLoadPromise) {
+    return activeLoadPromise;
+  }
+  activeLoadPromise = (async () => {
+    try {
+      const mongoData = await loadDataFromMongoDB();
+      if (mongoData) {
+        if (Array.isArray(mongoData.users) && mongoData.users.length > 0) {
+          dbStore.data.users = mongoData.users as any;
+        }
+        if (Array.isArray(mongoData.teams)) dbStore.data.teams = mongoData.teams as any;
+        if (Array.isArray(mongoData.branches)) dbStore.data.branches = mongoData.branches as any;
+        if (Array.isArray(mongoData.properties)) dbStore.data.properties = mongoData.properties as any;
+        if (Array.isArray(mongoData.customers)) dbStore.data.customers = mongoData.customers as any;
+        if (Array.isArray(mongoData.leads)) dbStore.data.leads = mongoData.leads as any;
+        if (Array.isArray(mongoData.agreements)) dbStore.data.agreements = mongoData.agreements as any;
+        if (Array.isArray(mongoData.bookings)) dbStore.data.bookings = mongoData.bookings as any;
+        if (Array.isArray(mongoData.invoices)) dbStore.data.invoices = mongoData.invoices as any;
+        if (Array.isArray(mongoData.site_visits)) dbStore.data.site_visits = mongoData.site_visits as any;
+        if (Array.isArray(mongoData.cost_sheets)) (dbStore.data as any).cost_sheets = mongoData.cost_sheets as any;
+        if (Array.isArray(mongoData.cost_sheet_shares)) (dbStore.data as any).cost_sheet_shares = mongoData.cost_sheet_shares as any;
+        if (Array.isArray(mongoData.followups)) dbStore.data.followups = mongoData.followups as any;
+        if (Array.isArray(mongoData.property_units)) dbStore.data.property_units = mongoData.property_units as any;
+        if (mongoData.parking_stock_config) (dbStore.data as any).parking_stock_config = mongoData.parking_stock_config;
+        if (mongoData.project_parking_stock) (dbStore.data as any).project_parking_stock = mongoData.project_parking_stock;
+        if (Array.isArray(mongoData.role_permissions) && mongoData.role_permissions.length > 0) {
+          dbStore.data.role_permissions = mongoData.role_permissions as any;
+        }
+        if (Array.isArray(mongoData.custom_roles)) (dbStore.data as any).custom_roles = mongoData.custom_roles as any;
+        if (Array.isArray(mongoData.notifications)) (dbStore.data as any).notifications = mongoData.notifications as any;
+        if (Array.isArray(mongoData.matching_requests)) (dbStore.data as any).matching_requests = mongoData.matching_requests as any;
+        if (Array.isArray(mongoData.sourcing_requests)) (dbStore.data as any).sourcing_requests = mongoData.sourcing_requests as any;
+        if (Array.isArray(mongoData.visit_feedbacks)) (dbStore.data as any).visit_feedbacks = mongoData.visit_feedbacks as any;
+        if (Array.isArray(mongoData.developers)) (dbStore.data as any).developers = mongoData.developers as any;
+        if (Array.isArray(mongoData.verified_dev_projects)) (dbStore.data as any).verified_dev_projects = mongoData.verified_dev_projects as any;
+        if (Array.isArray(mongoData.rating_invites)) (dbStore.data as any).rating_invites = mongoData.rating_invites as any;
+        if (Array.isArray(mongoData.recycled_items)) (dbStore.data as any).recycled_items = mongoData.recycled_items as any;
+        if (Array.isArray(mongoData.agency_bank_details)) {
+          (dbStore.data as any).agency_bank_details = mongoData.agency_bank_details as any;
+          (dbStore.data as any).bank_details = mongoData.agency_bank_details as any;
+        } else if (Array.isArray(mongoData.bank_details)) {
+          (dbStore.data as any).agency_bank_details = mongoData.bank_details as any;
+          (dbStore.data as any).bank_details = mongoData.bank_details as any;
+        }
+        if (Array.isArray(mongoData.files) && mongoData.files.length > 0) {
+          (dbStore.data as any).files = mongoData.files as any;
+        } else if (!(dbStore.data as any).files || (dbStore.data as any).files.length === 0) {
+          (dbStore.data as any).files = initialData.files;
+        }
+        isHydratedFromMongo = true;
       }
-      if (Array.isArray(mongoData.teams)) dbStore.data.teams = mongoData.teams as any;
-      if (Array.isArray(mongoData.branches)) dbStore.data.branches = mongoData.branches as any;
-      if (Array.isArray(mongoData.properties)) dbStore.data.properties = mongoData.properties as any;
-      if (Array.isArray(mongoData.customers)) dbStore.data.customers = mongoData.customers as any;
-      if (Array.isArray(mongoData.leads)) dbStore.data.leads = mongoData.leads as any;
-      if (Array.isArray(mongoData.agreements)) dbStore.data.agreements = mongoData.agreements as any;
-      if (Array.isArray(mongoData.bookings)) dbStore.data.bookings = mongoData.bookings as any;
-      if (Array.isArray(mongoData.invoices)) dbStore.data.invoices = mongoData.invoices as any;
-      if (Array.isArray(mongoData.site_visits)) dbStore.data.site_visits = mongoData.site_visits as any;
-      if (Array.isArray(mongoData.cost_sheets)) (dbStore.data as any).cost_sheets = mongoData.cost_sheets as any;
-      if (Array.isArray(mongoData.cost_sheet_shares)) (dbStore.data as any).cost_sheet_shares = mongoData.cost_sheet_shares as any;
-      if (Array.isArray(mongoData.followups)) dbStore.data.followups = mongoData.followups as any;
-      if (Array.isArray(mongoData.property_units)) dbStore.data.property_units = mongoData.property_units as any;
-      if (mongoData.parking_stock_config) (dbStore.data as any).parking_stock_config = mongoData.parking_stock_config;
-      if (mongoData.project_parking_stock) (dbStore.data as any).project_parking_stock = mongoData.project_parking_stock;
-      if (Array.isArray(mongoData.role_permissions) && mongoData.role_permissions.length > 0) {
-        dbStore.data.role_permissions = mongoData.role_permissions as any;
-      }
-      if (Array.isArray(mongoData.custom_roles)) (dbStore.data as any).custom_roles = mongoData.custom_roles as any;
-      if (Array.isArray(mongoData.notifications)) (dbStore.data as any).notifications = mongoData.notifications as any;
-      if (Array.isArray(mongoData.matching_requests)) (dbStore.data as any).matching_requests = mongoData.matching_requests as any;
-      if (Array.isArray(mongoData.sourcing_requests)) (dbStore.data as any).sourcing_requests = mongoData.sourcing_requests as any;
-      if (Array.isArray(mongoData.visit_feedbacks)) (dbStore.data as any).visit_feedbacks = mongoData.visit_feedbacks as any;
-      if (Array.isArray(mongoData.developers)) (dbStore.data as any).developers = mongoData.developers as any;
-      if (Array.isArray(mongoData.verified_dev_projects)) (dbStore.data as any).verified_dev_projects = mongoData.verified_dev_projects as any;
-      if (Array.isArray(mongoData.rating_invites)) (dbStore.data as any).rating_invites = mongoData.rating_invites as any;
-      if (Array.isArray(mongoData.recycled_items)) (dbStore.data as any).recycled_items = mongoData.recycled_items as any;
-      if (Array.isArray(mongoData.agency_bank_details)) {
-        (dbStore.data as any).agency_bank_details = mongoData.agency_bank_details as any;
-        (dbStore.data as any).bank_details = mongoData.agency_bank_details as any;
-      } else if (Array.isArray(mongoData.bank_details)) {
-        (dbStore.data as any).agency_bank_details = mongoData.bank_details as any;
-        (dbStore.data as any).bank_details = mongoData.bank_details as any;
-      }
-      if (Array.isArray(mongoData.files) && mongoData.files.length > 0) {
-        (dbStore.data as any).files = mongoData.files as any;
-      } else if (!(dbStore.data as any).files || (dbStore.data as any).files.length === 0) {
-        (dbStore.data as any).files = initialData.files;
-      }
+    } catch (err) {}
+    finally {
+      activeLoadPromise = null;
     }
-  } catch (err) {}
+  })();
+  return activeLoadPromise;
 }
 
-export function saveData() {
+export function saveData(collections?: string[]) {
   dbStore.save();
-  const { agency_bank_details: _abd, bank_details: _bd, ...syncPayload } = dbStore.data as any;
-  syncToMongoDB(syncPayload).catch(() => {});
+  if (Array.isArray(collections) && collections.length > 0) {
+    const partialPayload: Record<string, any> = {};
+    for (const key of collections) {
+      if (key in dbStore.data) {
+        partialPayload[key] = (dbStore.data as any)[key];
+      }
+    }
+    if (Object.keys(partialPayload).length > 0) {
+      syncToMongoDB(partialPayload).catch(() => {});
+    }
+    return;
+  }
+  // Never sync unhydrated cold-start arrays over MongoDB; implicit full saves only upsert safely
+  if (!isHydratedFromMongo) {
+    return;
+  }
+  const { agency_bank_details: _abd, bank_details: _bd, users: _users, ...syncPayload } = dbStore.data as any;
+  syncToMongoDB({ ...syncPayload, _isImplicitBulkSave: true }).catch(() => {});
 }
 
 export function generateID(type: 'SRM-CUS' | 'SRM-PROP' | 'SRM-UNIT' | 'SRM-LEAD' | 'SRM-REC' | 'SRM-SV' | 'SRM-BKG' | 'SRM-BRK' | 'SRM-AGR' | 'SRM-INV' | 'SRM-REQ' | 'SRM-FLP'): string {

@@ -223,6 +223,158 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
     }
   };
 
+  // Shared full action button set for each individual Cost Sheet (used in both single & multi-cost-sheet views)
+  const renderPerCostSheetActions = (
+    targetItem: any,
+    opts: {
+      custName: string;
+      custNum: string;
+      custMobile: string;
+      matchId: string;
+      propTitle: string;
+      propCode: string;
+      followupGroupItems?: any[];
+      layout?: 'table_single' | 'table_stop' | 'card_single' | 'card_stop';
+    }
+  ) => {
+    const { custName, custNum, custMobile, matchId, propTitle, propCode, followupGroupItems, layout = 'table_single' } = opts;
+    const isCardSingle = layout === 'card_single';
+    const isCardStop = layout === 'card_stop';
+    const isTableStop = layout === 'table_stop';
+    const isStopLayout = isCardStop || isTableStop;
+    
+    const basePad = isCardSingle ? '7px 8px' : (isCardStop ? '5px 6px' : (isTableStop ? '3px 6px' : '4px 8px'));
+    const baseFont = isCardSingle ? '0.74rem' : (isTableStop || isCardStop ? '0.68rem' : '0.72rem');
+    const baseRadius = isCardSingle ? '6px' : '4px';
+    const iconSize = isCardSingle ? 13 : (isTableStop || isCardStop ? 10 : 12);
+
+    const followupTargetItems = (followupGroupItems && followupGroupItems.length > 1)
+      ? [targetItem, ...followupGroupItems.filter((x: any) => x !== targetItem && x?.costSheetId !== targetItem?.costSheetId)]
+      : [targetItem];
+
+    const containerStyle: React.CSSProperties = isCardSingle
+      ? { display: 'grid', gridTemplateColumns: isSmallMobile ? 'repeat(2, 1fr)' : 'repeat(3, 1fr)', gap: '6px' }
+      : { display: 'flex', gap: '4px', justifyContent: isCardStop ? 'flex-start' : 'center', flexWrap: 'wrap' };
+
+    return (
+      <div style={containerStyle}>
+        <button
+          onClick={() => setShowViewIndividualCostSheetModal({ open: true, costSheet: targetItem })}
+          style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: basePad, borderRadius: baseRadius, cursor: 'pointer', fontWeight: '800', fontSize: baseFont, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px', whiteSpace: 'nowrap' }}
+          title={`View Cost Sheet ${targetItem.costSheetId}`}
+        >
+          <Eye size={iconSize} /> View
+        </button>
+        <button
+          onClick={() => handleOpenRevisionModal(targetItem)}
+          style={{ background: '#f59e0b', color: '#0f172a', border: 'none', padding: basePad, borderRadius: baseRadius, cursor: 'pointer', fontWeight: '800', fontSize: baseFont, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px', whiteSpace: 'nowrap' }}
+          title={`Edit Cost Sheet ${targetItem.costSheetId} or Pricing & Create Revisions`}
+        >
+          ✏️ Edit
+        </button>
+        <button
+          onClick={() => sendCostSheetWhatsApp(targetItem)}
+          style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: basePad, borderRadius: baseRadius, cursor: 'pointer', fontWeight: '800', fontSize: baseFont, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px', whiteSpace: 'nowrap' }}
+          title={`Send Cost Sheet ${targetItem.costSheetId} directly to customer WhatsApp`}
+        >
+          📲 Send
+        </button>
+        <button
+          onClick={() => downloadCostSheetPDF(targetItem)}
+          style={{ background: '#334155', color: '#38bdf8', border: '1px solid #38bdf8', padding: basePad, borderRadius: baseRadius, cursor: 'pointer', fontWeight: '800', fontSize: baseFont, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px', whiteSpace: 'nowrap' }}
+          title={`Download PDF for ${targetItem.costSheetId}`}
+        >
+          📥 PDF
+        </button>
+        {!isStopLayout && (
+          <>
+            <button
+              onClick={() => {
+                if (setActiveTab) setActiveTab('visit_management');
+                if (setActiveVisitSubTab) setActiveVisitSubTab('visit_route_planner');
+                setShowScheduleVisitModal({ open: true, costSheet: targetItem });
+              }}
+              style={{ background: 'linear-gradient(135deg, #a855f7 0%, #7e22ce 100%)', color: '#ffffff', border: 'none', padding: basePad, borderRadius: baseRadius, cursor: 'pointer', fontWeight: '900', fontSize: baseFont, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px', whiteSpace: 'nowrap' }}
+              title={`Schedule Site Visit for ${targetItem.costSheetId}`}
+            >
+              {isCardSingle ? '🚘 Visit' : '🚘 Visit Schedule'}
+            </button>
+            <button
+              onClick={() => openSendToFollowupForCostSheets(followupTargetItems, custName, custNum, custMobile, matchId)}
+              style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', color: '#ffffff', border: 'none', padding: basePad, borderRadius: baseRadius, cursor: 'pointer', fontWeight: '900', fontSize: baseFont, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px', whiteSpace: 'nowrap' }}
+              title={followupTargetItems.length > 1 ? `Send all ${followupTargetItems.length} cost sheets for ${custName} to Need to Followup` : 'Send Cost Sheet to Need to Followup management list with remarks, date & time'}
+            >
+              {isCardSingle ? '📌 Followup' : '📌 Send to Followup'}
+            </button>
+            <button
+              onClick={() => {
+                if (setShowShiftToMatchingModal) {
+                  setShowShiftToMatchingModal({
+                    open: true,
+                    item: targetItem,
+                    customerName: custName,
+                    customerNumber: custNum,
+                    mobile: custMobile,
+                    matchId: matchId,
+                    propertyTitle: propTitle,
+                    note: ''
+                  });
+                } else {
+                  if (setSelectedMatchingId) setSelectedMatchingId(matchId);
+                  if (setActiveTab) setActiveTab('matching_management');
+                }
+              }}
+              style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: '1px solid #38bdf8', padding: basePad, borderRadius: baseRadius, cursor: 'pointer', fontWeight: '900', fontSize: baseFont, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px', whiteSpace: 'nowrap' }}
+              title={`Shift ${targetItem.costSheetId} to Matching Management`}
+            >
+              {isCardSingle ? '⚡ Matching' : '⚡ Shift to Matching'}
+            </button>
+            {setShowUpdateRequirementModal && (
+              <button
+                onClick={() => {
+                  if (setUpdateReqForm) {
+                    setUpdateReqForm({
+                      budget_min: '₹50 Lakhs',
+                      budget_max: '₹1.5 Crores',
+                      preferredArea: propTitle || 'Barasat, Kolkata',
+                      configuration: '3BHK',
+                      dislike_reason: 'Over Budget',
+                      remarks: ''
+                    });
+                  }
+                  setShowUpdateRequirementModal({
+                    open: true,
+                    customer: {
+                      custName,
+                      custCode: custNum,
+                      mobile: custMobile,
+                      propertyCode: propCode,
+                      costSheetId: targetItem.costSheetId,
+                      matchId: matchId
+                    }
+                  });
+                }}
+                style={{ background: '#eab308', color: '#0f172a', border: 'none', padding: basePad, borderRadius: baseRadius, cursor: 'pointer', fontWeight: '900', fontSize: baseFont, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '3px', whiteSpace: 'nowrap' }}
+                title="Update buyer preferences & requirements on-the-spot"
+              >
+                {isCardSingle ? '✏️ Update Req' : '✏️ Update Requirement'}
+              </button>
+            )}
+          </>
+        )}
+        {isSuperAdmin && (
+          <button
+            onClick={() => handleDeleteSingle(targetItem, custName)}
+            style={{ background: '#ef4444', color: '#ffffff', border: 'none', padding: basePad, borderRadius: baseRadius, cursor: 'pointer', fontWeight: '900', fontSize: baseFont, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px', whiteSpace: 'nowrap' }}
+            title={`Move Cost Sheet ${targetItem.costSheetId} to Recycle Bin`}
+          >
+            🗑️ Delete
+          </button>
+        )}
+      </div>
+    );
+  };
+
   const [localCostSheetSubTab, setLocalCostSheetSubTab] = React.useState<'active_cost_sheets' | 'need_to_followup'>('active_cost_sheets');
 
   const [showSendToFollowupModal, setShowSendToFollowupModal] = React.useState<any>(null);
@@ -247,7 +399,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
     );
   }, [followups]);
 
-  const saveCostSheetFollowups = (newList: any[], overrideAllFollowups?: any[]) => {
+  const saveCostSheetFollowups = (newList: any[], overrideAllFollowups?: any[], extraSyncPayload?: Record<string, any>) => {
     const taggedList = (newList || []).map((f: any) => ({ ...f, followup_category: 'COST_SHEET' }));
     const baseSource = overrideAllFollowups || followups || [];
     const otherFollowups = baseSource.filter((f: any) =>
@@ -255,7 +407,240 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
     );
     const merged = [...taggedList, ...otherFollowups];
     if (setFollowups) setFollowups(merged);
-    if (syncAllToMongoDB) syncAllToMongoDB({ followups: merged });
+    if (syncAllToMongoDB) syncAllToMongoDB({ followups: merged, ...(extraSyncPayload || {}) });
+  };
+
+  const buildCostSheetSummaryEntry = (it: any) => {
+    const csId = it.costSheetId || it.id || '';
+    const itPropCode = it.propertyCode || it.propertySnapshot?.propertyCode || '';
+    const matchedP = (properties || []).find((p: any) =>
+      (p.property_code && itPropCode && p.property_code === itPropCode) ||
+      (p.id && itPropCode && p.id === itPropCode) ||
+      (p.property_code && it.propertyId && p.property_code === it.propertyId) ||
+      (p.id && it.propertyId && p.id === it.propertyId)
+    );
+    const pTitle = it.propertySnapshot?.propertyTitle || it.propertySnapshot?.projectName || matchedP?.title || matchedP?.property_title || matchedP?.project_name || it.propertyTitle || 'Property Site';
+    const bPriceNum = it.pricingSnapshot?.basePrice || it.base_price || 0;
+    const tEstNum = it.pricingSnapshot?.totalEstimatedCost || it.final_estimated_price || 0;
+    return {
+      costSheetId: csId,
+      version: it.version || 'V01',
+      propertyCode: itPropCode || matchedP?.property_code || '',
+      propertyTitle: pTitle,
+      locality: it.propertySnapshot?.locality || matchedP?.locality || '',
+      developer: it.propertySnapshot?.developerName || matchedP?.developer || matchedP?.developer_name || '',
+      bhk: it.propertySnapshot?.bhk || it.propertySnapshot?.configuration || matchedP?.configuration || matchedP?.bhk || '',
+      basePriceStr: it.formattedPriceBreakup?.basePriceStr || (bPriceNum ? `₹${Number(bPriceNum).toLocaleString('en-IN')}` : 'N/A'),
+      totalEstimatedCostStr: it.formattedPriceBreakup?.totalEstimatedCostStr || (tEstNum ? `₹${Number(tEstNum).toLocaleString('en-IN')}` : 'N/A'),
+      totalEstimatedCostNum: Number(tEstNum) || 0,
+      prevStatus: it.status && it.status !== 'SENT_TO_FOLLOWUP' ? it.status : (it.versionNumber > 1 ? 'REVISED' : 'GENERATED')
+    };
+  };
+
+  const openSendToFollowupForCostSheets = (
+    items: any[],
+    custName: string,
+    custNum: string,
+    custMobile: string,
+    matchId?: string
+  ) => {
+    const safeItems = (Array.isArray(items) && items.length > 0) ? items : [];
+    const details = safeItems.map(buildCostSheetSummaryEntry);
+    const csIds = details.map(d => d.costSheetId).filter(Boolean);
+    const combinedTotalNum = details.reduce((sum, d) => sum + (Number(d.totalEstimatedCostNum) || 0), 0);
+    const combinedTotalStr = combinedTotalNum > 0 ? `₹${Number(combinedTotalNum).toLocaleString('en-IN')}` : '';
+    const propTitles = details.map(d => d.propertyTitle).filter(Boolean).join(', ');
+    const summaryTitle = details.length > 1
+      ? `${details.length} Properties (${propTitles})`
+      : (propTitles || 'Property Site');
+
+    setShowSendToFollowupModal({
+      costSheet: safeItems[0],
+      costSheets: safeItems,
+      costSheetIds: csIds,
+      costSheetDetails: details,
+      combinedTotalStr,
+      matchId: matchId || safeItems[0]?.matchId || safeItems[0]?.matchingId || '',
+      customerName: custName,
+      customerNumber: custNum,
+      mobile: custMobile,
+      propertyTitle: summaryTitle
+    });
+    setSendFollowupForm({
+      followupDate: new Date().toISOString().split('T')[0],
+      followupTime: '17:00',
+      priority: 'HIGH',
+      remarks: details.length > 1
+        ? `Follow up with ${custName} regarding ${details.length} cost sheets (${csIds.join(', ')}).`
+        : `Follow up with ${custName} regarding cost sheet ${csIds[0] || ''} for ${propTitles || 'property'}.`
+    });
+  };
+
+  const getFollowupCostSheetEntries = (fol: any) => {
+    if (Array.isArray(fol?.costSheetDetails) && fol.costSheetDetails.length > 0) {
+      return fol.costSheetDetails;
+    }
+    const rawIds: string[] = Array.isArray(fol?.costSheetIds) && fol.costSheetIds.length > 0
+      ? fol.costSheetIds
+      : String(fol?.costSheetId || '')
+          .split(',')
+          .map((s: string) => s.trim())
+          .filter(Boolean);
+
+    if (rawIds.length === 0) {
+      return [{
+        costSheetId: fol?.costSheetId || '',
+        version: 'V01',
+        propertyCode: '',
+        propertyTitle: fol?.propertyTitle || 'Property Site',
+        locality: '',
+        developer: '',
+        bhk: '',
+        basePriceStr: '',
+        totalEstimatedCostStr: ''
+      }];
+    }
+
+    return rawIds.map((idStr: string) => {
+      const liveCs = (individualCostSheets || []).find((c: any) => c.costSheetId === idStr || c.id === idStr);
+      if (liveCs) return buildCostSheetSummaryEntry(liveCs);
+      return {
+        costSheetId: idStr,
+        version: 'V01',
+        propertyCode: '',
+        propertyTitle: fol?.propertyTitle || 'Property Site',
+        locality: '',
+        developer: '',
+        bhk: '',
+        basePriceStr: '',
+        totalEstimatedCostStr: ''
+      };
+    });
+  };
+
+  const restoreCostSheetsFromFollowup = (fol: any, options?: { switchToActive?: boolean; silent?: boolean }) => {
+    const targetIdsSet = new Set<string>();
+    const addId = (val: any) => {
+      if (!val) return;
+      String(val).split(',').forEach(part => {
+        const t = part.trim().toLowerCase();
+        if (t) targetIdsSet.add(t);
+      });
+    };
+    if (Array.isArray(fol.costSheetIds)) fol.costSheetIds.forEach(addId);
+    if (Array.isArray(fol.costSheetDetails)) fol.costSheetDetails.forEach((d: any) => addId(d?.costSheetId));
+    addId(fol.costSheetId);
+
+    const prevStatusById = new Map<string, string>();
+    if (Array.isArray(fol.costSheetDetails)) {
+      fol.costSheetDetails.forEach((d: any) => {
+        if (d?.costSheetId && d?.prevStatus) {
+          prevStatusById.set(String(d.costSheetId).trim().toLowerCase(), d.prevStatus);
+        }
+      });
+    }
+
+    const folCustNo = String(fol.customerNumber || '').trim().toLowerCase();
+    const folMob = String(fol.customerMobile || '').replace(/\D/g, '');
+    const matchesFollowupSheet = (c: any) => {
+      const cId = String(c.costSheetId || c.id || '').trim().toLowerCase();
+      if (cId && targetIdsSet.has(cId)) return true;
+      if (c.status === 'SENT_TO_FOLLOWUP') {
+        const csCustNo = String(c.customerId || c.customerNumber || c.customerSnapshot?.customerNumber || c.customerSnapshot?.customerId || '').trim().toLowerCase();
+        const csMob = String(c.mobile || c.customerSnapshot?.mobile || '').replace(/\D/g, '');
+        if (folCustNo && csCustNo && folCustNo === csCustNo) return true;
+        if (folMob.length >= 7 && csMob.length >= 7 && folMob === csMob) return true;
+      }
+      return false;
+    };
+
+    const curList = Array.isArray(individualCostSheets) ? individualCostSheets : [];
+    const matchedAny = curList.some(matchesFollowupSheet);
+    let updatedCS: any[];
+
+    if (matchedAny) {
+      updatedCS = curList.map((c: any) => {
+        if (!matchesFollowupSheet(c)) return c;
+        const cIdLow = String(c.costSheetId || c.id || '').trim().toLowerCase();
+        const restoredStatus =
+          (c.prevStatus && c.prevStatus !== 'SENT_TO_FOLLOWUP' ? c.prevStatus : null) ||
+          prevStatusById.get(cIdLow) ||
+          (c.versionNumber && c.versionNumber > 1 ? 'REVISED' : 'GENERATED');
+        const nextCs = { ...c, status: restoredStatus };
+        delete nextCs.prevStatus;
+        return nextCs;
+      });
+    } else {
+      const entries = getFollowupCostSheetEntries(fol);
+      const synthesized = entries.map((d: any, idx: number) => ({
+        id: d.costSheetId || `${fol.id}-${idx}`,
+        costSheetId: d.costSheetId || `COST-SHEET-2026-${Date.now().toString().slice(-6)}`,
+        customerId: fol.customerNumber || '',
+        customerName: fol.customerName || 'Customer',
+        mobile: fol.customerMobile || '',
+        customerSnapshot: {
+          customerName: fol.customerName || 'Customer',
+          customerNumber: fol.customerNumber || '',
+          mobile: fol.customerMobile || '',
+        },
+        propertyCode: d.propertyCode || '',
+        propertySnapshot: {
+          propertyCode: d.propertyCode || '',
+          propertyTitle: d.propertyTitle || fol.propertyTitle || 'Property Site',
+          locality: d.locality || 'Kolkata',
+          bhk: d.bhk || '2BHK'
+        },
+        status: 'GENERATED',
+        createdAt: new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
+        createdBy: 'Avishek Das (Super Admin)',
+        version: d.version || 'V01',
+        versionNumber: 1
+      }));
+      updatedCS = [...synthesized, ...curList];
+    }
+
+    if (setIndividualCostSheets) {
+      setIndividualCostSheets(updatedCS);
+    }
+
+    const updatedFol = localCostSheetFollowups.filter((item: any) => item.id !== fol.id);
+    const cleanedOtherFollowups = (followups || []).filter((v: any) => {
+      if (!v) return false;
+      const isCsFol = v.followup_category === 'COST_SHEET' || (!v.followup_category && String(v.id || '').startsWith('FOL-CS-'));
+      if (isCsFol) return false;
+      if (v.id === fol.id || (fol.linkedVisitFollowupId && v.id === fol.linkedVisitFollowupId)) return false;
+      const vCsId = String(v.costSheetId || '').trim().toLowerCase();
+      if (vCsId && targetIdsSet.has(vCsId)) return false;
+      const vCustNo = String(v.customerNumber || '').trim().toLowerCase();
+      const vMob = String(v.customerMobile || '').replace(/\D/g, '');
+      if (v.visitScheduleId === 'N/A (Cost Sheet)' && ((folCustNo && vCustNo === folCustNo) || (folMob.length >= 7 && vMob === folMob))) return false;
+      return true;
+    });
+
+    const deletedFollowupIds = Array.from(new Set(
+      [fol.id, fol.linkedVisitFollowupId, ...(followups || []).filter((v: any) => {
+        if (!v) return false;
+        const isCsFol = v.followup_category === 'COST_SHEET' || (!v.followup_category && String(v.id || '').startsWith('FOL-CS-'));
+        if (isCsFol) return false;
+        if (v.id === fol.id || (fol.linkedVisitFollowupId && v.id === fol.linkedVisitFollowupId)) return true;
+        const vCsId = String(v.costSheetId || '').trim().toLowerCase();
+        if (vCsId && targetIdsSet.has(vCsId)) return true;
+        const vCustNo = String(v.customerNumber || '').trim().toLowerCase();
+        const vMob = String(v.customerMobile || '').replace(/\D/g, '');
+        if (v.visitScheduleId === 'N/A (Cost Sheet)' && ((folCustNo && vCustNo === folCustNo) || (folMob.length >= 7 && vMob === folMob))) return true;
+        return false;
+      }).map((v: any) => v.id)].filter(Boolean).map(String)
+    ));
+
+    saveCostSheetFollowups(updatedFol, cleanedOtherFollowups, { cost_sheets: updatedCS, deleted_followup_ids: deletedFollowupIds });
+
+    if (options?.switchToActive) {
+      setLocalCostSheetSubTab('active_cost_sheets');
+    }
+    if (!options?.silent) {
+      const restoredLabel = Array.from(targetIdsSet).map(id => id.toUpperCase()).join(', ') || (fol.costSheetId || '');
+      alert(`📄 Cost Sheet(s) ${restoredLabel} for ${fol.customerName || 'Customer'} restored to Active Cost Sheets!`);
+    }
   };
 
   const allEffectiveCostSheets = React.useMemo(() => {
@@ -268,29 +653,79 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
     (visitPlans || []).length
   );
 
-  // Active Cost Sheets pending in Vault (excluding records shifted to Visit Schedule, Shifted to Matching, or Sent to Followup)
+  // Active Cost Sheets pending in Vault (excluding records shifted to Followup, Matching, Cancelled, Booked,
+  // or any customer who has an active/scheduled Site Visit in Visit Management — once scheduled, the whole customer moves to Visit Management)
   const pendingCostSheets = React.useMemo(() => {
+    const isBookedVisit = (v: any) =>
+      v && (v.bookingStatus === 'BOOKED' || v.status === 'BOOKED' || v.visit_status === 'BOOKED');
+
+    const getCustIdentity = (c: any) => {
+      const custNo = (c.customerId || c.customerNumber || c.customerSnapshot?.customerId || c.customerSnapshot?.customerNumber || '').toLowerCase().trim();
+      const mob = (c.mobile || c.customerSnapshot?.mobile || '').replace(/\D/g, '');
+      const name = (c.customerName || c.customerSnapshot?.customerName || '').toLowerCase().trim();
+      return { custNo, mob, name };
+    };
+
+    const matchesVisitCustomer = (v: any, custNo: string, mob: string, name: string) => {
+      const vCustNo = (v.customerNumber || v.customerId || '').toLowerCase().trim();
+      const vMob = (v.mobile || '').replace(/\D/g, '');
+      const vName = (v.customerName || v.name || '').toLowerCase().trim();
+      if (custNo && vCustNo && custNo === vCustNo) return true;
+      if (mob && vMob && mob.length >= 7 && mob === vMob) return true;
+      if (name && vName && name.length > 2 && name === vName) return true;
+      return false;
+    };
+
+    // Track every customer who has an active/booked visit or any CONVERTED_TO_VISIT cost sheet
+    const visitCustNos = new Set<string>();
+    const visitCustMobs = new Set<string>();
+    const visitCustNames = new Set<string>();
+
+    (scheduledVisits || []).forEach((v: any) => {
+      if (!v || v.status === 'CANCELLED' || v.status === 'DELETED') return;
+      const vCustNo = (v.customerNumber || v.customerId || '').toLowerCase().trim();
+      const vMob = (v.mobile || '').replace(/\D/g, '');
+      const vName = (v.customerName || v.name || '').toLowerCase().trim();
+      if (vCustNo) visitCustNos.add(vCustNo);
+      if (vMob.length >= 7) visitCustMobs.add(vMob);
+      if (vName.length > 2) visitCustNames.add(vName);
+    });
+
+    (visitPlans || []).forEach((p: any) => {
+      if (!p || p.status === 'CANCELLED' || p.status === 'DELETED') return;
+      const pCustNo = (p.customerNumber || p.customerId || '').toLowerCase().trim();
+      const pMob = (p.mobile || '').replace(/\D/g, '');
+      const pName = (p.customerName || p.name || '').toLowerCase().trim();
+      if (pCustNo) visitCustNos.add(pCustNo);
+      if (pMob.length >= 7) visitCustMobs.add(pMob);
+      if (pName.length > 2) visitCustNames.add(pName);
+    });
+
+    (individualCostSheets || []).forEach((c: any) => {
+      if (!c || c.status !== 'CONVERTED_TO_VISIT') return;
+      const { custNo, mob, name } = getCustIdentity(c);
+      if (custNo) visitCustNos.add(custNo);
+      if (mob.length >= 7) visitCustMobs.add(mob);
+      if (name.length > 2) visitCustNames.add(name);
+    });
+
+    const isCustomerBookedOrInVisit = (c: any) => {
+      if (c.status === 'CONVERTED_TO_VISIT') return true;
+      const { custNo, mob, name } = getCustIdentity(c);
+      if (custNo && visitCustNos.has(custNo)) return true;
+      if (mob.length >= 7 && visitCustMobs.has(mob)) return true;
+      if (name.length > 2 && visitCustNames.has(name)) return true;
+      return (scheduledVisits || []).some((v: any) =>
+        v && v.status !== 'CANCELLED' && v.status !== 'DELETED' && isBookedVisit(v) && matchesVisitCustomer(v, custNo, mob, name)
+      ) || (visitPlans || []).some((p: any) =>
+        p && p.status !== 'CANCELLED' && p.status !== 'DELETED' && isBookedVisit(p) && matchesVisitCustomer(p, custNo, mob, name)
+      );
+    };
+
     return (individualCostSheets || []).filter(c => {
-      if (c.status === 'CONVERTED_TO_VISIT' || c.status === 'SENT_TO_FOLLOWUP' || c.status === 'SHIFTED_TO_MATCHING' || c.status === 'CANCELLED') return false;
-      const cCustNo = (c.customerId || c.customerNumber || c.customerSnapshot?.customerId || c.customerSnapshot?.customerNumber || '').toLowerCase().trim();
-      const cMob = (c.mobile || c.customerSnapshot?.mobile || '').replace(/\D/g, '');
-      const hasActiveVisit = (scheduledVisits || []).some((v: any) => {
-        if (v.status === 'CANCELLED' || v.status === 'DELETED') return false;
-        const vCustNo = (v.customerNumber || v.customerId || '').toLowerCase().trim();
-        const vMob = (v.mobile || '').replace(/\D/g, '');
-        if (c.costSheetId && (v.costSheetId === c.costSheetId || v.id === c.costSheetId)) return true;
-        if (cCustNo && vCustNo && cCustNo === vCustNo) return true;
-        if (cMob && vMob && cMob.length >= 7 && cMob === vMob) return true;
-        return false;
-      }) || (visitPlans || []).some((p: any) => {
-        if (p.status === 'CANCELLED' || p.status === 'DELETED') return false;
-        const pCustNo = (p.customerNumber || p.customerId || '').toLowerCase().trim();
-        const pMob = (p.mobile || '').replace(/\D/g, '');
-        if (cCustNo && pCustNo && cCustNo === pCustNo) return true;
-        if (cMob && pMob && cMob.length >= 7 && cMob === pMob) return true;
-        return false;
-      });
-      if (hasActiveVisit) return false;
+      if (!c) return false;
+      if (c.status === 'SENT_TO_FOLLOWUP' || c.status === 'SHIFTED_TO_MATCHING' || c.status === 'CANCELLED') return false;
+      if (isCustomerBookedOrInVisit(c)) return false;
       return true;
     });
   }, [individualCostSheets, scheduledVisits, visitPlans]);
@@ -977,127 +1412,15 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                         </div>
 
                         {/* Actions Grid */}
-                        <div style={{ display: 'grid', gridTemplateColumns: isSmallMobile ? 'repeat(2, 1fr)' : 'repeat(3, 1fr)', gap: '6px' }}>
-                          <button 
-                            onClick={() => setShowViewIndividualCostSheetModal({ open: true, costSheet: item })} 
-                            style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '7px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.74rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
-                          >
-                            <Eye size={13} /> View
-                          </button>
-                          <button 
-                            onClick={() => handleOpenRevisionModal(item)} 
-                            style={{ background: '#f59e0b', color: '#0f172a', border: 'none', padding: '7px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.74rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
-                            title="Edit Customer Details or Pricing & Create Revisions"
-                          >
-                            ✏️ Edit
-                          </button>
-                          <button 
-                            onClick={() => sendCostSheetWhatsApp(item)} 
-                            style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: '7px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.74rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
-                            title="Send Cost Sheet directly to customer WhatsApp"
-                          >
-                            📲 Send
-                          </button>
-                          <button 
-                            onClick={() => downloadCostSheetPDF(item)} 
-                            style={{ background: '#334155', color: '#38bdf8', border: '1px solid #38bdf8', padding: '7px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.74rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
-                          >
-                            📥 PDF
-                          </button>
-                          <button 
-                            onClick={() => {
-                              if (setActiveTab) setActiveTab('visit_management');
-                              if (setActiveVisitSubTab) setActiveVisitSubTab('visit_route_planner');
-                              setShowScheduleVisitModal({ open: true, costSheet: item });
-                            }} 
-                            style={{ background: 'linear-gradient(135deg, #a855f7 0%, #7e22ce 100%)', color: '#ffffff', border: 'none', padding: '7px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.74rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
-                            title="Schedule Site Visit for this Cost Sheet customer & property"
-                          >
-                            🚘 Visit
-                          </button>
-                          <button 
-                            onClick={() => {
-                              setShowSendToFollowupModal({
-                                costSheet: item,
-                                customerName: custName,
-                                customerNumber: custNum,
-                                mobile: custMobile,
-                                propertyTitle: propTitleStr
-                              });
-                              setSendFollowupForm({
-                                followupDate: new Date().toISOString().split('T')[0],
-                                followupTime: '17:00',
-                                priority: 'HIGH',
-                                remarks: `Follow up with ${custName} regarding cost sheet ${item.costSheetId} for ${propTitleStr}.`
-                              });
-                            }} 
-                            style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', color: '#ffffff', border: 'none', padding: '7px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.74rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
-                            title="Send Cost Sheet to Need to Followup management list"
-                          >
-                            📌 Followup
-                          </button>
-                          <button 
-                            onClick={() => {
-                              if (setShowShiftToMatchingModal) {
-                                setShowShiftToMatchingModal({
-                                  open: true,
-                                  item: item,
-                                  customerName: custName,
-                                  customerNumber: custNum,
-                                  mobile: custMobile,
-                                  matchId: matchId,
-                                  propertyTitle: propTitleStr,
-                                  note: ''
-                                });
-                              } else {
-                                if (setSelectedMatchingId) setSelectedMatchingId(matchId);
-                                if (setActiveTab) setActiveTab('matching_management');
-                              }
-                            }} 
-                            style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: '1px solid #38bdf8', padding: '7px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.74rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
-                            title="Shift to Matching Management"
-                          >
-                            ⚡ Matching
-                          </button>
-                          {setShowUpdateRequirementModal && (
-                            <button 
-                              onClick={() => {
-                                if (setUpdateReqForm) {
-                                  setUpdateReqForm({
-                                    budget_min: '₹50 Lakhs',
-                                    budget_max: '₹1.5 Crores',
-                                    preferredArea: propTitleStr || 'Barasat, Kolkata',
-                                    configuration: '3BHK',
-                                    dislike_reason: 'Over Budget',
-                                    remarks: ''
-                                  });
-                                }
-                                setShowUpdateRequirementModal({ 
-                                  open: true, 
-                                  customer: { 
-                                    custName, 
-                                    custCode: custNum, 
-                                    mobile: custMobile, 
-                                    propertyCode: propCodeStr
-                                  } 
-                                });
-                              }} 
-                              style={{ background: '#eab308', color: '#0f172a', border: 'none', padding: '7px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.74rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '3px' }}
-                              title="Update buyer preferences & requirements on-the-spot"
-                            >
-                              ✏️ Update Req
-                            </button>
-                          )}
-                          {isSuperAdmin && (
-                            <button 
-                              onClick={() => handleDeleteSingle(item, custName)} 
-                              style={{ background: '#ef4444', color: '#ffffff', border: 'none', padding: '7px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.74rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
-                              title="Move this cost sheet record to Recycle Bin"
-                            >
-                              🗑️ Delete
-                            </button>
-                          )}
-                        </div>
+                        {renderPerCostSheetActions(item, {
+                          custName,
+                          custNum,
+                          custMobile,
+                          matchId,
+                          propTitle: propTitleStr,
+                          propCode: propCodeStr,
+                          layout: 'card_single'
+                        })}
                       </div>
                     );
                   }
@@ -1296,32 +1619,18 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                                 <span style={{ color: '#4ade80', fontWeight: '900' }}>Total: {tEstStr}</span>
                               </div>
 
-                              {/* Stop Actions */}
-                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px', marginTop: '2px' }}>
-                                <button 
-                                  onClick={() => setShowViewIndividualCostSheetModal({ open: true, costSheet: it })} 
-                                  style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '5px 4px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.70rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px' }}
-                                >
-                                  <Eye size={11} /> View
-                                </button>
-                                <button 
-                                  onClick={() => handleOpenRevisionModal(it)} 
-                                  style={{ background: '#f59e0b', color: '#0f172a', border: 'none', padding: '5px 4px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.70rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px' }}
-                                >
-                                  ✏️ Edit
-                                </button>
-                                <button 
-                                  onClick={() => sendCostSheetWhatsApp(it)} 
-                                  style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: '5px 4px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.70rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px' }}
-                                >
-                                  📲 Send
-                                </button>
-                                <button 
-                                  onClick={() => downloadCostSheetPDF(it)} 
-                                  style={{ background: '#334155', color: '#38bdf8', border: '1px solid #38bdf8', padding: '5px 4px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.70rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px' }}
-                                >
-                                  📥 PDF
-                                </button>
+                              {/* Stop Actions (Full Per-Cost-Sheet Action Buttons) */}
+                              <div style={{ marginTop: '2px' }}>
+                                {renderPerCostSheetActions(it, {
+                                  custName,
+                                  custNum,
+                                  custMobile,
+                                  matchId,
+                                  propTitle: pTitle,
+                                  propCode: pCode,
+                                  followupGroupItems: group.items,
+                                  layout: 'card_stop'
+                                })}
                               </div>
                             </div>
                           );
@@ -1355,24 +1664,10 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                           🚘 Visit Schedule ({group.items.length} Stops)
                         </button>
                         <button 
-                          onClick={() => {
-                            setShowSendToFollowupModal({
-                              costSheet: group.items[0],
-                              customerName: custName,
-                              customerNumber: custNum,
-                              mobile: custMobile,
-                              propertyTitle: `${group.items.length} Properties`
-                            });
-                            setSendFollowupForm({
-                              followupDate: new Date().toISOString().split('T')[0],
-                              followupTime: '17:00',
-                              priority: 'HIGH',
-                              remarks: `Follow up with ${custName} regarding ${group.items.length} cost sheets.`
-                            });
-                          }} 
+                          onClick={() => openSendToFollowupForCostSheets(group.items, custName, custNum, custMobile, matchId)} 
                           style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', color: '#ffffff', border: 'none', padding: '8px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.74rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
                         >
-                          📌 Send to Followup
+                          📌 Send to Followup ({group.items.length})
                         </button>
                         <button 
                           onClick={() => {
@@ -1380,6 +1675,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                               setShowShiftToMatchingModal({
                                 open: true,
                                 item: group.items[0],
+                                groupItems: group.items,
                                 customerName: custName,
                                 customerNumber: custNum,
                                 mobile: custMobile,
@@ -1607,156 +1903,15 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                               <br /><span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>By: {createdByStr}</span>
                             </td>
                             <td style={{ padding: '12px', textAlign: 'center' }}>
-                              <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', flexWrap: 'wrap' }}>
-                                <button 
-                                  onClick={() => setShowViewIndividualCostSheetModal({ open: true, costSheet: item })} 
-                                  style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '2px' }}
-                                >
-                                  <Eye size={12} /> View
-                                </button>
-                                <button 
-                                  onClick={() => handleOpenRevisionModal(item)} 
-                                  style={{ background: '#f59e0b', color: '#0f172a', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '2px' }}
-                                  title="Edit Customer Details or Pricing & Create Revisions"
-                                >
-                                  ✏️ Edit
-                                </button>
-                                <button 
-                                  onClick={() => sendCostSheetWhatsApp(item)} 
-                                  style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.72rem' }}
-                                  title="Send Cost Sheet directly to customer WhatsApp"
-                                >
-                                  📲 Send
-                                </button>
-                                <button 
-                                  onClick={() => downloadCostSheetPDF(item)} 
-                                  style={{ background: '#334155', color: '#38bdf8', border: '1px solid #38bdf8', padding: '4px 6px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.72rem' }}
-                                >
-                                  📥 PDF
-                                </button>
-                                <button 
-                                  onClick={() => {
-                                    if (setActiveTab) setActiveTab('visit_management');
-                                    if (setActiveVisitSubTab) setActiveVisitSubTab('visit_route_planner');
-                                    setShowScheduleVisitModal({ open: true, costSheet: item });
-                                  }} 
-                                  style={{ background: 'linear-gradient(135deg, #a855f7 0%, #7e22ce 100%)', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '2px' }}
-                                  title="Schedule Site Visit for this Cost Sheet customer & property"
-                                >
-                                  🚘 Visit Schedule
-                                </button>
-                                <button 
-                                  onClick={() => {
-                                    setShowSendToFollowupModal({
-                                      costSheet: item,
-                                      customerName: custName,
-                                      customerNumber: custNum,
-                                      mobile: custMobile,
-                                      propertyTitle: propTitleStr
-                                    });
-                                    setSendFollowupForm({
-                                      followupDate: new Date().toISOString().split('T')[0],
-                                      followupTime: '17:00',
-                                      priority: 'HIGH',
-                                      remarks: `Follow up with ${custName} regarding cost sheet ${item.costSheetId} for ${propTitleStr}.`
-                                    });
-                                  }} 
-                                  style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}
-                                  title="Send Cost Sheet to Need to Followup management list with remarks, date & time"
-                                >
-                                  📌 Send to Followup
-                                </button>
-                                <button 
-                                  onClick={() => {
-                                    if (setShowShiftToMatchingModal) {
-                                      setShowShiftToMatchingModal({
-                                        open: true,
-                                        item: item,
-                                        customerName: custName,
-                                        customerNumber: custNum,
-                                        mobile: custMobile,
-                                        matchId: matchId,
-                                        propertyTitle: propTitleStr,
-                                        note: ''
-                                      });
-                                    } else {
-                                      if (setSelectedMatchingId) setSelectedMatchingId(matchId);
-                                      if (setActiveTab) setActiveTab('matching_management');
-                                    }
-                                  }} 
-                                  style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: '1px solid #38bdf8', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}
-                                  title="Shift to Matching Management for this customer under the same Matching ID to select & match other properties with a note"
-                                >
-                                  ⚡ Shift to Matching
-                                </button>
-                                {setShowUpdateRequirementModal && (
-                                  <button 
-                                    onClick={() => {
-                                      if (setUpdateReqForm) {
-                                        setUpdateReqForm({
-                                          budget_min: '₹50 Lakhs',
-                                          budget_max: '₹1.5 Crores',
-                                          preferredArea: propTitleStr || 'Barasat, Kolkata',
-                                          configuration: '3BHK',
-                                          dislike_reason: 'Over Budget',
-                                          remarks: ''
-                                        });
-                                      }
-                                      setShowUpdateRequirementModal({ 
-                                        open: true, 
-                                        customer: { 
-                                          custName, 
-                                          custCode: custNum, 
-                                          mobile: custMobile, 
-                                          propertyCode: propCodeStr
-                                        } 
-                                      });
-                                    }} 
-                                    style={{ background: '#eab308', color: '#0f172a', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '3px', whiteSpace: 'nowrap' }}
-                                    title="Update buyer preferences & requirements on-the-spot"
-                                  >
-                                    ✏️ Update Requirement
-                                  </button>
-                                )}
-                                {isSuperAdmin && (
-                                  <button 
-                                    onClick={() => {
-                                      if (window.confirm(`⚠️ CONFIRM DELETION:\n\nAre you sure you want to delete Cost Sheet record ${item.costSheetId} for ${custName}? It will be moved to Recycle Bin.`)) {
-                                        if (onRecycleItem) {
-                                          onRecycleItem({
-                                            id: item.id || item.costSheetId || `CS-${Date.now()}`,
-                                            title: `Cost Sheet - ${custName} (${item.costSheetId})`,
-                                            category: 'Cost Sheet',
-                                            originalLocation: 'Cost Sheet Sharing Engine',
-                                            details: `Project: ${item.propertySnapshot?.title || 'N/A'}, Total: ${item.grandTotalFormatted || 'N/A'}`,
-                                            originalData: item
-                                          });
-                                        }
-                                        const updatedCostSheets = (individualCostSheets || []).filter((c: any) => 
-                                          c.costSheetId !== item.costSheetId && 
-                                          (!item.id || c.id !== item.id) &&
-                                          (!item.costSheetId || c.costSheetId !== item.costSheetId)
-                                        );
-                                        if (setIndividualCostSheets) {
-                                          setIndividualCostSheets(updatedCostSheets);
-                                        }
-                                        setSelectedCostSheetIds(prev => prev.filter(id => id !== item.costSheetId && id !== item.id));
-
-                                        if (syncAllToMongoDB) {
-                                          syncAllToMongoDB({
-                                            cost_sheets: updatedCostSheets
-                                          });
-                                        }
-                                        alert(`🗑️ Cost Sheet ${item.costSheetId} moved to Recycle Bin.`);
-                                      }
-                                    }} 
-                                    style={{ background: '#ef4444', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '2px' }}
-                                    title="Move this cost sheet record to Recycle Bin"
-                                  >
-                                    🗑️ Delete
-                                  </button>
-                                )}
-                              </div>
+                              {renderPerCostSheetActions(item, {
+                                custName,
+                                custNum,
+                                custMobile,
+                                matchId,
+                                propTitle: propTitleStr,
+                                propCode: propCodeStr,
+                                layout: 'table_single'
+                              })}
                             </td>
                           </tr>
                         );
@@ -2030,65 +2185,42 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                                 🚘 Visit Schedule ({group.items.length} Stops)
                               </button>
 
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', width: '100%', borderTop: isLight ? '1px dashed #cbd5e1' : '1px dashed #334155', borderBottom: isLight ? '1px dashed #cbd5e1' : '1px dashed #334155', padding: '4px 0' }}>
-                                {group.items.map((it: any, sIdx: number) => (
-                                  <div key={sIdx} style={{ display: 'flex', alignItems: 'center', gap: '3px', justifyContent: 'center', flexWrap: 'wrap' }}>
-                                    <span style={{ background: '#eab308', color: '#0f172a', padding: '1px 5px', borderRadius: '3px', fontSize: '0.64rem', fontWeight: '900' }}>
-                                      STOP 0{sIdx + 1}
-                                    </span>
-                                    <button 
-                                      onClick={() => setShowViewIndividualCostSheetModal({ open: true, costSheet: it })} 
-                                      style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '3px 6px', borderRadius: '3px', cursor: 'pointer', fontWeight: '800', fontSize: '0.68rem', display: 'flex', alignItems: 'center', gap: '2px' }}
-                                      title={`View Cost Sheet ${it.costSheetId}`}
-                                    >
-                                      <Eye size={10} /> View
-                                    </button>
-                                    <button 
-                                      onClick={() => handleOpenRevisionModal(it)} 
-                                      style={{ background: '#f59e0b', color: '#0f172a', border: 'none', padding: '3px 6px', borderRadius: '3px', cursor: 'pointer', fontWeight: '800', fontSize: '0.68rem' }}
-                                      title={`Edit Cost Sheet ${it.costSheetId}`}
-                                    >
-                                      ✏️ Edit
-                                    </button>
-                                    <button 
-                                      onClick={() => sendCostSheetWhatsApp(it)} 
-                                      style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: '3px 6px', borderRadius: '3px', cursor: 'pointer', fontWeight: '800', fontSize: '0.68rem' }}
-                                      title={`Send Cost Sheet ${it.costSheetId} to WhatsApp`}
-                                    >
-                                      📲 Send
-                                    </button>
-                                    <button 
-                                      onClick={() => downloadCostSheetPDF(it)} 
-                                      style={{ background: '#334155', color: '#38bdf8', border: '1px solid #38bdf8', padding: '3px 5px', borderRadius: '3px', cursor: 'pointer', fontWeight: '800', fontSize: '0.68rem' }}
-                                      title={`Download PDF for ${it.costSheetId}`}
-                                    >
-                                      📥 PDF
-                                    </button>
-                                  </div>
-                                ))}
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', width: '100%', borderTop: isLight ? '1px dashed #cbd5e1' : '1px dashed #334155', borderBottom: isLight ? '1px dashed #cbd5e1' : '1px dashed #334155', padding: '6px 0' }}>
+                                {group.items.map((it: any, sIdx: number) => {
+                                  const itPropCode = it.propertyCode || it.propertySnapshot?.propertyCode || '';
+                                  const itPropTitle = it.propertySnapshot?.propertyTitle || it.propertySnapshot?.projectName || it.propertyTitle || 'Property Site';
+                                  return (
+                                    <div key={it.costSheetId || sIdx} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #1e293b', borderRadius: '6px', padding: '6px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexWrap: 'wrap' }}>
+                                        <span style={{ background: '#eab308', color: '#0f172a', padding: '1px 5px', borderRadius: '3px', fontSize: '0.64rem', fontWeight: '900' }}>
+                                          STOP 0{sIdx + 1}
+                                        </span>
+                                        <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900', fontSize: '0.70rem' }}>
+                                          {it.costSheetId}
+                                        </span>
+                                      </div>
+                                      {renderPerCostSheetActions(it, {
+                                        custName,
+                                        custNum,
+                                        custMobile,
+                                        matchId,
+                                        propTitle: itPropTitle,
+                                        propCode: itPropCode,
+                                        followupGroupItems: group.items,
+                                        layout: 'table_stop'
+                                      })}
+                                    </div>
+                                  );
+                                })}
                               </div>
 
                               <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', flexWrap: 'wrap' }}>
                                 <button 
-                                  onClick={() => {
-                                    setShowSendToFollowupModal({
-                                      costSheet: group.items[0],
-                                      customerName: custName,
-                                      customerNumber: custNum,
-                                      mobile: custMobile,
-                                      propertyTitle: `${group.items.length} Properties`
-                                    });
-                                    setSendFollowupForm({
-                                      followupDate: new Date().toISOString().split('T')[0],
-                                      followupTime: '17:00',
-                                      priority: 'HIGH',
-                                      remarks: `Follow up with ${custName} regarding ${group.items.length} cost sheets.`
-                                    });
-                                  }} 
+                                  onClick={() => openSendToFollowupForCostSheets(group.items, custName, custNum, custMobile, matchId)} 
                                   style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}
-                                  title="Send to Followup"
+                                  title="Send all cost sheets for this customer to Need to Followup"
                                 >
-                                  📌 Send to Followup
+                                  📌 Send to Followup ({group.items.length})
                                 </button>
                                 <button 
                                   onClick={() => {
@@ -2096,6 +2228,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                                       setShowShiftToMatchingModal({
                                         open: true,
                                         item: group.items[0],
+                                        groupItems: group.items,
                                         customerName: custName,
                                         customerNumber: custNum,
                                         mobile: custMobile,
@@ -2144,38 +2277,11 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                                 )}
                                 {isSuperAdmin && (
                                   <button 
-                                    onClick={() => {
-                                      if (window.confirm(`⚠️ CONFIRM DELETION:\n\nAre you sure you want to delete all ${group.items.length} Cost Sheet records for ${custName}? They will be moved to Recycle Bin.`)) {
-                                        if (onRecycleItem) {
-                                          group.items.forEach((it: any) => {
-                                            onRecycleItem({
-                                              id: it.id || it.costSheetId || `CS-${Date.now()}`,
-                                              title: `Cost Sheet - ${custName} (${it.costSheetId})`,
-                                              category: 'Cost Sheet',
-                                              originalLocation: 'Cost Sheet Sharing Engine',
-                                              details: `Project: ${it.propertySnapshot?.title || 'N/A'}, Total: ${it.grandTotalFormatted || 'N/A'}`,
-                                              originalData: it
-                                            });
-                                          });
-                                        }
-                                        const updatedCostSheets = (individualCostSheets || []).filter((c: any) => 
-                                          !groupSheetIds.includes(c.costSheetId) && (!c.id || !groupSheetIds.includes(c.id))
-                                        );
-                                        if (setIndividualCostSheets) {
-                                          setIndividualCostSheets(updatedCostSheets);
-                                        }
-                                        setSelectedCostSheetIds(prev => prev.filter(id => !groupSheetIds.includes(id)));
-
-                                        if (syncAllToMongoDB) {
-                                          syncAllToMongoDB({ cost_sheets: updatedCostSheets });
-                                        }
-                                        alert(`🗑️ All ${group.items.length} Cost Sheets for ${custName} moved to Recycle Bin.`);
-                                      }
-                                    }} 
-                                    style={{ background: '#ef4444', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '2px' }}
+                                    onClick={() => handleDeleteGroup(group, custName)} 
+                                    style={{ background: '#ef4444', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}
                                     title="Move all cost sheets for this customer to Recycle Bin"
                                   >
-                                    🗑️ Delete
+                                    🗑️ Delete All ({group.items.length})
                                   </button>
                                 )}
                               </div>
@@ -2262,7 +2368,12 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
               </div>
             ) : effectiveView === 'cards' ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', width: '100%', boxSizing: 'border-box' }}>
-                {localCostSheetFollowups.map((fol: any) => (
+                {localCostSheetFollowups.map((fol: any) => {
+                  const csEntries = getFollowupCostSheetEntries(fol);
+                  const totalSumNum = csEntries.reduce((s: number, d: any) => s + (Number(d.totalEstimatedCostNum) || 0), 0);
+                  const combinedLabel = fol.combinedTotalStr || (totalSumNum > 0 ? `₹${Number(totalSumNum).toLocaleString('en-IN')}` : '');
+
+                  return (
                   <div
                     key={fol.id}
                     style={{
@@ -2280,10 +2391,15 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                   >
                     {/* Header: ID, Priority, Status */}
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                         <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900', fontSize: '0.80rem' }}>
                           {fol.id}
                         </span>
+                        {csEntries.length > 1 && (
+                          <span style={{ background: 'rgba(168, 85, 247, 0.2)', color: '#c084fc', border: '1px solid #a855f7', padding: '1px 6px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: '900' }}>
+                            📑 {csEntries.length} COST SHEETS
+                          </span>
+                        )}
                         <span style={{ background: fol.priority === 'HIGH' ? 'rgba(239, 68, 68, 0.2)' : fol.priority === 'MEDIUM' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(34, 197, 94, 0.2)', color: fol.priority === 'HIGH' ? '#ef4444' : fol.priority === 'MEDIUM' ? '#f59e0b' : '#22c55e', padding: '2px 7px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: '900' }}>
                           {fol.priority || 'HIGH'}
                         </span>
@@ -2304,22 +2420,80 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                       </span>
                     </div>
 
-                    {/* Customer & Cost Sheet */}
-                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '8px', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    {/* Customer & All Linked Cost Sheets */}
+                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '8px', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '6px' }}>
                         <div>
                           <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.88rem' }}>👤 {fol.customerName}</strong>
                           <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginTop: '2px' }}>
                             <span style={{ fontSize: '0.78rem', color: '#4ade80', fontFamily: 'monospace', fontWeight: '800' }}>{fol.customerMobile}</span>
                             {fol.customerNumber && <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontFamily: 'monospace' }}>[{fol.customerNumber}]</span>}
+                            {fol.matchId && <span style={{ fontSize: '0.72rem', color: '#fbbf24', fontFamily: 'monospace' }}>{fol.matchId}</span>}
                           </div>
                         </div>
-                        <span style={{ fontSize: '0.75rem', color: '#fbbf24', fontWeight: '800', fontFamily: 'monospace' }}>
-                          {fol.costSheetId}
-                        </span>
+                        {combinedLabel && csEntries.length > 1 && (
+                          <span style={{ fontSize: '0.76rem', color: '#4ade80', fontWeight: '900' }}>
+                            Combined: {combinedLabel}
+                          </span>
+                        )}
                       </div>
-                      <div style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>
-                        🏢 {fol.propertyTitle}
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {csEntries.map((entry: any, eIdx: number) => {
+                          const liveCs = (individualCostSheets || []).find((c: any) => c.costSheetId === entry.costSheetId || c.id === entry.costSheetId);
+                          return (
+                            <div key={entry.costSheetId || eIdx} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', borderRadius: '6px', padding: '6px 8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                                  {csEntries.length > 1 && (
+                                    <span style={{ background: '#eab308', color: '#0f172a', padding: '1px 5px', borderRadius: '3px', fontSize: '0.64rem', fontWeight: '900' }}>
+                                      0{eIdx + 1}
+                                    </span>
+                                  )}
+                                  <span style={{ fontSize: '0.74rem', color: '#fbbf24', fontWeight: '900', fontFamily: 'monospace' }}>
+                                    {entry.costSheetId}
+                                  </span>
+                                  {entry.version && (
+                                    <span style={{ background: '#0284c7', color: '#ffffff', padding: '0 4px', borderRadius: '3px', fontSize: '0.62rem', fontWeight: '900' }}>
+                                      {entry.version}
+                                    </span>
+                                  )}
+                                  {entry.propertyCode && (
+                                    <span style={{ fontSize: '0.68rem', color: '#38bdf8', fontFamily: 'monospace' }}>
+                                      [{entry.propertyCode}]
+                                    </span>
+                                  )}
+                                </div>
+                                <div style={{ fontSize: '0.74rem', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700' }}>
+                                  🏢 {entry.propertyTitle}{entry.locality ? ` • ${entry.locality}` : ''}{entry.bhk ? ` (${entry.bhk})` : ''}
+                                </div>
+                                {(entry.basePriceStr || entry.totalEstimatedCostStr) && (
+                                  <div style={{ fontSize: '0.70rem', color: isLight ? '#64748b' : '#94a3b8' }}>
+                                    {entry.basePriceStr ? `Base: ${entry.basePriceStr}` : ''}{entry.basePriceStr && entry.totalEstimatedCostStr ? ' • ' : ''}{entry.totalEstimatedCostStr ? <strong style={{ color: '#4ade80' }}>Total: {entry.totalEstimatedCostStr}</strong> : ''}
+                                  </div>
+                                )}
+                              </div>
+                              {liveCs && (
+                                <div style={{ display: 'flex', gap: '4px' }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowViewIndividualCostSheetModal({ open: true, costSheet: liveCs })}
+                                    style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '3px 6px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.68rem', display: 'flex', alignItems: 'center', gap: '2px' }}
+                                  >
+                                    <Eye size={10} /> View
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => downloadCostSheetPDF(liveCs)}
+                                    style={{ background: '#334155', color: '#38bdf8', border: '1px solid #38bdf8', padding: '3px 6px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.68rem' }}
+                                  >
+                                    📥 PDF
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
 
@@ -2340,7 +2514,8 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                             return;
                           }
                           const phone = cleanMob.length === 10 ? '91' + cleanMob : cleanMob;
-                          const msg = `Hello ${fol.customerName || 'Customer'},\n\nGreetings from Swaramayi Real Estate! 🏡\n\nFollowing up regarding your Cost Sheet ${fol.costSheetId} for ${fol.propertyTitle}.\n\nScheduled Followup Time: ${fol.followupDate} at ${fol.followupTime}.\nNotes: ${fol.remarks}\n\nPlease let us know if you need any adjustments or wish to proceed!`;
+                          const csSummary = csEntries.map((d: any, i: number) => `${i + 1}. ${d.costSheetId} - ${d.propertyTitle}${d.totalEstimatedCostStr ? ` (${d.totalEstimatedCostStr})` : ''}`).join('\n');
+                          const msg = `Hello ${fol.customerName || 'Customer'},\n\nGreetings from Swaramayi Real Estate! 🏡\n\nFollowing up regarding your Cost Sheet(s):\n${csSummary}\n\nScheduled Followup Time: ${fol.followupDate} at ${fol.followupTime}.\nNotes: ${fol.remarks}\n\nPlease let us know if you need any adjustments or wish to proceed!`;
                           window.open(`https://api.whatsapp.com/send?phone=${phone}&text=${encodeURIComponent(msg)}`, '_blank');
                         }}
                         style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: '6px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.72rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '3px' }}
@@ -2363,73 +2538,14 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                       </button>
                       <button
                         onClick={() => {
-                          if (window.confirm(`↩️ Move Cost Sheet ${fol.costSheetId || ''} for ${fol.customerName || 'Customer'} back to Active Cost Sheets?`)) {
-                            if (setIndividualCostSheets) {
-                              setIndividualCostSheets((prev: any[]) => {
-                                const targetId = fol.costSheetId || fol.id;
-                                const exists = prev.some(c => 
-                                  c.costSheetId === targetId || 
-                                  c.id === targetId ||
-                                  (fol.costSheetId && (c.costSheetId === fol.costSheetId || c.id === fol.costSheetId))
-                                );
-                                
-                                let updatedCS;
-                                if (exists) {
-                                  updatedCS = prev.map(c => 
-                                    (c.costSheetId === targetId || c.id === targetId || (fol.costSheetId && (c.costSheetId === fol.costSheetId || c.id === fol.costSheetId)))
-                                      ? { ...c, status: 'GENERATED' } 
-                                      : c
-                                  );
-                                } else {
-                                  const newCS = {
-                                    id: fol.id || `CS-${Date.now()}`,
-                                    costSheetId: fol.costSheetId || `COST-SHEET-2026-${Date.now().toString().slice(-6)}`,
-                                    customerId: fol.customerNumber || '',
-                                    customerName: fol.customerName || 'Customer',
-                                    mobile: fol.customerMobile || '',
-                                    customerSnapshot: {
-                                      customerName: fol.customerName || 'Customer',
-                                      customerNumber: fol.customerNumber || '',
-                                      mobile: fol.customerMobile || '',
-                                    },
-                                    propertySnapshot: {
-                                      propertyTitle: fol.propertyTitle || 'SK Construction (Madhyamgram)',
-                                      locality: 'Madhyamgram / North 24 Parganas',
-                                      bhk: '3BHK',
-                                      superBuiltupArea: '1,283 Sq.Ft.'
-                                    },
-                                    status: 'GENERATED',
-                                    createdAt: new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
-                                    createdBy: 'Avishek Das (Super Admin)',
-                                    version: 'V01',
-                                    versionNumber: 1
-                                  };
-                                  updatedCS = [newCS, ...prev];
-                                }
-
-                                if (syncAllToMongoDB) {
-                                  syncAllToMongoDB({ cost_sheets: updatedCS });
-                                }
-                                return updatedCS;
-                              });
-                            }
-
-                            const updatedFol = localCostSheetFollowups.filter(item => item.id !== fol.id && item.costSheetId !== fol.costSheetId);
-                            const cleanedOtherFollowups = (followups || []).filter((v: any) =>
-                              v && !(v.followup_category === 'COST_SHEET' || (!v.followup_category && String(v.id || '').startsWith('FOL-CS-'))) &&
-                              v.costSheetId !== fol.costSheetId &&
-                              v.id !== fol.id &&
-                              !(v.customerName === fol.customerName && v.costSheetId === fol.costSheetId)
-                            );
-                            saveCostSheetFollowups(updatedFol, cleanedOtherFollowups);
-
-                            setLocalCostSheetSubTab('active_cost_sheets');
-                            alert(`📄 Cost Sheet ${fol.costSheetId || ''} restored to Active Cost Sheets!`);
+                          const label = csEntries.map((d: any) => d.costSheetId).filter(Boolean).join(', ');
+                          if (window.confirm(`↩️ Move Cost Sheet(s) ${label} for ${fol.customerName || 'Customer'} back to Active Cost Sheets?`)) {
+                            restoreCostSheetsFromFollowup(fol, { switchToActive: true });
                           }
                         }}
                         style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: '1px solid #38bdf8', padding: '6px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '3px' }}
                       >
-                        📄 Resend
+                        📄 {csEntries.length > 1 ? `Resend All (${csEntries.length})` : 'Resend'}
                       </button>
                       <button
                         onClick={() => {
@@ -2444,9 +2560,8 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                       </button>
                       <button
                         onClick={() => {
-                          if (window.confirm(`Are you sure you want to delete follow-up task ${fol.id}?`)) {
-                            const updated = localCostSheetFollowups.filter(item => item.id !== fol.id);
-                            saveCostSheetFollowups(updated);
+                          if (window.confirm(`Delete follow-up task ${fol.id}? Any linked cost sheets will be returned to Active Cost Sheets.`)) {
+                            restoreCostSheetsFromFollowup(fol, { switchToActive: false, silent: true });
                           }
                         }}
                         style={{ background: '#ef4444', color: '#ffffff', border: 'none', padding: '6px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.72rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '3px' }}
@@ -2455,7 +2570,8 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div className="table-responsive-wrapper" style={{ width: '100%', maxWidth: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch', minWidth: 0 }}>
@@ -2472,10 +2588,21 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {localCostSheetFollowups.map((fol: any) => (
-                      <tr key={fol.id} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
+                    {localCostSheetFollowups.map((fol: any) => {
+                      const csEntries = getFollowupCostSheetEntries(fol);
+                      const totalSumNum = csEntries.reduce((s: number, d: any) => s + (Number(d.totalEstimatedCostNum) || 0), 0);
+                      const combinedLabel = fol.combinedTotalStr || (totalSumNum > 0 ? `₹${Number(totalSumNum).toLocaleString('en-IN')}` : '');
+                      return (
+                      <tr key={fol.id} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', verticalAlign: 'top' }}>
                         <td style={{ padding: '12px' }}>
                           <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900', fontSize: '0.78rem' }}>{fol.id}</span>
+                          {csEntries.length > 1 && (
+                            <div style={{ marginTop: '3px' }}>
+                              <span style={{ background: 'rgba(168, 85, 247, 0.2)', color: '#c084fc', border: '1px solid #a855f7', padding: '1px 5px', borderRadius: '4px', fontSize: '0.64rem', fontWeight: '900' }}>
+                                📑 {csEntries.length} COST SHEETS
+                              </span>
+                            </div>
+                          )}
                           <br />
                           <span style={{ fontSize: '0.75rem', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
                             <Calendar size={12} color="#fbbf24" /> {fol.followupDate}
@@ -2491,11 +2618,65 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                           <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontFamily: 'monospace' }}>{fol.customerNumber}</span>
                           <br />
                           <span style={{ fontSize: '0.75rem', color: '#4ade80', fontWeight: '800', fontFamily: 'monospace' }}>{fol.customerMobile}</span>
+                          {fol.matchId && (
+                            <div style={{ fontSize: '0.7rem', color: '#fbbf24', fontFamily: 'monospace', marginTop: '2px' }}>{fol.matchId}</div>
+                          )}
                         </td>
-                        <td style={{ padding: '12px' }}>
-                          <span style={{ fontSize: '0.75rem', color: '#fbbf24', fontWeight: '800', fontFamily: 'monospace' }}>{fol.costSheetId}</span>
-                          <br />
-                          <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.82rem' }}>{fol.propertyTitle}</strong>
+                        <td style={{ padding: '12px', minWidth: '280px' }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            {csEntries.map((entry: any, eIdx: number) => {
+                              const liveCs = (individualCostSheets || []).find((c: any) => c.costSheetId === entry.costSheetId || c.id === entry.costSheetId);
+                              return (
+                                <div key={entry.costSheetId || eIdx} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', borderRadius: '6px', padding: '6px 8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                                  <div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                                      {csEntries.length > 1 && (
+                                        <span style={{ background: '#eab308', color: '#0f172a', padding: '0 4px', borderRadius: '3px', fontSize: '0.62rem', fontWeight: '900' }}>
+                                          0{eIdx + 1}
+                                        </span>
+                                      )}
+                                      <span style={{ fontSize: '0.72rem', color: '#fbbf24', fontWeight: '900', fontFamily: 'monospace' }}>{entry.costSheetId}</span>
+                                      {entry.version && (
+                                        <span style={{ background: '#0284c7', color: '#ffffff', padding: '0 4px', borderRadius: '3px', fontSize: '0.6rem', fontWeight: '900' }}>{entry.version}</span>
+                                      )}
+                                    </div>
+                                    <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.78rem', display: 'block' }}>
+                                      {entry.propertyTitle}
+                                    </strong>
+                                    <div style={{ fontSize: '0.68rem', color: isLight ? '#64748b' : '#94a3b8' }}>
+                                      {entry.propertyCode ? `${entry.propertyCode} • ` : ''}{entry.locality || ''}{entry.bhk ? ` (${entry.bhk})` : ''}
+                                      {entry.totalEstimatedCostStr ? <> • <strong style={{ color: '#4ade80' }}>{entry.totalEstimatedCostStr}</strong></> : null}
+                                    </div>
+                                  </div>
+                                  {liveCs && (
+                                    <div style={{ display: 'flex', gap: '3px', flexShrink: 0 }}>
+                                      <button
+                                        type="button"
+                                        onClick={() => setShowViewIndividualCostSheetModal({ open: true, costSheet: liveCs })}
+                                        style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '3px 6px', borderRadius: '3px', cursor: 'pointer', fontWeight: '800', fontSize: '0.66rem', display: 'flex', alignItems: 'center', gap: '2px' }}
+                                        title={`View ${entry.costSheetId}`}
+                                      >
+                                        <Eye size={10} /> View
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => downloadCostSheetPDF(liveCs)}
+                                        style={{ background: '#334155', color: '#38bdf8', border: '1px solid #38bdf8', padding: '3px 5px', borderRadius: '3px', cursor: 'pointer', fontWeight: '800', fontSize: '0.66rem' }}
+                                        title={`PDF ${entry.costSheetId}`}
+                                      >
+                                        📥 PDF
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                            {combinedLabel && csEntries.length > 1 && (
+                              <div style={{ fontSize: '0.74rem', color: '#4ade80', fontWeight: '900' }}>
+                                COMBINED TOTAL: {combinedLabel}
+                              </div>
+                            )}
+                          </div>
                         </td>
                         <td style={{ padding: '12px' }}>
                           <span style={{ background: fol.priority === 'HIGH' ? 'rgba(239, 68, 68, 0.2)' : fol.priority === 'MEDIUM' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(34, 197, 94, 0.2)', color: fol.priority === 'HIGH' ? '#ef4444' : fol.priority === 'MEDIUM' ? '#f59e0b' : '#22c55e', padding: '3px 8px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: '900' }}>
@@ -2522,7 +2703,8 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                                   return;
                                 }
                                 const phone = cleanMob.length === 10 ? '91' + cleanMob : cleanMob;
-                                const msg = `Hello ${fol.customerName || 'Customer'},\n\nGreetings from Swaramayi Real Estate! 🏡\n\nFollowing up regarding your Cost Sheet ${fol.costSheetId} for ${fol.propertyTitle}.\n\nScheduled Followup Time: ${fol.followupDate} at ${fol.followupTime}.\nNotes: ${fol.remarks}\n\nPlease let us know if you need any adjustments or wish to proceed!`;
+                                const csSummary = csEntries.map((d: any, i: number) => `${i + 1}. ${d.costSheetId} - ${d.propertyTitle}${d.totalEstimatedCostStr ? ` (${d.totalEstimatedCostStr})` : ''}`).join('\n');
+                                const msg = `Hello ${fol.customerName || 'Customer'},\n\nGreetings from Swaramayi Real Estate! 🏡\n\nFollowing up regarding your Cost Sheet(s):\n${csSummary}\n\nScheduled Followup Time: ${fol.followupDate} at ${fol.followupTime}.\nNotes: ${fol.remarks}\n\nPlease let us know if you need any adjustments or wish to proceed!`;
                                 window.open(`https://api.whatsapp.com/send?phone=${phone}&text=${encodeURIComponent(msg)}`, '_blank');
                               }}
                               style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.72rem' }}
@@ -2547,76 +2729,15 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                             </button>
                             <button
                               onClick={() => {
-                                if (window.confirm(`↩️ Move Cost Sheet ${fol.costSheetId || ''} for ${fol.customerName || 'Customer'} back to Active Cost Sheets?`)) {
-                                  if (setIndividualCostSheets) {
-                                    setIndividualCostSheets((prev: any[]) => {
-                                      const targetId = fol.costSheetId || fol.id;
-                                      const exists = prev.some(c => 
-                                        c.costSheetId === targetId || 
-                                        c.id === targetId ||
-                                        (fol.costSheetId && (c.costSheetId === fol.costSheetId || c.id === fol.costSheetId))
-                                      );
-                                      
-                                      let updatedCS;
-                                      if (exists) {
-                                        updatedCS = prev.map(c => 
-                                          (c.costSheetId === targetId || c.id === targetId || (fol.costSheetId && (c.costSheetId === fol.costSheetId || c.id === fol.costSheetId)))
-                                            ? { ...c, status: 'GENERATED' } 
-                                            : c
-                                        );
-                                      } else {
-                                        // Synthesize cost sheet if missing in state
-                                        const newCS = {
-                                          id: fol.id || `CS-${Date.now()}`,
-                                          costSheetId: fol.costSheetId || `COST-SHEET-2026-${Date.now().toString().slice(-6)}`,
-                                          customerId: fol.customerNumber || '',
-                                          customerName: fol.customerName || 'Customer',
-                                          mobile: fol.customerMobile || '',
-                                          customerSnapshot: {
-                                            customerName: fol.customerName || 'Customer',
-                                            customerNumber: fol.customerNumber || '',
-                                            mobile: fol.customerMobile || '',
-                                          },
-                                          propertySnapshot: {
-                                            propertyTitle: fol.propertyTitle || 'SK Construction (Madhyamgram)',
-                                            locality: 'Madhyamgram / North 24 Parganas',
-                                            bhk: '3BHK',
-                                            superBuiltupArea: '1,283 Sq.Ft.'
-                                          },
-                                          status: 'GENERATED',
-                                          createdAt: new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
-                                          createdBy: 'Avishek Das (Super Admin)',
-                                          version: 'V01',
-                                          versionNumber: 1
-                                        };
-                                        updatedCS = [newCS, ...prev];
-                                      }
-
-                                      if (syncAllToMongoDB) {
-                                        syncAllToMongoDB({ cost_sheets: updatedCS });
-                                      }
-                                      return updatedCS;
-                                    });
-                                  }
-
-                                  // Remove from cost sheet & visit followups in MongoDB
-                                  const updatedFol = localCostSheetFollowups.filter(item => item.id !== fol.id && item.costSheetId !== fol.costSheetId);
-                                  const cleanedOtherFollowups = (followups || []).filter((v: any) =>
-                                    v && !(v.followup_category === 'COST_SHEET' || (!v.followup_category && String(v.id || '').startsWith('FOL-CS-'))) &&
-                                    v.costSheetId !== fol.costSheetId &&
-                                    v.id !== fol.id &&
-                                    !(v.customerName === fol.customerName && v.costSheetId === fol.costSheetId)
-                                  );
-                                  saveCostSheetFollowups(updatedFol, cleanedOtherFollowups);
-
-                                  setLocalCostSheetSubTab('active_cost_sheets');
-                                  alert(`📄 Cost Sheet ${fol.costSheetId || ''} restored to Active Cost Sheets!`);
+                                const label = csEntries.map((d: any) => d.costSheetId).filter(Boolean).join(', ');
+                                if (window.confirm(`↩️ Move Cost Sheet(s) ${label} for ${fol.customerName || 'Customer'} back to Active Cost Sheets?`)) {
+                                  restoreCostSheetsFromFollowup(fol, { switchToActive: true });
                                 }
                               }}
                               style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: '1px solid #38bdf8', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', whiteSpace: 'nowrap' }}
-                              title="Resend/Restore Cost Sheet back to Active Cost Sheets tab"
+                              title="Resend/Restore all linked Cost Sheets back to Active Cost Sheets tab"
                             >
-                              📄 Resend to Active
+                              📄 {csEntries.length > 1 ? `Resend All (${csEntries.length}) to Active` : 'Resend to Active'}
                             </button>
                             <button
                               onClick={() => {
@@ -2631,9 +2752,8 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                             </button>
                             <button
                               onClick={() => {
-                                if (window.confirm(`Are you sure you want to delete follow-up task ${fol.id}?`)) {
-                                  const updated = localCostSheetFollowups.filter(item => item.id !== fol.id);
-                                  saveCostSheetFollowups(updated);
+                                if (window.confirm(`Delete follow-up task ${fol.id}? Any linked cost sheets will be returned to Active Cost Sheets.`)) {
+                                  restoreCostSheetsFromFollowup(fol, { switchToActive: false, silent: true });
                                 }
                               }}
                               style={{ background: '#ef4444', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.72rem' }}
@@ -2643,7 +2763,8 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -2669,16 +2790,32 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
               </button>
             </div>
 
-            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '10px', padding: '12px', fontSize: '0.82rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '10px', padding: '12px', fontSize: '0.82rem', display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <div style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800' }}>
-                👤 Customer: {showSendToFollowupModal.customerName} ({showSendToFollowupModal.customerNumber})
+                👤 Customer: {showSendToFollowupModal.customerName} ({showSendToFollowupModal.customerNumber}) {showSendToFollowupModal.mobile ? `• 📱 ${showSendToFollowupModal.mobile}` : ''}
               </div>
               <div style={{ color: '#38bdf8', fontWeight: '800', fontFamily: 'monospace' }}>
-                📄 Cost Sheet ID: {showSendToFollowupModal.costSheet?.costSheetId}
+                📄 Cost Sheet IDs ({(showSendToFollowupModal.costSheetIds || [showSendToFollowupModal.costSheet?.costSheetId].filter(Boolean)).length}): {(showSendToFollowupModal.costSheetIds || [showSendToFollowupModal.costSheet?.costSheetId]).filter(Boolean).join(', ')}
               </div>
-              <div style={{ color: isLight ? '#64748b' : '#94a3b8' }}>
-                🏢 Property: {showSendToFollowupModal.propertyTitle}
-              </div>
+              {Array.isArray(showSendToFollowupModal.costSheetDetails) && showSendToFollowupModal.costSheetDetails.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '2px' }}>
+                  {showSendToFollowupModal.costSheetDetails.map((d: any, idx: number) => (
+                    <div key={d.costSheetId || idx} style={{ fontSize: '0.76rem', color: isLight ? '#475569' : '#cbd5e1', display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                      <span>🏢 {d.propertyTitle} {d.propertyCode ? `[${d.propertyCode}]` : ''}</span>
+                      {d.totalEstimatedCostStr && <strong style={{ color: '#4ade80' }}>{d.totalEstimatedCostStr}</strong>}
+                    </div>
+                  ))}
+                  {showSendToFollowupModal.combinedTotalStr && showSendToFollowupModal.costSheetDetails.length > 1 && (
+                    <div style={{ fontSize: '0.78rem', color: '#4ade80', fontWeight: '900', borderTop: isLight ? '1px dashed #cbd5e1' : '1px dashed #334155', paddingTop: '4px' }}>
+                      Combined Total: {showSendToFollowupModal.combinedTotalStr}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div style={{ color: isLight ? '#64748b' : '#94a3b8' }}>
+                  🏢 Property: {showSendToFollowupModal.propertyTitle}
+                </div>
+              )}
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -2745,10 +2882,30 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
               </button>
               <button
                 onClick={() => {
-                  const targetCostSheetId = showSendToFollowupModal.costSheet?.costSheetId;
+                  const rawModalItems: any[] = Array.isArray(showSendToFollowupModal.costSheets) && showSendToFollowupModal.costSheets.length > 0
+                    ? showSendToFollowupModal.costSheets
+                    : (showSendToFollowupModal.costSheet ? [showSendToFollowupModal.costSheet] : []);
+                  const csDetails: any[] = Array.isArray(showSendToFollowupModal.costSheetDetails) && showSendToFollowupModal.costSheetDetails.length > 0
+                    ? showSendToFollowupModal.costSheetDetails
+                    : rawModalItems.map(buildCostSheetSummaryEntry);
+                  const targetCostSheetIds = csDetails.map(d => d.costSheetId).filter(Boolean);
+                  const targetIdsLower = new Set(targetCostSheetIds.map((id: string) => String(id).trim().toLowerCase()));
+                  rawModalItems.forEach((it: any) => {
+                    if (it?.id) targetIdsLower.add(String(it.id).trim().toLowerCase());
+                  });
+                  const combinedCsIdStr = targetCostSheetIds.join(', ') || showSendToFollowupModal.costSheet?.costSheetId || '';
+                  const combinedTotalStr = showSendToFollowupModal.combinedTotalStr || '';
+
+                  const folId = `FOL-CS-${Date.now()}`;
+                  const visitFolId = `FOL-${Date.now().toString().slice(-6)}`;
                   const newItem = {
-                    id: `FOL-CS-${Date.now()}`,
-                    costSheetId: targetCostSheetId,
+                    id: folId,
+                    linkedVisitFollowupId: visitFolId,
+                    costSheetId: combinedCsIdStr,
+                    costSheetIds: targetCostSheetIds,
+                    costSheetDetails: csDetails,
+                    combinedTotalStr,
+                    matchId: showSendToFollowupModal.matchId || '',
                     customerName: showSendToFollowupModal.customerName,
                     customerNumber: showSendToFollowupModal.customerNumber,
                     customerMobile: showSendToFollowupModal.mobile,
@@ -2762,14 +2919,15 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                   };
                   const updated = [newItem, ...localCostSheetFollowups];
                   const visitFolItem = {
-                    id: `FOL-${Date.now().toString().slice(-6)}`,
+                    id: visitFolId,
                     followup_category: 'SITE_VISIT',
                     customerName: showSendToFollowupModal.customerName,
                     customerNumber: showSendToFollowupModal.customerNumber,
                     customerMobile: showSendToFollowupModal.mobile,
                     propertyTitle: showSendToFollowupModal.propertyTitle,
                     visitScheduleId: 'N/A (Cost Sheet)',
-                    costSheetId: targetCostSheetId || '',
+                    costSheetId: combinedCsIdStr,
+                    costSheetIds: targetCostSheetIds,
                     assignedExecutive: 'Sales Team',
                     followupDate: sendFollowupForm.followupDate,
                     followupTime: sendFollowupForm.followupTime,
@@ -2780,26 +2938,27 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                   const existingOtherFollowups = (followups || []).filter((f: any) =>
                     f && !(f.followup_category === 'COST_SHEET' || (!f.followup_category && String(f.id || '').startsWith('FOL-CS-')))
                   );
-                  saveCostSheetFollowups(updated, [visitFolItem, ...existingOtherFollowups]);
 
-                  // Update cost sheet status in state & storage so it moves out of Active Cost Sheets
+                  // Update ALL target cost sheets synchronously so both state and MongoDB receive all of them together
+                  const updatedCS = (individualCostSheets || []).map(c => {
+                    const cIdLow = String(c.costSheetId || '').trim().toLowerCase();
+                    const rowIdLow = String(c.id || '').trim().toLowerCase();
+                    if ((cIdLow && targetIdsLower.has(cIdLow)) || (rowIdLow && targetIdsLower.has(rowIdLow))) {
+                      const prevStatus = c.status && c.status !== 'SENT_TO_FOLLOWUP'
+                        ? c.status
+                        : (c.versionNumber && c.versionNumber > 1 ? 'REVISED' : 'GENERATED');
+                      return { ...c, prevStatus, status: 'SENT_TO_FOLLOWUP' };
+                    }
+                    return c;
+                  });
                   if (setIndividualCostSheets) {
-                    setIndividualCostSheets((prev: any[]) => {
-                      const updatedCS = prev.map(c => 
-                        (c.costSheetId === targetCostSheetId || c.id === showSendToFollowupModal.costSheet?.id) 
-                          ? { ...c, status: 'SENT_TO_FOLLOWUP' } 
-                          : c
-                      );
-                      if (syncAllToMongoDB) {
-                        syncAllToMongoDB({ cost_sheets: updatedCS });
-                      }
-                      return updatedCS;
-                    });
+                    setIndividualCostSheets(updatedCS);
                   }
+                  saveCostSheetFollowups(updated, [visitFolItem, ...existingOtherFollowups], { cost_sheets: updatedCS });
 
                   setShowSendToFollowupModal(null);
                   setLocalCostSheetSubTab('need_to_followup');
-                  alert(`📌 Customer ${showSendToFollowupModal.customerName} sent to Need to Followup and removed from Active Cost Sheets!`);
+                  alert(`📌 Customer ${showSendToFollowupModal.customerName} (${targetCostSheetIds.length} Cost Sheet${targetCostSheetIds.length > 1 ? 's' : ''}) sent to Need to Followup and removed from Active Cost Sheets!`);
                 }}
                 style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', color: '#ffffff', border: 'none', padding: '10px 18px', borderRadius: '8px', fontWeight: '900', cursor: 'pointer', fontSize: '0.85rem', boxShadow: '0 4px 12px rgba(245, 158, 11, 0.3)', width: isSmallMobile ? '100%' : 'auto' }}
               >

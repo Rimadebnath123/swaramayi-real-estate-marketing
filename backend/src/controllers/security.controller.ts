@@ -92,7 +92,7 @@ export async function getUsers(req: AuthRequest, res: Response) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
-  loadData();
+  await loadData();
   try {
     if (mongoose.connection.readyState === 1) {
       const mongoUsers = await UserModel.find({}).lean();
@@ -144,7 +144,7 @@ export async function createUser(req: AuthRequest, res: Response) {
     return res.status(400).json({ status: 'ERROR', message: 'username, email, and role are required.' });
   }
 
-  loadData();
+  await loadData();
   const existingIdSet = new Set((dbStore.data.users || []).map((u: any) => String(u.id || '').toUpperCase().trim()));
   let newId = req.body.id;
   if (!newId || existingIdSet.has(String(newId).toUpperCase().trim())) {
@@ -171,7 +171,7 @@ export async function createUser(req: AuthRequest, res: Response) {
   };
 
   dbStore.data.users = [newUser, ...(dbStore.data.users || []).filter(u => u.id !== newId && u.email !== newUser.email)];
-  saveData();
+  saveData(['users']);
 
   if (mongoose.connection.readyState === 1) {
     try {
@@ -198,13 +198,13 @@ export async function updateUser(req: AuthRequest, res: Response) {
   const { id } = req.params;
   const updates = req.body || {};
 
-  loadData();
+  await loadData();
   const idx = (dbStore.data.users || []).findIndex(u => u.id === id || u.username === id || u.email === id);
   let updatedUser: any = null;
   if (idx !== -1) {
     dbStore.data.users[idx] = { ...dbStore.data.users[idx], ...updates, id: dbStore.data.users[idx].id };
     updatedUser = dbStore.data.users[idx];
-    saveData();
+    saveData(['users']);
   }
 
   if (mongoose.connection.readyState === 1) {
@@ -232,7 +232,7 @@ export async function updateUserStatus(req: AuthRequest, res: Response) {
   const { id } = req.params;
   const { user_status, is_active } = req.body;
 
-  loadData();
+  await loadData();
   const user = dbStore.data.users.find(u => u.id === id || u.username === id);
   if (!user) {
     return res.status(404).json({ status: 'ERROR', message: 'User not found.' });
@@ -241,7 +241,7 @@ export async function updateUserStatus(req: AuthRequest, res: Response) {
   if (user_status) user.user_status = user_status;
   if (typeof is_active === 'boolean') user.is_active = is_active;
 
-  saveData();
+  saveData(['users']);
 
   if (mongoose.connection.readyState === 1) {
     try {
@@ -487,11 +487,11 @@ export async function deleteUser(req: AuthRequest, res: Response) {
   if (id === 'USR-01' || lower === 'admin' || lower.includes('avishek')) {
     return res.status(400).json({ status: 'ERROR', message: 'Primary Super Admin user cannot be deleted.' });
   }
-  loadData();
+  await loadData();
   dbStore.data.users = (dbStore.data.users || []).filter(
     u => u.id !== id && u.username !== id && u.full_name !== id && u.email !== id
   );
-  saveData();
+  saveData(['users']);
 
   if (mongoose.connection.readyState === 1) {
     try {
@@ -514,30 +514,41 @@ export async function deleteUser(req: AuthRequest, res: Response) {
 
 export async function syncSecurityData(req: AuthRequest, res: Response) {
   const { branches, teams, users } = req.body;
-  loadData();
+  await loadData();
   if (Array.isArray(branches)) dbStore.data.branches = branches;
   if (Array.isArray(teams)) dbStore.data.teams = teams;
-  if (Array.isArray(users)) {
-    dbStore.data.users = users;
+  if (Array.isArray(users) && users.length > 0) {
+    // Non-destructive merge by user id / email / username; explicit deletes use DELETE /api/v1/security/users/:id
+    let baseUsers: any[] = Array.isArray(dbStore.data.users) ? [...dbStore.data.users] : [];
     if (mongoose.connection.readyState === 1) {
       try {
-        const activeIds = users.map((u: any) => String(u.id || '')).filter(Boolean);
-        const activeUsernames = users.map((u: any) => String(u.username || '')).filter(Boolean);
-        const activeEmails = users.map((u: any) => String(u.email || '')).filter(Boolean);
-        await UserModel.deleteMany({
-          $and: [
-            { id: { $nin: activeIds } },
-            { username: { $nin: activeUsernames } },
-            { email: { $nin: activeEmails } },
-            { id: { $ne: 'USR-01' } },
-            { username: { $nin: ['admin', 'Avishek Das (Super Admin)'] } }
-          ]
-        }).catch(() => {});
+        const mongoUsers = await UserModel.find({}).lean();
+        if (Array.isArray(mongoUsers) && mongoUsers.length > 0) {
+          baseUsers = mongoUsers;
+        }
+      } catch {}
+    }
+    const mergedMap = new Map<string, any>();
+    const getUserKey = (u: any) => String(u?.id || u?.email || u?.username || '').trim().toLowerCase();
+    baseUsers.forEach((u: any) => {
+      const k = getUserKey(u);
+      if (k) mergedMap.set(k, u);
+    });
+    users.forEach((u: any) => {
+      const k = getUserKey(u);
+      if (k) {
+        const prev = mergedMap.get(k);
+        mergedMap.set(k, prev ? { ...prev, ...u } : u);
+      }
+    });
+    dbStore.data.users = Array.from(mergedMap.values());
+    if (mongoose.connection.readyState === 1) {
+      try {
         await syncToMongoDB({ users });
       } catch (e: any) {}
     }
   }
-  saveData();
+  saveData(['branches', 'teams']);
   return res.json({ status: 'SUCCESS', message: 'Security & Organization structure synced to database and MongoDB Atlas.' });
 }
 

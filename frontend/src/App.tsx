@@ -358,6 +358,7 @@ import { ProjectManagementView, computeTotalBaseWithOtherCharges } from './compo
 import { VisitManagementView } from './components/VisitManagementView';
 import { CostSheetSharingView } from './components/CostSheetSharingView';
 import { CustomerManagementView } from './components/CustomerManagementView';
+import { UpdateRequirementNineStepModal } from './components/UpdateRequirementNineStepModal';
 import { LeadManagementView, resolveLeadDispositionUpdate } from './components/LeadManagementView';
 import { MatchingManagementView } from './components/MatchingManagementView';
 import { PropertySourcingRequestsView } from './components/PropertySourcingRequestsView';
@@ -365,6 +366,8 @@ import { CrmReportView } from './components/CrmReportView';
 import { WebsitePortalView } from './components/WebsitePortalView';
 import { MultiSelectFloorSelector } from './components/MultiSelectFloorSelector';
 import { LocationAutocompleteInput } from './components/LocationAutocompleteInput';
+import { SearchablePropertySelect } from './components/SearchablePropertySelect';
+import { SearchableCustomerSelect } from './components/SearchableCustomerSelect';
 import { loadGoogleMapsApi, geocodeAddress, getGoogleMapsApiKey, reverseGeocodeCoords } from './utils/googleMapsLoader';
 
 function InteractiveRoutePlanMap({ plan, isLight = false, autoStart = false, branches = [] }: { plan: any; isLight?: boolean; autoStart?: boolean; branches?: any[] }) {
@@ -1387,7 +1390,9 @@ function ScheduleVisitModalContent({
   setVisitPlans,
   scheduledVisits = [],
   setScheduledVisits,
+  individualCostSheets = [],
   setIndividualCostSheets,
+  matchingRequestsQueue = [],
   setMatchingRequestsQueue,
   setShowScheduleVisitModal,
   setActiveTab,
@@ -1401,36 +1406,60 @@ function ScheduleVisitModalContent({
   syncAllToMongoDB
 }: any) {
   const windowWidth = typeof window !== 'undefined' ? window.innerWidth : 1200;
+  const [liveModalUsers, setLiveModalUsers] = React.useState<any[]>([]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    const loadLatestUsers = async () => {
+      try {
+        const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+        const base = isLocal ? `http://${window.location.hostname}:5000` : '';
+        const res = await fetch(`${base}/api/v1/security/users?_t=${Date.now()}`, {
+          credentials: 'include',
+          cache: 'no-store'
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (!cancelled && Array.isArray(json?.data) && json.data.length > 0) {
+            setLiveModalUsers(json.data);
+            return;
+          }
+        }
+        const syncRes = await fetch(`${base}/api/v1/crm/sync?_t=${Date.now()}`, {
+          credentials: 'include',
+          cache: 'no-store'
+        });
+        if (syncRes.ok) {
+          const syncJson = await syncRes.json();
+          if (!cancelled && Array.isArray(syncJson?.data?.users) && syncJson.data.users.length > 0) {
+            setLiveModalUsers(syncJson.data.users);
+          }
+        }
+      } catch (_err) {}
+    };
+    loadLatestUsers();
+    return () => { cancelled = true; };
+  }, []);
 
   const execList = React.useMemo(() => {
-    const rawList = Array.isArray(dynamicSalesExecutives) && dynamicSalesExecutives.length > 0
-      ? dynamicSalesExecutives
-      : [];
+    const propList = Array.isArray(dynamicSalesExecutives) ? dynamicSalesExecutives : [];
+    const rawList = [...propList, ...liveModalUsers];
 
     const normalized: any[] = [];
+    const seenValues = new Set<string>();
 
-
-
-
-
-
-
-
-
-
-    const seenValues = new Set();
-
-    const addExec = (displayName: any, idPrefix = 'EXE') => {
+    const addExec = (displayName: any, idPrefix = 'EXE', roleOrDesig = '') => {
       if (!displayName || typeof displayName !== 'string') return;
-      const cleanName = displayName.trim();
+      const cleanName = displayName.replace(/\(.*\)/, '').trim() || displayName.trim();
       if (!cleanName || seenValues.has(cleanName.toLowerCase())) return;
 
       seenValues.add(cleanName.toLowerCase());
+      const desigClean = String(roleOrDesig || '').replace(/_/g, ' ').trim();
       normalized.push({
         id: `${idPrefix}-${normalized.length + 1}`,
         name: cleanName,
         value: cleanName,
-        label: cleanName
+        label: desigClean ? `${cleanName} (${desigClean})` : cleanName
       });
     };
 
@@ -1438,17 +1467,18 @@ function ScheduleVisitModalContent({
       if (typeof item === 'string') {
         addExec(item, 'USR');
       } else if (item && typeof item === 'object') {
-        const val = item.value || item.label || item.full_name || item.name || item.username;
-        if (val) addExec(val, item.id || 'USR');
+        const val = item.full_name || item.name || item.value || item.label || item.username;
+        const roleTag = item.designation || item.role || '';
+        if (val) addExec(val, item.id || 'USR', roleTag);
       }
     });
 
     if (normalized.length === 0) {
-      addExec('Avishek Das (Super Admin)', 'USR');
+      addExec('Avishek Das', 'USR', 'Super Admin');
     }
 
     return normalized;
-  }, [dynamicSalesExecutives]);
+  }, [dynamicSalesExecutives, liveModalUsers]);
 
   // Isolate and validate cost sheets belonging strictly to target customer
   const filteredCustomerCostSheets = React.useMemo(() => {
@@ -1770,13 +1800,14 @@ function ScheduleVisitModalContent({
       }
 
       // 5. Construct Complete Visit Plan
+      const resolvedMatchId = initialCS?.matchId || initialCS?.matchingId || filteredCustomerCostSheets?.[0]?.matchId || filteredCustomerCostSheets?.[0]?.matchingId || (targetCustMobile ? `SRM-MAT-2026-${String(targetCustMobile).replace(/\D/g, '').slice(-6)}` : 'SRM-MAT-2026-000001');
       const newPlan = {
         visitPlanId: masterScheduleId,
         visitScheduleId: masterScheduleId,
         customerName: targetCustName || 'Valued Customer',
         customerNumber: targetCustomerId || 'SRM-CUS-2026-000192',
         mobile: targetCustMobile || '',
-        matchingId: 'SRM-MAT-2026-000421',
+        matchingId: resolvedMatchId,
         officeName: targetOffice?.branch_name || 'Head Office (Kolkata)',
         officeAddress: targetOffice?.address || '4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, Madhyamgram, Kolkata - 700129',
         assignedExecutive: assignedExec || 'Avishek Das (Super Admin)',
@@ -1784,6 +1815,8 @@ function ScheduleVisitModalContent({
         visitDate: visitDate || new Date().toISOString().split('T')[0],
         startTime: startTime || '10:00 AM',
         status: 'ASSIGNED',
+        visit_status: 'ASSIGNED',
+        sent_to_followup: false,
         transport: transportMode || '🚗 Cab Pick & Drop Needed',
         pickupAddress: pickupAddress || '',
         pickupLat: resolvedPickLat,
@@ -1832,6 +1865,8 @@ function ScheduleVisitModalContent({
         visitId: masterScheduleId,
         visitScheduleId: masterScheduleId,
         costSheetId: effectiveCsIds[0] || stopsData[0]?.costSheetId,
+        matchingId: resolvedMatchId,
+        matchId: resolvedMatchId,
         customerName: targetCustName || 'Valued Customer',
         customerNumber: targetCustomerId || 'SRM-CUS-2026-000192',
         mobile: targetCustMobile || '',
@@ -1845,69 +1880,64 @@ function ScheduleVisitModalContent({
         pickupAddress: pickupAddress || '',
         dropAddress: dropAddress || '',
         status: 'ASSIGNED',
+        visit_status: 'ASSIGNED',
+        sent_to_followup: false,
         conflictStatus: '🟢 NO OVERLAP CONFLICT',
         totalStops: stopsData.length,
         stops: stopsData
       };
 
-      let updatedScheduledVisits: any[] = [];
+      const curVisits = Array.isArray(scheduledVisits) ? scheduledVisits : [];
+      const updatedScheduledVisits = [
+        singleVisitSummary,
+        ...curVisits.filter((v: any) => v && (v.visitId !== masterScheduleId && v.visitScheduleId !== masterScheduleId))
+      ];
       if (setScheduledVisits) {
-        setScheduledVisits((prev: any[]) => {
-          const cur = Array.isArray(prev) ? prev : [];
-          const filtered = cur.filter((v: any) => v && (v.visitId !== masterScheduleId && v.visitScheduleId !== masterScheduleId));
-          updatedScheduledVisits = [singleVisitSummary, ...filtered];
-          return updatedScheduledVisits;
-        });
+        setScheduledVisits(updatedScheduledVisits);
       }
 
       // 8. Update Individual Cost Sheets
-      let updatedCostSheets: any[] = [];
-      if (setIndividualCostSheets) {
-        setIndividualCostSheets((prev: any[]) => {
-          const cur = Array.isArray(prev) ? prev : [];
-          updatedCostSheets = cur.map((sheet: any) => {
-            if (!sheet) return sheet;
-            if (effectiveCsIds.includes(sheet.costSheetId) || effectiveCsIds.includes(sheet.id)) {
-              return { ...sheet, status: 'CONVERTED_TO_VISIT', visitId: masterScheduleId };
-            }
-            return sheet;
-          });
-          return updatedCostSheets;
-        });
+      const curCostSheets = Array.isArray(individualCostSheets) ? individualCostSheets : [];
+      const updatedCostSheets = curCostSheets.map((sheet: any) => {
+        if (!sheet) return sheet;
+        if (effectiveCsIds.includes(sheet.costSheetId) || effectiveCsIds.includes(sheet.id)) {
+          return { ...sheet, status: 'CONVERTED_TO_VISIT', visitId: masterScheduleId };
+        }
+        return sheet;
+      });
+      if (setIndividualCostSheets && curCostSheets.length > 0) {
+        setIndividualCostSheets(updatedCostSheets);
       }
 
       // 9. Update Matching Requests Queue
-      let updatedMatchingQueue: any[] = [];
-      if (setMatchingRequestsQueue) {
-        setMatchingRequestsQueue((prev: any[]) => {
-          const cur = Array.isArray(prev) ? prev : [];
-          const cleanTargetMob = String(targetCustMobile || '').replace(/\D/g, '');
-          updatedMatchingQueue = cur.map((req: any) => {
-            if (!req) return req;
-            const cleanCustNum = String(req.customerNumber || '');
-            const cleanReqMob = String(req.mobile || '').replace(/\D/g, '');
+      const curMatchingQueue = Array.isArray(matchingRequestsQueue) ? matchingRequestsQueue : [];
+      const cleanTargetMob = String(targetCustMobile || '').replace(/\D/g, '');
+      const updatedMatchingQueue = curMatchingQueue.map((req: any) => {
+        if (!req) return req;
+        const cleanCustNum = String(req.customerNumber || '');
+        const cleanReqMob = String(req.mobile || '').replace(/\D/g, '');
 
-            const isTarget = (cleanCustNum && cleanCustNum === targetCustomerId) ||
-                             (cleanTargetMob && cleanReqMob && cleanReqMob === cleanTargetMob);
-            if (isTarget) {
-              return {
-                ...req,
-                status: 'CONVERTED_TO_VISIT',
-                visitId: masterScheduleId,
-                costSheetId: effectiveCsIds[0] || req.costSheetId,
-                handoffNote: undefined
-              };
-            }
-            return req;
-          });
-          return updatedMatchingQueue;
-        });
+        const isTarget = (cleanCustNum && cleanCustNum === targetCustomerId) ||
+                         (cleanTargetMob && cleanReqMob && cleanReqMob === cleanTargetMob);
+        if (isTarget) {
+          return {
+            ...req,
+            status: 'CONVERTED_TO_VISIT',
+            visitId: masterScheduleId,
+            costSheetId: effectiveCsIds[0] || req.costSheetId,
+            handoffNote: undefined
+          };
+        }
+        return req;
+      });
+      if (setMatchingRequestsQueue && curMatchingQueue.length > 0) {
+        setMatchingRequestsQueue(updatedMatchingQueue);
       }
 
       // 9b. Sync Site Visits, Cost Sheets, and Matching Requests directly to MongoDB Atlas
       if (syncAllToMongoDB) {
         syncAllToMongoDB({
-          site_visits: updatedScheduledVisits.length > 0 ? updatedScheduledVisits : [singleVisitSummary, ...(scheduledVisits || [])],
+          site_visits: updatedScheduledVisits,
           cost_sheets: updatedCostSheets.length > 0 ? updatedCostSheets : undefined,
           matching_requests: updatedMatchingQueue.length > 0 ? updatedMatchingQueue : undefined
         });
@@ -2293,7 +2323,8 @@ function VisitDetailModalContent({
   setActiveTab,
   setActiveVisitSubTab,
   setShowSkipStopModal,
-  setShowAddPropertyRouteModal
+  setShowAddPropertyRouteModal,
+  individualCostSheets = []
 }: any) {
   const windowWidth = typeof window !== 'undefined' ? window.innerWidth : 1200;
   const [openSections, setOpenSections] = useState<{ [key: string]: boolean }>({
@@ -2428,6 +2459,68 @@ function VisitDetailModalContent({
                 <p style={{ color: isLight ? '#0f172a' : '#ffffff', marginTop: '4px' }}>🔴 Drop: <strong>{plan.dropAddress || ((plan.transport || '').toLowerCase().includes('self') || (plan.transport || '').toLowerCase().includes('direct') ? 'Direct Departure from Site' : 'Direct Drop at Location')}</strong></p>
                 <span style={{ color: isLight ? '#b45309' : '#fbbf24', fontSize: '0.75rem', fontWeight: '800', display: 'block', marginTop: '4px' }}>Transport Mode: {plan.transport || '🏎️ Self Driving / Direct Arrival at Site'}</span>
               </div>
+
+              {(() => {
+                const pCustNo = String(plan?.customerNumber || plan?.customerId || '').toLowerCase().trim();
+                const pMob = String(plan?.mobile || '').replace(/\D/g, '');
+                const pName = String(plan?.customerName || '').toLowerCase().trim();
+                const scheduledIds = new Set(
+                  (planStops || []).map((st: any) => String(st?.costSheetId || '').toLowerCase().trim()).filter(Boolean)
+                );
+                if (plan?.costSheetId) scheduledIds.add(String(plan.costSheetId).toLowerCase().trim());
+
+                const custSheets = (individualCostSheets || []).filter((cs: any) => {
+                  if (!cs || cs.status === 'CANCELLED') return false;
+                  const csCustNo = String(cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerId || cs.customerSnapshot?.customerNumber || '').toLowerCase().trim();
+                  const csMob = String(cs.mobile || cs.customerSnapshot?.mobile || '').replace(/\D/g, '');
+                  const csName = String(cs.customerName || cs.customerSnapshot?.customerName || '').toLowerCase().trim();
+                  if (pCustNo && csCustNo && pCustNo === csCustNo) return true;
+                  if (pMob && csMob && pMob.length >= 7 && pMob === csMob) return true;
+                  if (pName && csName && pName.length > 2 && pName === csName) return true;
+                  return false;
+                });
+                if (custSheets.length === 0) return null;
+                const inVisitCount = custSheets.filter((cs: any) => scheduledIds.has(String(cs.costSheetId || cs.id || '').toLowerCase().trim())).length;
+                const notInVisitCount = custSheets.length - inVisitCount;
+
+                return (
+                  <div style={{ gridColumn: windowWidth <= 640 ? '1' : 'span 2', background: isLight ? '#f0f9ff' : 'rgba(2, 132, 199, 0.1)', border: '1px solid #0284c7', borderRadius: '10px', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                      <span style={{ fontSize: '0.76rem', fontWeight: '900', color: '#38bdf8' }}>
+                        📄 CUSTOMER COST SHEETS ({custSheets.length} TOTAL)
+                      </span>
+                      <span style={{ fontSize: '0.72rem', fontWeight: '800', color: isLight ? '#0f172a' : '#e2e8f0' }}>
+                        <span style={{ color: '#4ade80' }}>{inVisitCount} In Visit</span>
+                        {notInVisitCount > 0 && <span style={{ color: '#fbbf24' }}> • {notInVisitCount} Not Scheduled</span>}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {custSheets.map((cs: any, idx: number) => {
+                        const csId = cs.costSheetId || cs.id;
+                        const pCode = cs.propertyCode || cs.propertySnapshot?.propertyCode || '';
+                        const inVisit = scheduledIds.has(String(csId || '').toLowerCase().trim());
+                        return (
+                          <span
+                            key={csId || idx}
+                            style={{
+                              background: inVisit ? 'rgba(34, 197, 94, 0.16)' : (isLight ? '#ffffff' : '#1e293b'),
+                              border: inVisit ? '1px solid #22c55e' : '1px solid #64748b',
+                              color: inVisit ? '#4ade80' : '#fbbf24',
+                              padding: '3px 8px',
+                              borderRadius: '6px',
+                              fontSize: '0.72rem',
+                              fontWeight: '800',
+                              fontFamily: 'monospace'
+                            }}
+                          >
+                            {inVisit ? '✅' : '📄'} {csId}{pCode ? ` (${pCode})` : ''}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>
@@ -5233,6 +5326,62 @@ export default function App() {
       };
     }
 
+    // 2b. Search in individualCostSheets if customer came from Cost Sheet Vault
+    if (searchLower) {
+      const foundCs = (individualCostSheets || []).find((cs: any) => {
+        if (!cs) return false;
+        const csMatchId = (cs.matchId || cs.matchingId || cs.matchingRequestId || '').toString().toLowerCase();
+        const csCustNum = (cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerNumber || cs.customerSnapshot?.customerId || '').toString().toLowerCase();
+        const csName = (cs.customerName || cs.customerSnapshot?.customerName || '').toString().toLowerCase();
+        const csMob = (cs.mobile || cs.customerSnapshot?.mobile || '').toString().replace(/\D/g, '');
+        const sMob = searchId.replace(/\D/g, '');
+        return (
+          (csMatchId && csMatchId === searchLower) ||
+          (csCustNum && csCustNum === searchLower) ||
+          (csName && csName === searchLower) ||
+          (sMob && sMob.length >= 7 && csMob === sMob)
+        );
+      });
+      if (foundCs) {
+        const snap = foundCs.customerSnapshot || {};
+        const csMob = foundCs.mobile || snap.mobile || '';
+        const cleanMob = csMob.replace(/\D/g, '');
+        const csCustNum = foundCs.customerId || foundCs.customerNumber || snap.customerNumber || snap.customerId || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : '');
+        const numDigits = (csCustNum || '').replace(/\D/g, '').slice(-6).padStart(6, '0');
+        const reqId = foundCs.matchId || foundCs.matchingId || `SRM-MAT-2026-${numDigits || '000001'}`;
+        return {
+          id: reqId,
+          requestId: reqId,
+          date: foundCs.createdAt || foundCs.created_at || '04 Sep 2026',
+          customerName: foundCs.customerName || snap.customerName || 'Customer',
+          customerNumber: csCustNum,
+          leadId: foundCs.leadId || `SRM-LEAD-2026-${numDigits || '000001'}`,
+          requirementId: foundCs.requirementId || `SRM-REQ-2026-${numDigits || '000001'}`,
+          mobile: csMob,
+          email: foundCs.email || snap.email || `${(foundCs.customerName || snap.customerName || 'customer').toLowerCase().replace(/\s+/g, '.')}@gmail.com`,
+          purpose: foundCs.investment_purpose || snap.purpose || 'Self / End Use',
+          propertyType: foundCs.propertyType || foundCs.propertySnapshot?.property_type || 'Flat / Apartment',
+          configuration: foundCs.configuration || foundCs.propertySnapshot?.bhk || '2BHK',
+          budget: foundCs.budget || snap.budget || '₹35L - ₹50L',
+          budget_min: foundCs.budget_min || 3500000,
+          budget_max: foundCs.budget_max || 5000000,
+          preferredArea: foundCs.preferredArea || snap.preferredLocation || foundCs.propertySnapshot?.locality || 'Madhyamgram, Kolkata',
+          secondaryAreas: '',
+          radiusKm: 2,
+          possessionStatus: 'Ready to Move',
+          carpetArea: '650 – 1000 Sq.Ft.',
+          facing: 'East Facing',
+          parking: 'Covered Slot',
+          amenities: '24/7 Power Backup, Security',
+          completenessScore: 90,
+          priority: foundCs.priority || 'HOT',
+          leadScore: 90,
+          assignedExecutive: foundCs.createdBy || snap.assignedSalesperson || 'Abinash Roy (Admin)',
+          status: 'PENDING'
+        };
+      }
+    }
+
     // 3. Fallback to selectedCust if available
     if (selectedCust) {
       const numDigits = (selectedCust.id || selectedCust.customer_number || '').toString().replace(/\D/g, '').slice(-6).padStart(6, '0');
@@ -5407,6 +5556,7 @@ export default function App() {
   const [showShiftToMatchingModal, setShowShiftToMatchingModal] = useState<{
     open: boolean;
     item?: any;
+    groupItems?: any[];
     customerName?: string;
     customerNumber?: string;
     mobile?: string;
@@ -6472,12 +6622,11 @@ export default function App() {
       if (num > 0) return formatIndianRupees(num);
       if (origStr !== undefined && origStr !== null && origStr !== '') {
         const s = String(origStr).trim();
-        if (s.toLowerCase().includes('included')) return 'Included in Flat Price';
-        if (s.toLowerCase().includes('n/a')) return '₹0 (N/A)';
+        if (s.toLowerCase().includes('included') || s.toLowerCase().includes('n/a')) return 'N/A';
         const parsed = parsePriceToNumeric(s);
         if (parsed > 0) return formatIndianRupees(parsed);
       }
-      return 'Included in Flat Price';
+      return 'N/A';
     };
 
     const formatFloorPlcStr = (num: number, origStr: any) => {
@@ -6827,12 +6976,34 @@ export default function App() {
 
   // CHECK EXISTING ACTIVE COST SHEET (DUPLICATE PROTECTION)
   const findExistingActiveCostSheet = (customerId: string, matchId: string, propertyCodeOrId: string) => {
+    const cleanCust = (customerId || '').toLowerCase().trim();
+    const cleanMatch = (matchId || '').toLowerCase().trim();
+    const cleanProp = (propertyCodeOrId || '').toLowerCase().trim();
     return individualCostSheets.find((cs: any) => {
-      const matchCust = (cs.customerId || '').toLowerCase() === customerId.toLowerCase();
-      const matchM = (cs.matchId || '').toLowerCase() === matchId.toLowerCase();
-      const matchP = (cs.propertyCode || '').toLowerCase() === propertyCodeOrId.toLowerCase() ||
-                     (cs.propertyId || '').toLowerCase() === propertyCodeOrId.toLowerCase();
-      return matchCust && matchM && matchP && cs.status !== 'CANCELLED';
+      if (!cs || cs.status === 'CANCELLED' || cs.status === 'SHIFTED_TO_MATCHING') return false;
+      const csCust = (cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerNumber || cs.customerSnapshot?.customerId || '').toLowerCase().trim();
+      const csMatch = (cs.matchId || cs.matchingId || '').toLowerCase().trim();
+      const csProp = (cs.propertyCode || cs.propertySnapshot?.propertyCode || '').toLowerCase().trim();
+      const csPropId = (cs.propertyId || '').toLowerCase().trim();
+      const matchCustOrM = (cleanCust && csCust && csCust === cleanCust) || (cleanMatch && csMatch && csMatch === cleanMatch);
+      const matchP = (cleanProp && csProp === cleanProp) || (cleanProp && csPropId === cleanProp);
+      return Boolean(matchCustOrM && matchP);
+    });
+  };
+
+  const findShiftedCostSheetForProperty = (customerId: string, matchId: string, propertyCodeOrId: string) => {
+    const cleanCust = (customerId || '').toLowerCase().trim();
+    const cleanMatch = (matchId || '').toLowerCase().trim();
+    const cleanProp = (propertyCodeOrId || '').toLowerCase().trim();
+    return individualCostSheets.find((cs: any) => {
+      if (!cs || cs.status !== 'SHIFTED_TO_MATCHING') return false;
+      const csCust = (cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerNumber || cs.customerSnapshot?.customerId || '').toLowerCase().trim();
+      const csMatch = (cs.matchId || cs.matchingId || '').toLowerCase().trim();
+      const csProp = (cs.propertyCode || cs.propertySnapshot?.propertyCode || '').toLowerCase().trim();
+      const csPropId = (cs.propertyId || '').toLowerCase().trim();
+      const matchCustOrM = (cleanCust && csCust && csCust === cleanCust) || (cleanMatch && csMatch && csMatch === cleanMatch);
+      const matchP = (cleanProp && csProp === cleanProp) || (cleanProp && csPropId === cleanProp);
+      return Boolean(matchCustOrM && matchP);
     });
   };
 
@@ -7021,8 +7192,11 @@ export default function App() {
           const rawLaw = prop.lawyer_charge || prop.lawyer_fee || prop.legal_verification_charge;
           const numLaw = parsePriceToNumeric(rawLaw || 0);
           if (numLaw > 0) return formatIndianRupees(numLaw);
-          if (rawLaw && typeof rawLaw === 'string' && rawLaw.trim()) return rawLaw.trim();
-          return 'Included in Flat Price';
+          if (rawLaw && typeof rawLaw === 'string') {
+            const trimmed = rawLaw.trim();
+            if (trimmed && !trimmed.toLowerCase().includes('included')) return trimmed;
+          }
+          return 'N/A';
         })(),
         otherStr: 'N/A',
         discountStr: calculated.discountStr || 'N/A',
@@ -7081,6 +7255,29 @@ export default function App() {
     });
   };
 
+  // Helper to restore all SHIFTED_TO_MATCHING cost sheets belonging to a customer back to active status
+  const restoreCustomerShiftedCostSheets = (sheetsList: any[], custId: string, matchId: string, cleanMob: string) => {
+    const cleanCust = (custId || '').toLowerCase().trim();
+    const cleanMatch = (matchId || '').toLowerCase().trim();
+    return (sheetsList || []).map((cs: any) => {
+      if (!cs || cs.status !== 'SHIFTED_TO_MATCHING') return cs;
+      const csCust = (cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerNumber || cs.customerSnapshot?.customerId || '').toLowerCase().trim();
+      const csMatch = (cs.matchId || cs.matchingId || cs.parentMatchingId || '').toLowerCase().trim();
+      const csMob = (cs.mobile || cs.customerSnapshot?.mobile || '').replace(/\D/g, '');
+      const matchesCust = (cleanCust && csCust && csCust === cleanCust) ||
+                          (cleanMatch && csMatch && csMatch === cleanMatch) ||
+                          (cleanMob && cleanMob.length >= 7 && csMob === cleanMob);
+      if (matchesCust) {
+        return {
+          ...cs,
+          status: cs.versionNumber && cs.versionNumber > 1 ? 'REVISED' : 'GENERATED',
+          visitId: undefined
+        };
+      }
+      return cs;
+    });
+  };
+
   // EXECUTE SINGLE COST SHEET CREATION
   const executeSingleCostSheetCreation = () => {
     if (!showSingleCostSheetConfirmModal) return;
@@ -7090,16 +7287,33 @@ export default function App() {
     const cleanMob = custMob.replace(/\D/g, '');
     const custId = matchingReq?.customerNumber || selectedCust?.customer_number || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : `SRM-CUS-2026-000999`);
     const matchId = matchingReq?.requestId || selectedMatchingId || (cleanMob ? `SRM-MAT-2026-${cleanMob.slice(-6)}` : `SRM-MAT-2026-000999`);
+    const propCode = prop?.property_code || prop?.id || '';
 
-    const newCostSheet = createCostSheetObject(prop, matchingReq, calculated, nextId, 1);
+    const shiftedExisting = findShiftedCostSheetForProperty(custId, matchId, propCode);
+    const freshCostSheet = createCostSheetObject(prop, matchingReq, calculated, nextId, 1);
 
-    setIndividualCostSheets(prev => {
-      const updated = [newCostSheet, ...prev];
-      if (syncAllToMongoDB) {
-        syncAllToMongoDB({ cost_sheets: updated });
-      }
-      return updated;
-    });
+    let effectiveCostSheet = freshCostSheet;
+    let updatedCostSheets: any[];
+    if (shiftedExisting) {
+      effectiveCostSheet = {
+        ...freshCostSheet,
+        id: shiftedExisting.id || shiftedExisting.costSheetId,
+        costSheetId: shiftedExisting.costSheetId || shiftedExisting.id,
+        version: shiftedExisting.version || 'V01',
+        versionNumber: shiftedExisting.versionNumber || 1,
+        status: shiftedExisting.versionNumber && shiftedExisting.versionNumber > 1 ? 'REVISED' : 'GENERATED',
+        visitId: undefined
+      };
+      updatedCostSheets = (individualCostSheets || []).map((cs: any) =>
+        (cs.costSheetId === effectiveCostSheet.costSheetId || (cs.id && cs.id === effectiveCostSheet.id))
+          ? effectiveCostSheet
+          : cs
+      );
+    } else {
+      updatedCostSheets = [freshCostSheet, ...(individualCostSheets || [])];
+    }
+    updatedCostSheets = restoreCustomerShiftedCostSheets(updatedCostSheets, custId, matchId, cleanMob);
+    setIndividualCostSheets(updatedCostSheets);
 
     // Automatically register/update customer in Customer Management (Customer Master Vault)
     const custName = matchingReq?.customerName || selectedCust?.name || selectedCust?.full_name || 'Customer';
@@ -7135,40 +7349,70 @@ export default function App() {
       is_deleted: false
     };
 
-    setCustomers(prev => {
-      const exists = prev.some(c => (c.customer_number && c.customer_number === custId) || (cleanMobile && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile));
-      if (exists) {
-        return prev.map(c => ((c.customer_number === custId || (cleanMobile && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile)) ? { ...c, ...newCustomerRecord } : c));
-      }
-      return [newCustomerRecord, ...prev];
-    });
+    const existingCustMatch = (customers || []).some((c: any) =>
+      (c.customer_number && c.customer_number === custId) ||
+      (cleanMobile && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile)
+    );
+    const updatedCustomersAfterSingleCs = existingCustMatch
+      ? (customers || []).map((c: any) =>
+          ((c.customer_number === custId || (cleanMobile && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile))
+            ? { ...c, customer_status: 'COST_SHEET_CREATED', status: 'COST_SHEET_CREATED' }
+            : c)
+        )
+      : [newCustomerRecord, ...(customers || [])];
+    setCustomers(updatedCustomersAfterSingleCs);
 
-    // Update matching request queue status to COST_SHEET_CREATED
-    setMatchingRequestsQueue(prev => prev.map(req => {
-      if (req.requestId === matchId || req.customerNumber === custId) {
+    // Update or upsert matching request queue status to COST_SHEET_CREATED
+    let matchedInQueue = false;
+    const updatedMatchingAfterSingleCs = (matchingRequestsQueue || []).map(req => {
+      const rMob = (req.mobile || '').replace(/\D/g, '');
+      if (req.requestId === matchId || (custId && req.customerNumber === custId) || (cleanMobile && cleanMobile.length >= 7 && rMob === cleanMobile)) {
+        matchedInQueue = true;
         return {
           ...req,
-          costSheetId: nextId,
-          status: 'COST_SHEET_CREATED'
+          costSheetId: effectiveCostSheet.costSheetId,
+          status: 'COST_SHEET_CREATED',
+          handoffNote: undefined
         };
       }
       return req;
-    }));
+    });
+    if (!matchedInQueue && (custName || custId)) {
+      updatedMatchingAfterSingleCs.unshift({
+        id: matchId,
+        requestId: matchId,
+        customerName: custName,
+        customerNumber: custId,
+        mobile: custMobile,
+        configuration: matchingReq?.configuration || prop?.configuration || '2BHK',
+        preferredArea: matchingReq?.preferredArea || prop?.locality || 'Barasat, Kolkata',
+        budget: matchingReq?.budget || `${askingPrice} (Total: ${totalEst})`,
+        costSheetId: effectiveCostSheet.costSheetId,
+        status: 'COST_SHEET_CREATED',
+        date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+      });
+    }
+    setMatchingRequestsQueue(updatedMatchingAfterSingleCs);
 
-    // Auto-select next pending matching request for workspace
-    const remainingPending = matchingRequestsQueue.filter(r => r.requestId !== matchId && !r.costSheetId && r.status !== 'COST_SHEET_CREATED');
-    if (remainingPending.length > 0) {
-      setSelectedMatchingId(remainingPending[0].requestId);
-      const cust = customers.find(c => c.customer_number === remainingPending[0].customerNumber || c.name === remainingPending[0].customerName);
-      if (cust) setSelectedCust(cust);
+    if (syncAllToMongoDB) {
+      syncAllToMongoDB({
+        cost_sheets: updatedCostSheets,
+        matching_requests: updatedMatchingAfterSingleCs,
+        customers: updatedCustomersAfterSingleCs
+      });
     }
 
+    const propCodeUpper = String(propCode).trim().toUpperCase();
+    setSelectedPropertyIds(prev => prev.filter(id => String(id || '').trim().toUpperCase() !== propCodeUpper));
     setShowSingleCostSheetConfirmModal(null);
+    setSearchQuery('');
+    setIndividualCostSheetsSearch('');
+    setIndividualCostSheetsStatusFilter('ALL');
     setActiveTab('cost_sheet_share');
     setActiveCostSheetShareSubTab('individual_cost_sheets');
     setShowViewIndividualCostSheetModal({
       open: true,
-      costSheet: newCostSheet
+      costSheet: effectiveCostSheet
     });
   };
 
@@ -7180,8 +7424,15 @@ export default function App() {
     }
 
     const currentReq = resolveCurrentMatchingReq(selectedMatchingId);
+    const selectedSet = new Set(
+      (selectedPropertyIds || []).map((id: string) => String(id || '').trim().toUpperCase()).filter(Boolean)
+    );
     const selectedProps = properties
-      .filter(p => selectedPropertyIds.includes(p.property_code))
+      .filter(p => {
+        const pCode = String(p.property_code || '').trim().toUpperCase();
+        const pId = String(p.id || '').trim().toUpperCase();
+        return (pCode && selectedSet.has(pCode)) || (pId && selectedSet.has(pId));
+      })
       .map(p => {
         const res = currentReq ? calculatePropertyMatchScore(currentReq, p) : null;
         return {
@@ -7203,6 +7454,7 @@ export default function App() {
     const { properties: selectedProps, matchingReq } = showBulkCostSheetConfirmModal;
 
     const createdSheets: any[] = [];
+    const reactivatedSheetsById = new Map<string, any>();
     const custMob = matchingReq?.mobile || selectedCust?.mobile || '';
     const cleanMob = custMob.replace(/\D/g, '');
     const custId = matchingReq?.customerNumber || selectedCust?.customer_number || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : `SRM-CUS-2026-000999`);
@@ -7212,7 +7464,7 @@ export default function App() {
     selectedProps.forEach((prop) => {
       const propCode = prop.property_code || prop.id;
 
-      // Check duplicate
+      // Check active duplicate
       const existing = findExistingActiveCostSheet(custId, matchId, propCode);
       if (existing) {
         createdSheets.push(existing);
@@ -7220,6 +7472,23 @@ export default function App() {
       }
 
       const calculated = calculateIndividualCostSheet(prop);
+      const shiftedExisting = findShiftedCostSheetForProperty(custId, matchId, propCode);
+      if (shiftedExisting) {
+        const freshObj = createCostSheetObject(prop, matchingReq, calculated, shiftedExisting.costSheetId || shiftedExisting.id, shiftedExisting.versionNumber || 1);
+        const reactivated = {
+          ...freshObj,
+          id: shiftedExisting.id || shiftedExisting.costSheetId,
+          costSheetId: shiftedExisting.costSheetId || shiftedExisting.id,
+          version: shiftedExisting.version || 'V01',
+          versionNumber: shiftedExisting.versionNumber || 1,
+          status: 'GENERATED',
+          visitId: undefined
+        };
+        reactivatedSheetsById.set(String(reactivated.costSheetId).toLowerCase(), reactivated);
+        createdSheets.push(reactivated);
+        return;
+      }
+
       const nextId = generateNextIndividualCostSheetCode(createdOffset);
       createdOffset += 1;
 
@@ -7227,17 +7496,14 @@ export default function App() {
       createdSheets.push(sheetObj);
     });
 
-    // Save newly created sheets
-    const newOnly = createdSheets.filter(cs => !individualCostSheets.some(existing => existing.costSheetId === cs.costSheetId));
-    if (newOnly.length > 0) {
-      setIndividualCostSheets(prev => {
-        const updated = [...newOnly, ...prev];
-        if (syncAllToMongoDB) {
-          syncAllToMongoDB({ cost_sheets: updated });
-        }
-        return updated;
-      });
-    }
+    // Save newly created & reactivated sheets, and restore any previously shifted cost sheets for this customer
+    const baseUpdatedSheets = (individualCostSheets || []).map((cs: any) => {
+      const key = String(cs?.costSheetId || cs?.id || '').toLowerCase();
+      return (key && reactivatedSheetsById.has(key)) ? reactivatedSheetsById.get(key) : cs;
+    });
+    const newOnly = createdSheets.filter(cs => !baseUpdatedSheets.some(existing => existing.costSheetId === cs.costSheetId));
+    const updatedCostSheets = restoreCustomerShiftedCostSheets([...newOnly, ...baseUpdatedSheets], custId, matchId, cleanMob);
+    setIndividualCostSheets(updatedCostSheets);
 
     // Automatically register/update customer in Customer Management (Customer Master Vault)
     const custName = matchingReq?.customerName || selectedCust?.name || selectedCust?.full_name || 'Customer';
@@ -7271,34 +7537,60 @@ export default function App() {
       is_deleted: false
     };
 
-    setCustomers(prev => {
-      const exists = prev.some(c => (c.customer_number && c.customer_number === custId) || (cleanMobile && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile));
-      if (exists) {
-        return prev.map(c => ((c.customer_number === custId || (cleanMobile && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile)) ? { ...c, ...newCustomerRecord } : c));
-      }
-      return [newCustomerRecord, ...prev];
-    });
+    const existingBulkCust = (customers || []).some((c: any) =>
+      (c.customer_number && c.customer_number === custId) ||
+      (cleanMobile && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile)
+    );
+    const updatedCustomersAfterBulkCs = existingBulkCust
+      ? (customers || []).map((c: any) =>
+          ((c.customer_number === custId || (cleanMobile && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile))
+            ? { ...c, customer_status: 'COST_SHEET_CREATED', status: 'COST_SHEET_CREATED' }
+            : c)
+        )
+      : [newCustomerRecord, ...(customers || [])];
+    setCustomers(updatedCustomersAfterBulkCs);
 
-    // Update matching request status to COST_SHEET_CREATED
-    setMatchingRequestsQueue(prev => prev.map(req => {
-      if (req.requestId === matchId || req.customerNumber === custId) {
+    // Update or upsert matching request status to COST_SHEET_CREATED
+    let matchedBulkInQueue = false;
+    const updatedMatchingAfterBulkCs = (matchingRequestsQueue || []).map(req => {
+      const rMob = (req.mobile || '').replace(/\D/g, '');
+      if (req.requestId === matchId || (custId && req.customerNumber === custId) || (cleanMobile && cleanMobile.length >= 7 && rMob === cleanMobile)) {
+        matchedBulkInQueue = true;
         return {
           ...req,
           costSheetId: createdSheets[0]?.costSheetId,
-          status: 'COST_SHEET_CREATED'
+          status: 'COST_SHEET_CREATED',
+          handoffNote: undefined
         };
       }
       return req;
-    }));
+    });
+    if (!matchedBulkInQueue && (custName || custId)) {
+      updatedMatchingAfterBulkCs.unshift({
+        id: matchId,
+        requestId: matchId,
+        customerName: custName,
+        customerNumber: custId,
+        mobile: custMobile,
+        configuration: matchingReq?.configuration || selectedProps[0]?.configuration || '2BHK',
+        preferredArea: matchingReq?.preferredArea || selectedProps[0]?.locality || 'Barasat, Kolkata',
+        budget: matchingReq?.budget || '₹25,00,000 - ₹38,00,000',
+        costSheetId: createdSheets[0]?.costSheetId,
+        status: 'COST_SHEET_CREATED',
+        date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+      });
+    }
+    setMatchingRequestsQueue(updatedMatchingAfterBulkCs);
 
-    // Auto-select next pending matching request for workspace
-    const remainingPending = matchingRequestsQueue.filter(r => r.requestId !== matchId && !r.costSheetId && r.status !== 'COST_SHEET_CREATED');
-    if (remainingPending.length > 0) {
-      setSelectedMatchingId(remainingPending[0].requestId);
-      const cust = customers.find(c => c.customer_number === remainingPending[0].customerNumber || c.name === remainingPending[0].customerName);
-      if (cust) setSelectedCust(cust);
+    if (syncAllToMongoDB) {
+      syncAllToMongoDB({
+        cost_sheets: updatedCostSheets,
+        matching_requests: updatedMatchingAfterBulkCs,
+        customers: updatedCustomersAfterBulkCs
+      });
     }
 
+    setSelectedPropertyIds([]);
     setShowBulkCostSheetConfirmModal(null);
     setShowBulkCostSheetSuccessModal({
       open: true,
@@ -7422,12 +7714,12 @@ export default function App() {
         ratePerSqftStr: `₹${ratePerSqft.toLocaleString('en-IN')}/Sq.Ft.`,
         floorRiseStr: form.revFloorRise > 0 ? formatIndianRupees(form.revFloorRise) : 'N/A',
         plcStr: form.revPlc > 0 ? formatIndianRupees(form.revPlc) : 'N/A',
-        parkingStr: formatIndianRupees(form.revParking),
-        clubStr: formatIndianRupees(form.revClub),
-        maintenanceStr: formatIndianRupees(form.revMaintenance),
-        infrastructureStr: formatIndianRupees(form.revInfraLegal),
+        parkingStr: form.revParking > 0 ? formatIndianRupees(form.revParking) : 'N/A',
+        clubStr: form.revClub > 0 ? formatIndianRupees(form.revClub) : 'N/A',
+        maintenanceStr: form.revMaintenance > 0 ? formatIndianRupees(form.revMaintenance) : 'N/A',
+        infrastructureStr: form.revInfraLegal > 0 ? formatIndianRupees(form.revInfraLegal) : 'N/A',
         brokerageStr: finalBrokNum > 0 ? `${formatIndianRupees(finalBrokNum)}${brokPct > 0 ? ` (${brokPct}%)` : ''}` : '0% (Zero Brokerage for Buyer)',
-        legalStr: 'Included',
+        legalStr: form.revInfraLegal > 0 ? formatIndianRupees(form.revInfraLegal) : 'N/A',
         otherStr: 'N/A',
         discountStr: form.revDiscount > 0 ? formatIndianRupees(form.revDiscount) : 'N/A',
         subtotalStr: formatIndianRupees(liveCalc.subtotal),
@@ -7479,101 +7771,143 @@ export default function App() {
     const cleanMob = mob.replace(/\D/g, '');
     const matchId = modalData.matchId || item.matchId || item.matchingId || item.parentMatchingId || (cleanMob ? `SRM-MAT-2026-${cleanMob.slice(-6)}` : 'SRM-MAT-2026-988588');
 
+    const targetVisitIdRaw = item.visitId || item.visitPlanId || item.visitScheduleId || '';
+    const isFromVisit = Boolean(targetVisitIdRaw);
+    const targetCsIdRaw = item.costSheetId || (!isFromVisit ? item.id : '') || '';
     const timestamp = new Date().toLocaleString('en-IN');
-    const noteEntry = handoffNote ? `[Shifted to Matching on ${timestamp}]: ${handoffNote}` : `[Shifted to Matching on ${timestamp}]`;
+    const shiftOriginTag = isFromVisit ? 'Shifted from Visit' : 'Shifted from Cost Sheet';
+    const noteEntry = handoffNote ? `[${shiftOriginTag} on ${timestamp}]: ${handoffNote}` : `[${shiftOriginTag} on ${timestamp}]`;
 
     // 1. Update matching requests queue with handoffNote and set status to 'PENDING'
-    setMatchingRequestsQueue((prev: any[]) => {
-      let matched = false;
-      const updated = prev.map((req: any) => {
-        const reqMatchId = req.requestId || req.id || req.matchingId;
-        const reqCustNum = req.customerNumber || req.customerId;
-        if (reqMatchId === matchId || (reqCustNum && reqCustNum === custId) || (cleanMob && req.mobile && req.mobile.replace(/\D/g, '') === cleanMob)) {
-          matched = true;
-          return {
-            ...req,
-            handoffNote: handoffNote,
-            notes: req.notes ? `${req.notes}\n${noteEntry}` : noteEntry,
-            status: 'PENDING',
-            costSheetId: undefined,
-            updatedAt: timestamp
-          };
-        }
-        return req;
-      });
-
-      if (!matched && (custName || custId)) {
-        updated.unshift({
-          requestId: matchId,
-          customerName: custName,
-          customerNumber: custId || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : ''),
-          mobile: mob || '',
-          configuration: '3BHK / 2BHK',
-          preferredArea: item.locality || item.propertyTitle || 'Barasat, Kolkata',
-          budget: '₹40,00,000 - ₹80,00,000',
+    let matchedInQueue = false;
+    const nextMatchingAfterShift = (matchingRequestsQueue || []).map((req: any) => {
+      const reqMatchId = req.requestId || req.id || req.matchingId;
+      const reqCustNum = req.customerNumber || req.customerId;
+      if (reqMatchId === matchId || (reqCustNum && reqCustNum === custId) || (cleanMob && req.mobile && req.mobile.replace(/\D/g, '') === cleanMob)) {
+        matchedInQueue = true;
+        return {
+          ...req,
+          handoffNote: handoffNote,
+          notes: req.notes ? `${req.notes}\n${noteEntry}` : noteEntry,
           status: 'PENDING',
           costSheetId: undefined,
-          handoffNote: handoffNote,
-          notes: noteEntry,
-          date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+          ...(isFromVisit ? { shiftedVisitId: targetVisitIdRaw, visitId: undefined } : {}),
+          updatedAt: timestamp
+        };
+      }
+      return req;
+    });
+    if (!matchedInQueue && (custName || custId)) {
+      nextMatchingAfterShift.unshift({
+        requestId: matchId,
+        customerName: custName,
+        customerNumber: custId || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : ''),
+        mobile: mob || '',
+        configuration: '3BHK / 2BHK',
+        preferredArea: item.locality || item.propertyTitle || 'Barasat, Kolkata',
+        budget: '₹40,00,000 - ₹80,00,000',
+        status: 'PENDING',
+        costSheetId: undefined,
+        ...(isFromVisit ? { shiftedVisitId: targetVisitIdRaw } : {}),
+        handoffNote: handoffNote,
+        notes: noteEntry,
+        date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+      });
+    }
+    setMatchingRequestsQueue(nextMatchingAfterShift);
+
+    // 2. REMOVE from scheduledVisits & visitPlans ONLY when shifting from Visit Management (never wipe unrelated visits when shifting a Cost Sheet)
+    const nextVisitsAfterShift = isFromVisit
+      ? (scheduledVisits || []).filter((sv: any) => {
+          const svCustNo = (sv.customerNumber || sv.customerId || '').toString().toLowerCase().trim();
+          const svMob = (sv.mobile || '').toString().replace(/\D/g, '');
+          const svVisitId = (sv.visitId || sv.id || sv.visitScheduleId || '').toString().toLowerCase().trim();
+          const svMatchId = (sv.matchId || sv.matchingId || '').toString().toLowerCase().trim();
+          const svCostSheetId = (sv.costSheetId || '').toString().toLowerCase().trim();
+          const targetVisitId = String(targetVisitIdRaw).toLowerCase().trim();
+          const targetCostSheetId = String(targetCsIdRaw).toLowerCase().trim();
+
+          if (targetVisitId && svVisitId && (svVisitId === targetVisitId || svVisitId.includes(targetVisitId))) return false;
+          if (targetCostSheetId && svCostSheetId && svCostSheetId === targetCostSheetId) return false;
+          if (custId && svCustNo && (svCustNo === custId.toLowerCase() || svCustNo.includes(custId.toLowerCase()))) return false;
+          if (cleanMob && svMob && svMob.length >= 7 && (svMob === cleanMob || svMob.includes(cleanMob))) return false;
+          if (matchId && svMatchId && svMatchId === matchId.toLowerCase()) return false;
+          return true;
+        })
+      : (scheduledVisits || []);
+    if (isFromVisit) {
+      setScheduledVisits(nextVisitsAfterShift);
+      setVisitPlans((prev: any[]) => {
+        const updated = (prev || []).filter(vp => {
+          const vpCustNo = (vp.customerNumber || vp.customerId || '').toString().toLowerCase().trim();
+          const vpMob = (vp.mobile || '').toString().replace(/\D/g, '');
+          const vpPlanId = (vp.visitPlanId || vp.visitScheduleId || vp.id || '').toString().toLowerCase().trim();
+          const targetPlanId = String(targetVisitIdRaw).toLowerCase().trim();
+
+          if (targetPlanId && vpPlanId && (vpPlanId === targetPlanId || vpPlanId.includes(targetPlanId))) return false;
+          if (custId && vpCustNo && (vpCustNo === custId.toLowerCase() || vpCustNo.includes(custId.toLowerCase()))) return false;
+          if (cleanMob && vpMob && vpMob.length >= 7 && (vpMob === cleanMob || vpMob.includes(cleanMob))) return false;
+          return true;
         });
+        return updated;
+      });
+    }
+
+    // 3. Update individualCostSheets: mark all Cost Sheets of this customer (and any groupItems/stops) as SHIFTED_TO_MATCHING so all Cost Sheets & details move cleanly to Matching Management
+    const visitCsSet = new Set<string>();
+    if (targetCsIdRaw) visitCsSet.add(String(targetCsIdRaw).trim().toLowerCase());
+    if (Array.isArray(modalData.groupItems)) {
+      modalData.groupItems.forEach((gi: any) => {
+        if (gi?.costSheetId) visitCsSet.add(String(gi.costSheetId).trim().toLowerCase());
+        if (gi?.id) visitCsSet.add(String(gi.id).trim().toLowerCase());
+      });
+    }
+    if (Array.isArray(item.stops)) {
+      item.stops.forEach((st: any) => {
+        if (st?.costSheetId) visitCsSet.add(String(st.costSheetId).trim().toLowerCase());
+      });
+    }
+    const cleanCustLower = (custId || '').toLowerCase().trim();
+    const cleanMatchLower = (matchId || '').toLowerCase().trim();
+    const nextCostSheetsAfterShift = (individualCostSheets || []).map((cs: any) => {
+      if (!cs || cs.status === 'CANCELLED' || cs.status === 'SENT_TO_FOLLOWUP') return cs;
+      const csId = String(cs.costSheetId || cs.id || '').trim().toLowerCase();
+      if (csId && visitCsSet.has(csId)) {
+        return { ...cs, status: 'SHIFTED_TO_MATCHING', visitId: undefined };
       }
-      return updated;
-    });
-
-    // 2. REMOVE from scheduledVisits & visitPlans so customer does NOT stay in Visit Management
-    setScheduledVisits((prev: any[]) => {
-      const updated = (prev || []).filter(sv => {
-        const svCustNo = (sv.customerNumber || sv.customerId || '').toString().toLowerCase().trim();
-        const svMob = (sv.mobile || '').toString().replace(/\D/g, '');
-        const svVisitId = (sv.visitId || sv.id || sv.visitScheduleId || '').toString().toLowerCase().trim();
-        const svMatchId = (sv.matchId || sv.matchingId || '').toString().toLowerCase().trim();
-        const svCostSheetId = (sv.costSheetId || '').toString().toLowerCase().trim();
-        const targetVisitId = (item.visitId || item.visitPlanId || item.visitScheduleId || '').toString().toLowerCase().trim();
-        const targetCostSheetId = (item.costSheetId || '').toString().toLowerCase().trim();
-
-        if (targetVisitId && svVisitId && (svVisitId === targetVisitId || svVisitId.includes(targetVisitId))) return false;
-        if (targetCostSheetId && svCostSheetId && svCostSheetId === targetCostSheetId) return false;
-        if (custId && svCustNo && (svCustNo === custId.toLowerCase() || svCustNo.includes(custId.toLowerCase()))) return false;
-        if (cleanMob && svMob && svMob.length >= 7 && (svMob === cleanMob || svMob.includes(cleanMob))) return false;
-        if (matchId && svMatchId && svMatchId === matchId.toLowerCase()) return false;
-        return true;
-      });
-      return updated;
-    });
-
-    setVisitPlans((prev: any[]) => {
-      const updated = (prev || []).filter(vp => {
-        const vpCustNo = (vp.customerNumber || vp.customerId || '').toString().toLowerCase().trim();
-        const vpMob = (vp.mobile || '').toString().replace(/\D/g, '');
-        const vpPlanId = (vp.visitPlanId || vp.visitScheduleId || vp.id || '').toString().toLowerCase().trim();
-        const targetPlanId = (item.visitPlanId || item.visitScheduleId || item.visitId || '').toString().toLowerCase().trim();
-
-        if (targetPlanId && vpPlanId && (vpPlanId === targetPlanId || vpPlanId.includes(targetPlanId))) return false;
-        if (custId && vpCustNo && (vpCustNo === custId.toLowerCase() || vpCustNo.includes(custId.toLowerCase()))) return false;
-        if (cleanMob && vpMob && vpMob.length >= 7 && (vpMob === cleanMob || vpMob.includes(cleanMob))) return false;
-        return true;
-      });
-      return updated;
-    });
-
-    // 3. Update individualCostSheets to mark cost sheets for this customer/matchId as SHIFTED_TO_MATCHING
-    setIndividualCostSheets((prev: any[]) => {
-      const updated = prev.map((cs: any) => {
-        const csCustId = cs.customerId || cs.customerSnapshot?.customerId || cs.customerSnapshot?.customerNumber;
-        const csMatchId = cs.matchingId || cs.requestId;
-        const csMob = cs.customerSnapshot?.mobile || cs.mobile || '';
-        const csCleanMob = csMob.replace(/\D/g, '');
-        if ((custId && csCustId === custId) || (matchId && csMatchId === matchId) || (cleanMob && csCleanMob && csCleanMob === cleanMob)) {
-          return { ...cs, status: 'SHIFTED_TO_MATCHING', visitId: undefined };
-        }
-        return cs;
-      });
-      if (syncAllToMongoDB) {
-        syncAllToMongoDB({ cost_sheets: updated });
+      const csCustId = String(cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerId || cs.customerSnapshot?.customerNumber || '').toLowerCase().trim();
+      const csMatchId = String(cs.matchId || cs.matchingId || cs.requestId || '').toLowerCase().trim();
+      const csMob = cs.customerSnapshot?.mobile || cs.mobile || '';
+      const csCleanMob = csMob.replace(/\D/g, '');
+      if (
+        (cleanCustLower && csCustId === cleanCustLower) ||
+        (cleanMatchLower && csMatchId === cleanMatchLower) ||
+        (cleanMob && cleanMob.length >= 7 && csCleanMob === cleanMob)
+      ) {
+        return { ...cs, status: 'SHIFTED_TO_MATCHING', visitId: undefined };
       }
-      return updated;
+      return cs;
     });
+    setIndividualCostSheets(nextCostSheetsAfterShift);
+
+    if (syncAllToMongoDB) {
+      const removedShiftVisitIds = isFromVisit
+        ? Array.from(new Set(
+            (scheduledVisits || [])
+              .filter((sv: any) => !nextVisitsAfterShift.includes(sv))
+              .flatMap((sv: any) => [sv?.visitId, sv?.visitScheduleId, sv?.id].filter(Boolean).map(String))
+              .concat(targetVisitIdRaw ? [String(targetVisitIdRaw)] : [])
+          ))
+        : [];
+      syncAllToMongoDB({
+        matching_requests: nextMatchingAfterShift,
+        ...(isFromVisit ? {
+          site_visits: nextVisitsAfterShift,
+          ...(removedShiftVisitIds.length > 0 ? { deleted_visit_ids: removedShiftVisitIds } : {})
+        } : {}),
+        cost_sheets: nextCostSheetsAfterShift
+      });
+    }
 
     // 4. Set filter to PENDING_ONLY
     setMatchingVaultFilter('PENDING_ONLY');
@@ -7602,6 +7936,8 @@ export default function App() {
     }
 
     // 6. Close modal and switch tab to Matching Management (Smart AI Matcher)
+    setSelectedPropertyIds([]);
+    setPropertySearchQuery('');
     setShowShiftToMatchingModal(null);
     if (searchQuery) setSearchQuery('');
     setActiveTab('matching_management');
@@ -7624,21 +7960,19 @@ export default function App() {
     const timestamp = new Date().toLocaleString('en-IN');
 
     // 1. Remove visit from scheduledVisits
-    setScheduledVisits((prev: any[]) => {
-      const updated = (prev || []).filter(sv => {
-        const svId = (sv.visitId || sv.id || sv.visitScheduleId || '').toString().trim().toLowerCase();
-        const svCostSheet = (sv.costSheetId || '').toString().trim().toLowerCase();
-        const svCustNo = (sv.customerNumber || sv.customerId || '').toString().trim().toLowerCase();
-        const svMob = (sv.mobile || '').toString().replace(/\D/g, '');
+    const nextVisitsAfterReturn = (scheduledVisits || []).filter((sv: any) => {
+      const svId = (sv.visitId || sv.id || sv.visitScheduleId || '').toString().trim().toLowerCase();
+      const svCostSheet = (sv.costSheetId || '').toString().trim().toLowerCase();
+      const svCustNo = (sv.customerNumber || sv.customerId || '').toString().trim().toLowerCase();
+      const svMob = (sv.mobile || '').toString().replace(/\D/g, '');
 
-        if (visitId && svId && (svId === visitId.toLowerCase() || svId.includes(visitId.toLowerCase()))) return false;
-        if (costSheetId && svCostSheet && svCostSheet === costSheetId.toLowerCase()) return false;
-        if (custId && svCustNo && svCustNo === custId.toLowerCase()) return false;
-        if (cleanMob && svMob && svMob.length >= 7 && svMob === cleanMob) return false;
-        return true;
-      });
-      return updated;
+      if (visitId && svId && (svId === visitId.toLowerCase() || svId.includes(visitId.toLowerCase()))) return false;
+      if (costSheetId && svCostSheet && svCostSheet === costSheetId.toLowerCase()) return false;
+      if (custId && svCustNo && svCustNo === custId.toLowerCase()) return false;
+      if (cleanMob && svMob && svMob.length >= 7 && svMob === cleanMob) return false;
+      return true;
     });
+    setScheduledVisits(nextVisitsAfterReturn);
 
     // 2. Remove visit from visitPlans
     setVisitPlans((prev: any[]) => {
@@ -7656,55 +7990,48 @@ export default function App() {
     });
 
     // 3. Restore Cost Sheet in individualCostSheets from CONVERTED_TO_VISIT back to SHARED
-    setIndividualCostSheets((prev: any[]) => {
-      let restoredAny = false;
-      const updated = prev.map((cs: any) => {
-        const csId = (cs.costSheetId || cs.id || '').toString().trim().toLowerCase();
-        const csCustId = (cs.customerId || cs.customerSnapshot?.customerId || cs.customerSnapshot?.customerNumber || '').toString().trim().toLowerCase();
-        const csMob = (cs.mobile || cs.customerSnapshot?.mobile || '').toString().replace(/\D/g, '');
-        const targetCsId = costSheetId.toLowerCase();
+    let restoredAny = false;
+    const nextCostSheetsAfterReturn = (individualCostSheets || []).map((cs: any) => {
+      const csId = (cs.costSheetId || cs.id || '').toString().trim().toLowerCase();
+      const csCustId = (cs.customerId || cs.customerSnapshot?.customerId || cs.customerSnapshot?.customerNumber || '').toString().trim().toLowerCase();
+      const csMob = (cs.mobile || cs.customerSnapshot?.mobile || '').toString().replace(/\D/g, '');
+      const targetCsId = costSheetId.toLowerCase();
 
-        const isMatch = (targetCsId && csId && (csId === targetCsId || csId.includes(targetCsId))) ||
-                        (custId && csCustId && csCustId === custId.toLowerCase()) ||
-                        (cleanMob && csMob && csMob.length >= 7 && csMob === cleanMob);
+      const isMatch = (targetCsId && csId && (csId === targetCsId || csId.includes(targetCsId))) ||
+                      (custId && csCustId && csCustId === custId.toLowerCase()) ||
+                      (cleanMob && csMob && csMob.length >= 7 && csMob === cleanMob);
 
-        if (isMatch) {
-          restoredAny = true;
-          return {
-            ...cs,
-            status: 'SHARED',
-            visitId: undefined,
-            notes: cs.notes ? `${cs.notes}\n[Returned from Visit on ${timestamp}]` : `[Returned from Visit on ${timestamp}]`
-          };
-        }
-        return cs;
-      });
-
-      // If no existing sheet was found, recreate an active sheet record for this customer
-      if (!restoredAny && (costSheetId || custId)) {
-        updated.unshift({
-          id: costSheetId || `CS-${Date.now()}`,
-          costSheetId: costSheetId || `COST-SHEET-2026-000101`,
-          customerName: custName,
-          customerNumber: custId,
-          mobile: mob,
-          propertyTitle: visitItem.propertyTitle || 'Residential Apartment',
-          propertyCode: visitItem.propertyCode || 'SRM-PROP-2026-000001',
-          status: 'SHARED',
-          visitId: undefined,
-          created_at: new Date().toISOString(),
-          notes: `[Returned from Site Visit on ${timestamp}]`
-        });
+      if (isMatch && cs.status !== 'CANCELLED') {
+        restoredAny = true;
+        return {
+          ...cs,
+          status: cs.versionNumber && cs.versionNumber > 1 ? 'REVISED' : 'GENERATED',
+          visitId: null,
+          notes: cs.notes ? `${cs.notes}\n[Returned from Visit on ${timestamp}]` : `[Returned from Visit on ${timestamp}]`
+        };
       }
-
-      if (syncAllToMongoDB) {
-        syncAllToMongoDB({ cost_sheets: updated });
-      }
-      return updated;
+      return cs;
     });
 
+    if (!restoredAny && (costSheetId || custId)) {
+      nextCostSheetsAfterReturn.unshift({
+        id: costSheetId || `CS-${Date.now()}`,
+        costSheetId: costSheetId || `COST-SHEET-2026-000101`,
+        customerName: custName,
+        customerNumber: custId,
+        mobile: mob,
+        propertyTitle: visitItem.propertyTitle || 'Residential Apartment',
+        propertyCode: visitItem.propertyCode || 'SRM-PROP-2026-000001',
+        status: 'SHARED',
+        visitId: undefined,
+        created_at: new Date().toISOString(),
+        notes: `[Returned from Site Visit on ${timestamp}]`
+      });
+    }
+    setIndividualCostSheets(nextCostSheetsAfterReturn);
+
     // 4. Update matchingRequestsQueue: status remains/becomes COST_SHEET_CREATED (so it does not show as PENDING in matching)
-    setMatchingRequestsQueue((prev: any[]) => prev.map(req => {
+    const nextMatchingAfterReturn = (matchingRequestsQueue || []).map(req => {
       const rCustNum = (req.customerNumber || req.customerId || '').toString().trim().toLowerCase();
       const rMob = (req.mobile || '').toString().replace(/\D/g, '');
       if ((custId && rCustNum && rCustNum === custId.toLowerCase()) || (cleanMob && rMob && cleanMob === rMob)) {
@@ -7712,21 +8039,34 @@ export default function App() {
           ...req,
           status: 'COST_SHEET_CREATED',
           costSheetId: costSheetId || req.costSheetId,
-          visitId: undefined,
-          handoffNote: undefined
+          visitId: null,
+          shiftedVisitId: null,
+          handoffNote: null
         };
       }
       return req;
-    }));
+    });
+    setMatchingRequestsQueue(nextMatchingAfterReturn);
+
+    if (syncAllToMongoDB) {
+      const removedReturnVisitIds = Array.from(new Set(
+        (scheduledVisits || [])
+          .filter((sv: any) => !nextVisitsAfterReturn.includes(sv))
+          .flatMap((sv: any) => [sv?.visitId, sv?.visitScheduleId, sv?.id].filter(Boolean).map(String))
+          .concat(visitId ? [String(visitId)] : [])
+      ));
+      syncAllToMongoDB({
+        site_visits: nextVisitsAfterReturn,
+        ...(removedReturnVisitIds.length > 0 ? { deleted_visit_ids: removedReturnVisitIds } : {}),
+        cost_sheets: nextCostSheetsAfterReturn,
+        matching_requests: nextMatchingAfterReturn
+      });
+    }
 
     // 5. Navigate to Cost Sheet Sharing workspace
     setActiveTab('cost_sheet_share');
     setActiveCostSheetShareSubTab('individual_cost_sheets');
-    if (costSheetId) {
-      setSearchQuery(costSheetId);
-    } else if (custId) {
-      setSearchQuery(custId);
-    }
+    setSearchQuery('');
 
     alert(`↩️ SUCCESS: Returned ${custName} (${custId || visitId}) to Cost Sheet Sharing!\n\n• Removed visit from Visit Management\n• Reactivated Cost Sheet in Cost Sheet Sharing Vault\n• Switched active workspace to Cost Sheet Sharing.`);
   };
@@ -8307,6 +8647,8 @@ export default function App() {
       if (Array.isArray(overrideData.customers)) payload.customers = overrideData.customers;
       if (Array.isArray(overrideData.leads)) payload.leads = overrideData.leads;
       if (Array.isArray(overrideData.deleted_lead_ids)) payload.deleted_lead_ids = overrideData.deleted_lead_ids;
+      if (Array.isArray(overrideData.deleted_visit_ids)) payload.deleted_visit_ids = overrideData.deleted_visit_ids;
+      if (Array.isArray(overrideData.deleted_followup_ids)) payload.deleted_followup_ids = overrideData.deleted_followup_ids;
       if (overrideData._allowFullReset === true) payload._allowFullReset = true;
       if (Array.isArray(overrideData.bookings)) payload.bookings = overrideData.bookings;
       if (Array.isArray(overrideData.invoices)) payload.invoices = overrideData.invoices;
@@ -8565,6 +8907,12 @@ export default function App() {
                   dropAddress: v.dropAddress,
                   totalStops: v.totalStops || (v.stops ? v.stops.length : 1),
                   status: v.status || 'ASSIGNED',
+                  visit_status: v.visit_status,
+                  sent_to_followup: v.sent_to_followup === true,
+                  bookingStatus: v.bookingStatus,
+                  bookingCode: v.bookingCode,
+                  otpVerified: v.otpVerified,
+                  visitDone: v.visitDone,
                   stops: v.stops || []
                 };
               });
@@ -8630,86 +8978,7 @@ export default function App() {
                     projects: (d.projects || []).filter((proj: any) => !isItemInRecycledSet(proj, recycledSet))
                   }));
 
-                // Auto-recover developers if they were previously lost during race condition and not in recycle bin
-                const devMap = new Map();
-                cleanDevs.forEach((d: any) => {
-                  if (d.id) devMap.set(d.id, d);
-                  if (d.name) devMap.set(d.name.toLowerCase().trim(), d);
-                });
-
-                const knownVaultDevs = [
-                  {
-                    id: 'SRM-DEV-2026-000001',
-                    name: 'SATISH PAL',
-                    mobile: '8335923847',
-                    email: 'xyz@gmail.com',
-                    projects: [
-                      {
-                        id: 'SRM-PROJ-2026-000001',
-                        code: 'SRM-PROJ-2026-000001',
-                        project_id: 'SRM-PROJ-2026-000001',
-                        title: 'SABUJ NIKETAN',
-                        developer: 'SATISH PAL',
-                        developer_id: 'SRM-DEV-2026-000001',
-                        locality: 'Greater Kolkata',
-                        otp_verified: true,
-                        devProjectOtpVerified: true,
-                        total_floors: 'G+4 Floors (5 Storey)'
-                      }
-                    ]
-                  },
-                  {
-                    id: 'SRM-DEV-2026-000002',
-                    name: 'Sosikanto Nager',
-                    mobile: '8899889679',
-                    email: 'sasikanto@gmail.com',
-                    projects: [
-                      {
-                        id: 'SRM-PROJ-2026-000002',
-                        code: 'SRM-PROJ-2026-000002',
-                        project_id: 'SRM-PROJ-2026-000002',
-                        title: 'Sahali niketan',
-                        developer: 'Sosikanto Nager',
-                        developer_id: 'SRM-DEV-2026-000002',
-                        locality: 'Greater Kolkata',
-                        otp_verified: false,
-                        devProjectOtpVerified: false,
-                        total_floors: 'G+4 Floors (5 Storey)'
-                      }
-                    ]
-                  },
-                  {
-                    id: 'SRM-DEV-2026-000003',
-                    name: 'Sosikanto Nager1',
-                    mobile: '8899889676',
-                    email: 'sasikanto@gmail.com',
-                    projects: [
-                      {
-                        id: 'SRM-PROJ-2026-000003',
-                        code: 'SRM-PROJ-2026-000003',
-                        project_id: 'SRM-PROJ-2026-000003',
-                        title: 'Sahali niketan1',
-                        developer: 'Sosikanto Nager1',
-                        developer_id: 'SRM-DEV-2026-000003',
-                        locality: 'Greater Kolkata',
-                        otp_verified: false,
-                        devProjectOtpVerified: false,
-                        total_floors: 'G+4 Floors (5 Storey)'
-                      }
-                    ]
-                  }
-                ];
-
-                knownVaultDevs.forEach(kd => {
-                  if (!isItemInRecycledSet(kd, recycledSet) && !devMap.has(kd.id) && !devMap.has(kd.name.toLowerCase().trim())) {
-                    cleanDevs.push(kd);
-                    devMap.set(kd.id, kd);
-                    devMap.set(kd.name.toLowerCase().trim(), kd);
-                  }
-                });
-
                 setDevelopers(cleanDevs);
-                syncAllToMongoDB({ developers: cleanDevs });
 
                 if (Array.isArray(mData.verified_dev_projects) && mData.verified_dev_projects.length > 0) {
                   setVerifiedDevProjectsList(mData.verified_dev_projects);
@@ -9126,6 +9395,10 @@ export default function App() {
 
 
   const [showNewBookingModal, setShowNewBookingModal] = useState<boolean>(false);
+  const [isNewBookingModalMinimized, setIsNewBookingModalMinimized] = useState<boolean>(false);
+  useEffect(() => {
+    if (!showNewBookingModal) setIsNewBookingModalMinimized(false);
+  }, [showNewBookingModal]);
   const [showAllotmentModal, setShowAllotmentModal] = useState<{ open: boolean; booking: any } | null>(null);
   const [newBookingForm, setNewBookingForm] = useState({
     customer_name: '',
@@ -10982,33 +11255,29 @@ export default function App() {
     const cleanDevPhone = devPhone.replace(/[^0-9]/g, '');
     const waUrl = `https://api.whatsapp.com/send?phone=${cleanDevPhone}&text=${encodeURIComponent(msg)}`;
 
-    // 1. Update Scheduled Visits State
-    let updatedScheduledVisits: any[] = [];
-    setScheduledVisits(prev => {
-      updatedScheduledVisits = prev.map(sv => (sv.visitId === visitIdStr || sv.id === v.id || sv.customerNumber === fullCustNo) ? {
+    // 1. Update Scheduled Visits State (compute synchronously so syncAllToMongoDB never sends [])
+    const updatedScheduledVisits: any[] = (scheduledVisits || []).map((sv: any) =>
+      (sv.visitId === visitIdStr || sv.id === v.id || sv.customerNumber === fullCustNo) ? {
         ...sv,
         status: 'COMPLETED',
         visitDone: true,
         visitCompletedTime: nowStr
-      } : sv);
-      return updatedScheduledVisits;
-    });
+      } : sv
+    );
+    setScheduledVisits(updatedScheduledVisits);
 
     // 2. Update Visit Plans State
-    let updatedPlans: any[] = [];
-    setVisitPlans(prev => {
-      updatedPlans = prev.map(vp => {
-        if (vp.customerNumber === fullCustNo || vp.visitPlanId === visitIdStr) {
-          return {
-            ...vp,
-            status: 'COMPLETED',
-            stops: (vp.stops || []).map((s: any) => ({ ...s, status: 'VISIT_COMPLETED' }))
-          };
-        }
-        return vp;
-      });
-      return updatedPlans;
+    const updatedPlans: any[] = (visitPlans || []).map((vp: any) => {
+      if (vp.customerNumber === fullCustNo || vp.visitPlanId === visitIdStr) {
+        return {
+          ...vp,
+          status: 'COMPLETED',
+          stops: (vp.stops || []).map((s: any) => ({ ...s, status: 'VISIT_COMPLETED' }))
+        };
+      }
+      return vp;
     });
+    setVisitPlans(updatedPlans);
 
     // 3. Do not create new project visit agreement on visit done.
     // If an existing PVA was already created (e.g. during OTP verification), update its completion status.
@@ -14325,6 +14594,8 @@ export default function App() {
               setActiveTab={setActiveTab}
               setActiveCostSheetShareSubTab={setActiveCostSheetShareSubTab}
               setSearchQuery={setSearchQuery}
+              setIndividualCostSheetsSearch={setIndividualCostSheetsSearch}
+              setIndividualCostSheetsStatusFilter={setIndividualCostSheetsStatusFilter}
               customers={customers}
               setCustomers={setCustomers}
               setSelectedCust={setSelectedCust}
@@ -14337,6 +14608,7 @@ export default function App() {
               handleRowLevelCreateCostSheet={handleRowLevelCreateCostSheet}
               handleBulkCreateCostSheets={handleBulkCreateCostSheets}
               individualCostSheets={individualCostSheets}
+              setIndividualCostSheets={setIndividualCostSheets}
               sourcingRequests={sourcingRequests}
               setSourcingRequests={setSourcingRequests}
               bookings={bookings}
@@ -14468,6 +14740,11 @@ export default function App() {
               setSelectedCust={setSelectedCust}
               setActiveMatchingSubTab={setActiveMatchingSubTab}
               setShowLogSalesFeedbackModal={setShowLogSalesFeedbackModal}
+              showLogSalesFeedbackModal={showLogSalesFeedbackModal}
+              salesFeedbackForm={salesFeedbackForm}
+              setSalesFeedbackForm={setSalesFeedbackForm}
+              handleSaveFeedback={handleSaveFeedback}
+              dynamicSalesExecutives={dynamicSalesExecutives}
               handleOpenFeedbackModal={handleOpenFeedbackModal}
               visitFeedbacks={visitFeedbacks}
               setVisitFeedbacks={setVisitFeedbacks}
@@ -15269,14 +15546,25 @@ export default function App() {
         const floorRiseStr = pb.floorRiseStr || (floorRiseNum ? formatIndianRupees(floorRiseNum) : 'N/A');
         const plcNum = pricing.plc !== undefined ? pricing.plc : parsePriceToNumeric(pb.plcStr || 0);
         const plcStr = pb.plcStr || (plcNum ? formatIndianRupees(plcNum) : 'N/A');
+        const normalizeZeroChargeDisplay = (num: number, rawStr: any) => {
+          if (num > 0) return formatIndianRupees(num);
+          if (rawStr && typeof rawStr === 'string') {
+            const s = rawStr.trim();
+            if (s && !s.toLowerCase().includes('included') && !s.toLowerCase().includes('n/a') && parsePriceToNumeric(s) > 0) {
+              return s;
+            }
+          }
+          return 'N/A';
+        };
+
         const parkingNum = pricing.parkingCharge !== undefined ? pricing.parkingCharge : parsePriceToNumeric(pb.parkingStr || 0);
-        const parkingStr = pb.parkingStr || (parkingNum ? formatIndianRupees(parkingNum) : 'Included in Flat Price');
+        const parkingStr = normalizeZeroChargeDisplay(parkingNum, pb.parkingStr);
         const clubNum = pricing.clubCharge !== undefined ? pricing.clubCharge : parsePriceToNumeric(pb.clubStr || 0);
-        const clubStr = pb.clubStr || (clubNum > 0 ? formatIndianRupees(clubNum) : 'Included in Flat Price');
+        const clubStr = normalizeZeroChargeDisplay(clubNum, pb.clubStr);
         const maintNum = pricing.maintenance !== undefined ? pricing.maintenance : parsePriceToNumeric(pb.maintenanceStr || 0);
-        const maintStr = pb.maintenanceStr || (maintNum > 0 ? formatIndianRupees(maintNum) : 'Included in Flat Price');
+        const maintStr = normalizeZeroChargeDisplay(maintNum, pb.maintenanceStr);
         const infraNum = pricing.infrastructureCharge !== undefined ? pricing.infrastructureCharge : parsePriceToNumeric(pb.infrastructureStr || 0);
-        const infraStr = pb.infrastructureStr || (infraNum > 0 ? formatIndianRupees(infraNum) : 'Included in Flat Price');
+        const infraStr = normalizeZeroChargeDisplay(infraNum, pb.infrastructureStr);
         const discNum = pricing.discountAmount !== undefined && pricing.discountAmount > 0 ? pricing.discountAmount : parsePriceToNumeric(cs.discountAmount || prop.discount_amount || prop.discount || 0);
         const discountStr = pb.discountStr && pb.discountStr !== 'N/A' ? pb.discountStr : (discNum > 0 ? formatIndianRupees(discNum) : 'N/A');
 
@@ -15299,10 +15587,10 @@ export default function App() {
         const lawyerChargeNum = pricing.lawyerCharge !== undefined
           ? pricing.lawyerCharge
           : parsePriceToNumeric(matchedViewProp?.lawyer_charge || matchedViewProp?.lawyer_fee || matchedViewProp?.legal_verification_charge || 0);
-        const lawyerStr = pb.lawyerStr ||
-          (lawyerChargeNum > 0 ? formatIndianRupees(lawyerChargeNum) : '') ||
-          (pb.legalStr && pb.legalStr !== 'N/A' && pb.legalStr !== infraStr ? pb.legalStr : '') ||
-          'Included in Flat Price';
+        const lawyerStr = normalizeZeroChargeDisplay(
+          lawyerChargeNum,
+          pb.lawyerStr || (pb.legalStr && pb.legalStr !== 'N/A' && pb.legalStr !== infraStr ? pb.legalStr : '')
+        );
         const brokChargeNum = pricing.brokerageCharge !== undefined ? pricing.brokerageCharge : parsePriceToNumeric(pb.brokerageStr || 0);
         const brokPct = pricing.brokeragePct !== undefined ? pricing.brokeragePct : 0;
         const brokStr = brokChargeNum > 0 ? `${formatIndianRupees(brokChargeNum)}${brokPct > 0 ? ` (${brokPct}%)` : ''}` : (pb.brokerageStr || '0% (Zero Brokerage for Buyer)');
@@ -16084,6 +16372,9 @@ export default function App() {
                 <button 
                   onClick={() => {
                     setShowBulkCostSheetSuccessModal(null);
+                    setSearchQuery('');
+                    setIndividualCostSheetsSearch('');
+                    setIndividualCostSheetsStatusFilter('ALL');
                     setActiveTab('cost_sheet_share');
                     setActiveCostSheetShareSubTab('individual_cost_sheets');
                   }} 
@@ -16542,13 +16833,15 @@ export default function App() {
             setVisitPlans={setVisitPlans}
             scheduledVisits={scheduledVisits}
             setScheduledVisits={setScheduledVisits}
+            individualCostSheets={individualCostSheets}
             setIndividualCostSheets={setIndividualCostSheets}
+            matchingRequestsQueue={matchingRequestsQueue}
             setMatchingRequestsQueue={setMatchingRequestsQueue}
             setShowScheduleVisitModal={setShowScheduleVisitModal}
             setActiveTab={setActiveTab}
             setActiveVisitSubTab={setActiveVisitSubTab}
             setSelectedVisitPlanId={setSelectedVisitPlanId}
-            dynamicSalesExecutives={users}
+            dynamicSalesExecutives={users.length > 0 ? users : dynamicSalesExecutives}
             customers={customers}
             branches={branches}
             recycledItems={recycledItems}
@@ -16572,6 +16865,7 @@ export default function App() {
           setActiveVisitSubTab={setActiveVisitSubTab}
           setShowSkipStopModal={setShowSkipStopModal}
           setShowAddPropertyRouteModal={setShowAddPropertyRouteModal}
+          individualCostSheets={individualCostSheets}
         />
       )}
 
@@ -16895,163 +17189,6 @@ export default function App() {
 
       {/* MODAL: REGISTER NEW UNIT BOOKING */}
       {/* MODAL: UPDATE CUSTOMER REQUIREMENT ON-THE-SPOT */}
-      {showUpdateRequirementModal && showUpdateRequirementModal.open && showUpdateRequirementModal.customer && (
-        <div style={{ position: 'fixed', inset: 0, background: isLight ? 'rgba(255, 255, 255, 0.85)' : 'rgba(0, 0, 0, 0.88)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2400, padding: '20px' }}>
-          <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #fbbf24', width: '100%', maxWidth: '650px', maxHeight: '92vh', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', overflowY: 'auto' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '12px' }}>
-              <div>
-                <h3 style={{ fontSize: '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  ✏️ UPDATE CUSTOMER REQUIREMENT & RE-RUN AI MATCHING
-                </h3>
-                <p style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>
-                  Customer: <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{showUpdateRequirementModal.customer.custName}</strong> ({showUpdateRequirementModal.customer.custCode || 'N/A'})
-                </p>
-              </div>
-              <X size={22} color="#94a3b8" style={{ cursor: 'pointer' }} onClick={() => setShowUpdateRequirementModal(null)} />
-            </div>
-
-            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #ef4444', borderRadius: '8px', padding: '12px', fontSize: '0.8rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <span style={{ color: '#ef4444', fontWeight: '900', fontSize: '0.75rem' }}>📌 REASON FOR DISLIKE / OBJECTION FROM VISIT:</span>
-              <p style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', margin: 0 }}>"{showUpdateRequirementModal.customer.reason}"</p>
-              <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>Visited Property: {showUpdateRequirementModal.customer.propTitle} ({showUpdateRequirementModal.customer.locality})</span>
-            </div>
-
-            <form onSubmit={(e) => {
-              e.preventDefault();
-              const cust = showUpdateRequirementModal.customer;
-              const newBudgetStr = `${updateReqForm.budget_min} - ${updateReqForm.budget_max}`;
-              
-              // 1. Update matching requests queue
-              setMatchingRequestsQueue(prev => prev.map(r => {
-                if (r.customerNumber === cust.custCode || r.customerName === cust.custName || r.mobile === cust.custMobile) {
-                  return {
-                    ...r,
-                    budget: newBudgetStr,
-                    budget_min: updateReqForm.budget_min,
-                    budget_max: updateReqForm.budget_max,
-                    preferredArea: updateReqForm.preferredArea,
-                    configuration: updateReqForm.configuration,
-                    facing: updateReqForm.facing,
-                    status: 'REQUIREMENT_UPDATED'
-                  };
-                }
-                return r;
-              }));
-
-              // 2. Update customer master state
-              setCustomers(prev => prev.map(c => {
-                if (c.customer_number === cust.custCode || c.name === cust.custName || c.mobile === cust.custMobile) {
-                  return {
-                    ...c,
-                    budget: newBudgetStr,
-                    budget_min: updateReqForm.budget_min,
-                    budget_max: updateReqForm.budget_max,
-                    preferredArea: updateReqForm.preferredArea,
-                    configuration: updateReqForm.configuration,
-                    facing: updateReqForm.facing,
-                    floor_pref: updateReqForm.floor_pref,
-                    notes: `Updated requirement post visit objection: ${updateReqForm.dislike_reason}. Notes: ${updateReqForm.remarks}`
-                  };
-                }
-                return c;
-              }));
-
-              const matchedReq = matchingRequestsQueue.find(r => r.customerNumber === cust.custCode || r.customerName === cust.custName);
-              if (matchedReq) {
-                setSelectedMatchingId(matchedReq.requestId);
-              }
-              const foundCust = customers.find(c => c.customer_number === cust.custCode || c.name === cust.custName);
-              if (foundCust) {
-                setSelectedCust(foundCust);
-              }
-
-              setShowUpdateRequirementModal(null);
-              setActiveTab('matching_management');
-              setActiveMatchingSubTab('ai_matching_engine');
-              alert(`✅ REQUIREMENT UPDATED & RE-RAN AI MATCHING FOR ${cust.custName.toUpperCase()}!\n\nNew Budget Range: ${newBudgetStr}\nPreferred Area: ${updateReqForm.preferredArea}\nBHK: ${updateReqForm.configuration}\nFacing: ${updateReqForm.facing}\n\nSwitched to AI Matching Engine to show new matched properties.`);
-            }} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Updated Minimum Budget *</label>
-                  <input type="text" value={updateReqForm.budget_min} onChange={(e) => setUpdateReqForm({ ...updateReqForm, budget_min: e.target.value })} placeholder="e.g. ₹75 Lakhs" style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', color: '#4ade80', fontWeight: '800', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }} required />
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Updated Maximum Budget *</label>
-                  <input type="text" value={updateReqForm.budget_max} onChange={(e) => setUpdateReqForm({ ...updateReqForm, budget_max: e.target.value })} placeholder="e.g. ₹95 Lakhs" style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', color: '#4ade80', fontWeight: '800', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }} required />
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Preferred Area / Locality Hub *</label>
-                  <LocationAutocompleteInput
-                    isLight={isLight}
-                    isMulti={true}
-                    value={updateReqForm.preferredArea || ''}
-                    onChange={(val) => setUpdateReqForm({ ...updateReqForm, preferredArea: val })}
-                    placeholder="e.g. Preferred Locality / Sector"
-                    required={true}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Configuration (BHK) *</label>
-                  <select value={updateReqForm.configuration} onChange={(e) => setUpdateReqForm({ ...updateReqForm, configuration: e.target.value })} style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: '#fbbf24', fontWeight: '800', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}>
-                    <option value="1BHK">1BHK</option>
-                    <option value="2BHK">2BHK</option>
-                    <option value="3BHK">3BHK</option>
-                    <option value="4BHK">4BHK</option>
-                    <option value="5BHK Villa">5BHK Villa</option>
-                    <option value="Commercial">Commercial</option>
-                  </select>
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Vastu / Facing Preference</label>
-                  <select value={updateReqForm.facing} onChange={(e) => setUpdateReqForm({ ...updateReqForm, facing: e.target.value })} style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}>
-                    <option value="East Facing">East Facing (Poorva)</option>
-                    <option value="North-East Facing">North-East Facing (NE / Ishanya)</option>
-                    <option value="North Facing">North Facing (Uttara)</option>
-                    <option value="North-West Facing">North-West Facing (NW / Vayavya)</option>
-                    <option value="West Facing">West Facing (Paschima)</option>
-                    <option value="South-West Facing">South-West Facing (SW / Nairutya)</option>
-                    <option value="South Facing">South Facing (Dakshina)</option>
-                    <option value="South-East Facing">South-East Facing (SE / Agneya)</option>
-                    <option value="Any Facing Acceptable">Any Facing Acceptable / Open</option>
-                  </select>
-                </div>
-                <div>
-                  <MultiSelectFloorSelector
-                    isLight={isLight}
-                    value={updateReqForm.floor_pref || ''}
-                    onChange={(val) => setUpdateReqForm({ ...updateReqForm, floor_pref: val })}
-                    label="🏢 Floor Number (Unit Floor) *"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Executive Remarks & Action Plan</label>
-                <textarea
-                  rows={2}
-                  value={updateReqForm.remarks}
-                  onChange={(e) => setUpdateReqForm({ ...updateReqForm, remarks: e.target.value })}
-                  placeholder="Enter notes on customer preferences, special requests, timeline..."
-                  style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.82rem' }}
-                />
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '12px' }}>
-                <button type="button" onClick={() => setShowUpdateRequirementModal(null)} style={{ background: '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '6px', fontWeight: '800', cursor: 'pointer' }}>Cancel</button>
-                <button type="submit" style={{ background: 'linear-gradient(135deg, #fbbf24 0%, #d97706 100%)', color: '#0f172a', border: 'none', padding: '8px 18px', borderRadius: '6px', fontWeight: '900', cursor: 'pointer' }}>💾 Save Requirement & Re-Run AI Matching</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {/* MODAL: RECOMMEND BEST ALTERNATIVE PROPERTY */}
       {showAlternativePropertyModal && showAlternativePropertyModal.open && showAlternativePropertyModal.customer && (
         <div style={{ position: 'fixed', inset: 0, background: isLight ? 'rgba(255, 255, 255, 0.85)' : 'rgba(0, 0, 0, 0.88)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2400, padding: '20px' }}>
@@ -17099,257 +17236,107 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: LOG EXECUTIVE VISIT 5-STAR STRUCTURED FEEDBACK */}
-      {showLogSalesFeedbackModal && (
-        <div style={{ position: 'fixed', inset: 0, background: isLight ? 'rgba(255, 255, 255, 0.85)' : 'rgba(0, 0, 0, 0.88)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2400, padding: '20px' }}>
-          <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #fbbf24', width: '100%', maxWidth: '700px', maxHeight: '92vh', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', overflowY: 'auto' }}>
-            
-            {/* MODAL HEADER */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <span style={{ fontSize: '1.6rem' }}>⭐</span>
-                <div>
-                  <h3 style={{ fontSize: '1.25rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>
-                    STRUCTURED 5-STAR POST-VISIT FEEDBACK FORM
-                  </h3>
-                  <p style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>
-                    Record customer satisfaction, rating, objections, and buyer intent for Visit: <strong style={{ color: '#38bdf8', fontFamily: 'monospace' }}>{salesFeedbackForm.visitId || 'SRM-VS-2026'}</strong>
-                  </p>
-                </div>
-              </div>
-              <X size={22} color="#94a3b8" style={{ cursor: 'pointer' }} onClick={() => setShowLogSalesFeedbackModal(false)} />
-            </div>
-
-            <form onSubmit={handleSaveFeedback} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              
-              {/* ROW 1: CUSTOMER DETAILS */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
-                    👤 Customer Full Name *
-                  </label>
-                  <input 
-                    type="text" 
-                    value={salesFeedbackForm.customerName} 
-                    onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, customerName: e.target.value })} 
-                    placeholder="e.g. Customer Name" 
-                    style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem' }} 
-                    required 
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
-                    📱 Mobile Number
-                  </label>
-                  <input 
-                    type="text" 
-                    value={salesFeedbackForm.custMobile} 
-                    onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, custMobile: e.target.value })} 
-                    placeholder="+91 00000 00000" 
-                    style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem' }} 
-                  />
-                </div>
-              </div>
-
-              {/* ROW 2: VISITED PROPERTY & LOCALITY */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '12px' }}>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
-                    🏢 Visited Property Title / Code *
-                  </label>
-                  <input 
-                    type="text" 
-                    value={salesFeedbackForm.propTitle} 
-                    onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, propTitle: e.target.value })} 
-                    placeholder="e.g. Property Title / Project Name" 
-                    style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem' }} 
-                    required 
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
-                    📍 Location / Area
-                  </label>
-                  <input 
-                    type="text" 
-                    value={salesFeedbackForm.locality} 
-                    onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, locality: e.target.value })} 
-                    placeholder="e.g. Barasat, Kolkata" 
-                    style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem' }} 
-                  />
-                </div>
-              </div>
-
-              {/* ROW 3: STAR RATING (1-5 INTERACTIVE) & SATISFACTION */}
-              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #fbbf24', borderRadius: '10px', padding: '14px', display: 'grid', gridTemplateColumns: '1.2fr 1.8fr', gap: '14px', alignItems: 'center' }}>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#fbbf24', fontWeight: '900', display: 'block', marginBottom: '6px' }}>
-                    ⭐ 5-STAR RATING SELECTOR:
-                  </label>
-                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                    {[1, 2, 3, 4, 5].map((starVal) => (
-                      <button
-                        key={starVal}
-                        type="button"
-                        onClick={() => {
-                          let autoSatis = '😍 Highly Satisfied (Ready for Booking)';
-                          let autoIntent = '🔥 HOT - Booking Lead';
-                          if (starVal === 4) { autoSatis = '🙂 Moderately Interested (Comparing Options)'; autoIntent = '⚡ WARM - Comparing Options'; }
-                          if (starVal === 3) { autoSatis = '😐 Neutral / Follow-up Needed'; autoIntent = '⚡ WARM - Needs Alternative'; }
-                          if (starVal === 2) { autoSatis = '😕 Not Satisfied (Requires Alternative)'; autoIntent = '⚡ WARM - Needs Alternative'; }
-                          if (starVal === 1) { autoSatis = '❌ Rejected Property'; autoIntent = '❄️ COLD - Rejected'; }
-                          setSalesFeedbackForm({ ...salesFeedbackForm, rating: starVal, satisfaction: autoSatis, buyer_intent: autoIntent });
-                        }}
-                        style={{
-                          background: starVal <= Number(salesFeedbackForm.rating) ? '#fbbf24' : (isLight ? '#e2e8f0' : '#334155'),
-                          color: starVal <= Number(salesFeedbackForm.rating) ? '#0f172a' : '#94a3b8',
-                          border: 'none',
-                          padding: '6px 10px',
-                          borderRadius: '6px',
-                          cursor: 'pointer',
-                          fontWeight: '900',
-                          fontSize: '0.9rem',
-                          transition: 'all 0.15s'
-                        }}
-                      >
-                        {starVal} ★
-                      </button>
-                    ))}
-                  </div>
-                  <span style={{ fontSize: '0.72rem', color: '#fbbf24', fontWeight: '800', marginTop: '4px', display: 'block' }}>
-                    {'⭐'.repeat(Number(salesFeedbackForm.rating))} ({salesFeedbackForm.rating}/5 Stars)
-                  </span>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
-                    Customer Satisfaction Level *
-                  </label>
-                  <select 
-                    value={salesFeedbackForm.satisfaction} 
-                    onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, satisfaction: e.target.value })} 
-                    style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem' }}
-                  >
-                    <option value="😍 Highly Satisfied (Ready for Booking)">😍 Highly Satisfied (Ready for Booking)</option>
-                    <option value="🙂 Moderately Interested (Comparing Options)">🙂 Moderately Interested (Comparing Options)</option>
-                    <option value="😐 Neutral / Follow-up Needed">😐 Neutral / Follow-up Needed</option>
-                    <option value="😕 Not Satisfied (Requires Alternative)">😕 Not Satisfied (Requires Alternative)</option>
-                    <option value="❌ Rejected Property">❌ Rejected Property</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* ROW 4: BUYER INTENT & ASSIGNED EXECUTIVE */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
-                    🎯 Buyer Intent Status *
-                  </label>
-                  <select 
-                    value={salesFeedbackForm.buyer_intent} 
-                    onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, buyer_intent: e.target.value })} 
-                    style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: salesFeedbackForm.buyer_intent.includes('HOT') ? '#22c55e' : '#fbbf24', fontWeight: '900', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem' }}
-                  >
-                    <option value="🔥 HOT - Booking Lead">🔥 HOT - Ready for Booking / Token</option>
-                    <option value="⚡ WARM - Comparing Options">⚡ WARM - Comparing with Other Options</option>
-                    <option value="⚡ WARM - Needs Alternative">⚡ WARM - Needs Alternative Property</option>
-                    <option value="❄️ COLD - Not Interested">❄️ COLD - Not Interested / Budget Mismatch</option>
-                    <option value="❄️ COLD - Rejected">❄️ COLD - Disliked Location / Floor</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
-                    👤 Assigned Sales Executive
-                  </label>
-                  {(() => {
-                    const allExecs = (dynamicSalesExecutives && dynamicSalesExecutives.length > 0)
-                      ? dynamicSalesExecutives
-                      : (users || []).map((u: any) => ({
-                          id: u.id || u.username,
-                          name: (u.full_name || u.name || u.username || '').replace(/\(.*\)/, '').trim(),
-                          designation: u.designation || u.role
-                        }));
-
-                    const matchedExec = allExecs.find((u: any) => 
-                      u.name?.toLowerCase().trim() === (salesFeedbackForm.exec || '').toLowerCase().trim()
-                    );
-                    const selectedVal = matchedExec ? matchedExec.name : salesFeedbackForm.exec;
-
-                    return (
-                      <select 
-                        value={selectedVal} 
-                        onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, exec: e.target.value })} 
-                        style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem', fontWeight: '700', outline: 'none', cursor: 'pointer' }}
-                      >
-                        <option value="" disabled>-- Select Assigned Executive --</option>
-                        {selectedVal && !matchedExec && (
-                          <option value={selectedVal}>{selectedVal}</option>
-                        )}
-                        {allExecs.map((u: any) => {
-                          const displayName = u.name;
-                          const desig = u.designation ? ` (${u.designation})` : '';
-                          return (
-                            <option key={u.id || displayName} value={displayName}>
-                              {displayName}{desig}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    );
-                  })()}
-                </div>
-              </div>
-
-              {/* ROW 5: OBJECTION / FEEDBACK DETAILS */}
-              <div>
-                <label style={{ fontSize: '0.75rem', color: '#fbbf24', fontWeight: '900', display: 'block', marginBottom: '4px' }}>
-                  💬 Sales Person Feedback & Customer Objection Details *
-                </label>
-                <textarea 
-                  rows={3} 
-                  value={salesFeedbackForm.reason} 
-                  onChange={(e) => setSalesFeedbackForm({ ...salesFeedbackForm, reason: e.target.value })} 
-                  placeholder="Describe customer feedback, budget gap (e.g. Over budget by ₹5L), preferred facing, amenities preference, or why they liked/disliked the property..." 
-                  style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '10px 12px', borderRadius: '6px', fontSize: '0.85rem' }} 
-                  required 
-                />
-              </div>
-
-              {/* MODAL FOOTER */}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '14px' }}>
-                <button 
-                  type="button" 
-                  onClick={() => setShowLogSalesFeedbackModal(false)} 
-                  style={{ background: '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '10px 20px', borderRadius: '8px', fontWeight: '800', cursor: 'pointer', fontSize: '0.85rem' }}
-                >
-                  Cancel
-                </button>
-                <button 
-                  type="submit" 
-                  style={{ background: 'linear-gradient(135deg, #fbbf24 0%, #d97706 100%)', color: '#0f172a', border: 'none', padding: '10px 24px', borderRadius: '8px', fontWeight: '900', cursor: 'pointer', fontSize: '0.88rem', display: 'flex', alignItems: 'center', gap: '6px' }}
-                >
-                  💾 Save 5-Star Feedback
-                </button>
-              </div>
-
-            </form>
-          </div>
-        </div>
-      )}
-
       {showNewBookingModal && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.75)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, padding: windowWidth <= 640 ? '8px' : '20px' }}>
-          <div className="custom-modal-scrollbar" style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #38bdf8', borderRadius: '16px', width: windowWidth <= 640 ? '98vw' : windowWidth <= 1024 ? '95vw' : '650px', maxWidth: '96vw', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', padding: windowWidth <= 640 ? '14px' : '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '12px' }}>
-              <div>
-                <h3 style={{ fontSize: windowWidth <= 640 ? '1.05rem' : '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  🏢 Register New Property Unit Booking & Lock Token Advance
-                </h3>
-                <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8' }}>Generate official booking code, record advance token payment, and lock unit in inventory board.</p>
+        <>
+          {isNewBookingModalMinimized && (
+            <div
+              style={{
+                position: 'fixed',
+                bottom: '20px',
+                right: '20px',
+                zIndex: 10050,
+                background: isLight ? '#ffffff' : '#0f172a',
+                border: '2px solid #38bdf8',
+                borderRadius: '12px',
+                padding: '10px 14px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '12px',
+                boxShadow: '0 10px 30px rgba(0, 0, 0, 0.45)',
+                maxWidth: '420px'
+              }}
+            >
+              <span style={{ fontSize: '1.2rem' }}>🏢</span>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: '0.74rem', fontWeight: '900', color: '#38bdf8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  REGISTER UNIT BOOKING (MINIMIZED)
+                </div>
+                <div style={{ fontSize: '0.78rem', fontWeight: '700', color: isLight ? '#0f172a' : '#ffffff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {newBookingForm.customer_name || 'New Booking'}{newBookingForm.project_name ? ` · ${newBookingForm.project_name}` : ''}
+                </div>
               </div>
-              <button onClick={() => setShowNewBookingModal(false)} style={{ background: 'transparent', border: 'none', color: isLight ? '#64748b' : '#94a3b8', fontSize: '1.2rem', cursor: 'pointer', fontWeight: '900' }}>✕</button>
+              <button
+                type="button"
+                onClick={() => setIsNewBookingModalMinimized(false)}
+                style={{
+                  background: '#0284c7',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '6px',
+                  padding: '5px 10px',
+                  fontSize: '0.74rem',
+                  fontWeight: '900',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                🔼 Expand
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNewBookingModal(false);
+                  setIsNewBookingModalMinimized(false);
+                }}
+                style={{ background: 'transparent', border: 'none', color: '#94a3b8', fontSize: '1rem', cursor: 'pointer', fontWeight: '900', flexShrink: 0 }}
+              >
+                ✕
+              </button>
             </div>
+          )}
+
+          <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.75)', backdropFilter: 'blur(6px)', display: isNewBookingModalMinimized ? 'none' : 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, padding: windowWidth <= 640 ? '8px' : '20px' }}>
+            <div className="custom-modal-scrollbar" style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #38bdf8', borderRadius: '16px', width: windowWidth <= 640 ? '98vw' : windowWidth <= 1024 ? '95vw' : '650px', maxWidth: '96vw', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', padding: windowWidth <= 640 ? '14px' : '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '12px', gap: '12px' }}>
+                <div>
+                  <h3 style={{ fontSize: windowWidth <= 640 ? '1.05rem' : '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    🏢 Register New Property Unit Booking & Lock Token Advance
+                  </h3>
+                  <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8' }}>Generate official booking code, record advance token payment, and lock unit in inventory board.</p>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    title="Minimize container"
+                    onClick={() => setIsNewBookingModalMinimized(true)}
+                    style={{
+                      background: isLight ? '#f1f5f9' : '#0f172a',
+                      border: isLight ? '1px solid #cbd5e1' : '1px solid #475569',
+                      color: isLight ? '#334155' : '#e2e8f0',
+                      borderRadius: '6px',
+                      padding: '5px 10px',
+                      fontSize: '0.75rem',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px'
+                    }}
+                  >
+                    ➖ Minimize
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNewBookingModal(false);
+                      setIsNewBookingModalMinimized(false);
+                    }}
+                    style={{ background: 'transparent', border: 'none', color: isLight ? '#64748b' : '#94a3b8', fontSize: '1.2rem', cursor: 'pointer', fontWeight: '900' }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
 
             <form onSubmit={async (e) => {
               e.preventDefault();
@@ -17460,12 +17447,13 @@ export default function App() {
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '12px', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '12px' }}>
-                <button type="button" onClick={() => setShowNewBookingModal(false)} style={{ background: '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '6px', fontWeight: '800', cursor: 'pointer' }}>Cancel</button>
+                <button type="button" onClick={() => { setShowNewBookingModal(false); setIsNewBookingModalMinimized(false); }} style={{ background: '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '6px', fontWeight: '800', cursor: 'pointer' }}>Cancel</button>
                 <button type="submit" style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '8px 18px', borderRadius: '6px', fontWeight: '900', cursor: 'pointer' }}>✓ Register Booking & Lock Unit</button>
               </div>
             </form>
           </div>
         </div>
+        </>
       )}
 
       {/* MODAL: ALLOTMENT LETTER & TOKEN RECEIPT PRINT MODAL */}
@@ -18021,52 +18009,54 @@ export default function App() {
                   </span>
                 </div>
 
-                {/* QUICK SELECT STOCK INVENTORY DROPDOWN */}
+                {/* QUICK SELECT STOCK INVENTORY SEARCHABLE DROPDOWN */}
                 <div>
                   <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
-                    ⚡ Auto-Fetch from Stock Inventory Vault (Select Property Code / Title):
+                    ⚡ Auto-Fetch from Stock Inventory Vault (Search & Select Property Code / Title):
                   </label>
-                  <select
+                  <SearchablePropertySelect
+                    properties={properties}
                     value={createInvoiceForm.property_code || ''}
-                    onChange={(e) => {
-                      const pCode = e.target.value;
-                      const prop = properties.find(p => p.property_code === pCode || p.id === pCode);
-                      if (prop) {
-                        const numPrice = typeof prop.final_price === 'number' ? prop.final_price : (parseInt(String(prop.final_price).replace(/[^0-9]/g, '')) || 8400000);
-                        const computedFlatPrice = Math.round(numPrice * 0.95);
-                        const computedParkPrice = Math.round(numPrice * 0.05);
-                        const computedAgreementVal = computedFlatPrice + computedParkPrice;
-                        const isDev = createInvoiceForm.invoice_category === 'DEVELOPER';
-                        const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
-                        const computedTaxableVal = Math.round(computedAgreementVal * (brokPct / 100));
-
+                    isLight={isLight}
+                    onSelectProperty={(prop) => {
+                      if (!prop) {
                         setCreateInvoiceForm({
                           ...createInvoiceForm,
-                          property_code: prop.property_code,
-                          property_title: prop.title || `${prop.property_code} Residence`,
-                          developer_name: prop.developer || prop.builder || '',
-                          developer_gstin: prop.developer_gstin || '',
-                          property_locality: prop.locality || '',
-                          property_configuration: prop.configuration || '',
-                          flat_price: String(computedFlatPrice),
-                          parking_price: String(computedParkPrice),
-                          agreement_value: String(computedAgreementVal),
-                          taxable_value: String(computedTaxableVal),
-                          particulars: isDev 
-                            ? `2.0% Channel Partner Success Fee / Brokerage for ${prop.title} [Code: ${prop.property_code}]` 
-                            : `Property Consultation & Processing Charges for ${prop.title} [Code: ${prop.property_code}]`
+                          property_code: '',
+                          property_title: '',
+                          developer_name: '',
+                          developer_gstin: '',
+                          property_locality: '',
+                          property_configuration: ''
                         });
+                        return;
                       }
+                      const numPrice = typeof prop.final_price === 'number' ? prop.final_price : (parseInt(String(prop.final_price).replace(/[^0-9]/g, '')) || 8400000);
+                      const computedFlatPrice = Math.round(numPrice * 0.95);
+                      const computedParkPrice = Math.round(numPrice * 0.05);
+                      const computedAgreementVal = computedFlatPrice + computedParkPrice;
+                      const isDev = createInvoiceForm.invoice_category === 'DEVELOPER';
+                      const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                      const computedTaxableVal = Math.round(computedAgreementVal * (brokPct / 100));
+
+                      setCreateInvoiceForm({
+                        ...createInvoiceForm,
+                        property_code: prop.property_code,
+                        property_title: prop.title || `${prop.property_code} Residence`,
+                        developer_name: prop.developer || prop.builder || '',
+                        developer_gstin: prop.developer_gstin || '',
+                        property_locality: prop.locality || '',
+                        property_configuration: prop.configuration || '',
+                        flat_price: String(computedFlatPrice),
+                        parking_price: String(computedParkPrice),
+                        agreement_value: String(computedAgreementVal),
+                        taxable_value: String(computedTaxableVal),
+                        particulars: isDev
+                          ? `2.0% Channel Partner Success Fee / Brokerage for ${prop.title} [Code: ${prop.property_code}]`
+                          : `Property Consultation & Processing Charges for ${prop.title} [Code: ${prop.property_code}]`
+                      });
                     }}
-                    style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #22c55e', color: '#4ade80', padding: '7px 10px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '800' }}
-                  >
-                    <option value="">-- Choose Stock Inventory Tracking Code --</option>
-                    {properties.map((p, idx) => (
-                      <option key={idx} value={p.property_code}>
-                        🏢 {p.property_code} — {p.title} ({p.locality}) | Price: {p.final_price}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
 
                 {/* GRID ROW 1: PROPERTY CODE (LIVE MATCH), TITLE, DEVELOPER */}
@@ -18155,37 +18145,38 @@ export default function App() {
                   </span>
                 </div>
 
-                  {/* QUICK SELECT EXISTING CUSTOMER DROPDOWN */}
+                  {/* QUICK SELECT EXISTING CUSTOMER SEARCHABLE DROPDOWN */}
                   <div>
                     <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>⚡ Auto-Fill from Customer Master Vault (Select Customer ID / Name):</label>
-                    <select
+                    <SearchableCustomerSelect
+                      customers={customers}
                       value={createInvoiceForm.customer_number || ''}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (!val) return;
-                        const selected = customers.find(c => c.customer_number === val || c.name === val || c.id === val);
-                        if (selected) {
+                      isLight={isLight}
+                      placeholder="-- Choose Customer to Auto-Populate Details --"
+                      onSelectCustomer={(selected) => {
+                        if (!selected) {
                           setCreateInvoiceForm({
                             ...createInvoiceForm,
-                            customer_name: selected.name || selected.customer_name || createInvoiceForm.customer_name,
-                            customer_number: selected.customer_number || selected.id || '',
-                            customer_mobile: selected.mobile || selected.phone || createInvoiceForm.customer_mobile,
-                            customer_email: selected.email || `${(selected.name || 'customer').toLowerCase().replace(/[^a-z0-9]/g, '.')}@gmail.com`,
-                            customer_address: selected.address || (selected.preferred_location ? `Plot 42, ${selected.preferred_location}, Hyderabad - 500033` : 'Flat 402, Jubilee Hills, Hyderabad - 500033'),
-                            place_of_supply: selected.state || '36 - Telangana',
-                            customer_gstin_pan: selected.gstin || selected.pan || '36ABCDE1234F1Z5'
+                            customer_name: '',
+                            customer_number: '',
+                            customer_mobile: '',
+                            customer_email: '',
+                            customer_address: ''
                           });
+                          return;
                         }
+                        setCreateInvoiceForm({
+                          ...createInvoiceForm,
+                          customer_name: selected.name || selected.customer_name || selected.customerName || createInvoiceForm.customer_name,
+                          customer_number: selected.customer_number || selected.customerNumber || selected.id || '',
+                          customer_mobile: selected.mobile || selected.phone || selected.customer_mobile || createInvoiceForm.customer_mobile,
+                          customer_email: selected.email || `${(selected.name || selected.customer_name || 'customer').toLowerCase().replace(/[^a-z0-9]/g, '.')}@gmail.com`,
+                          customer_address: selected.address || (selected.preferred_location ? `Plot 42, ${selected.preferred_location}, Hyderabad - 500033` : 'Flat 402, Jubilee Hills, Hyderabad - 500033'),
+                          place_of_supply: selected.state || '36 - Telangana',
+                          customer_gstin_pan: selected.gstin || selected.pan || '36ABCDE1234F1Z5'
+                        });
                       }}
-                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #0284c7', color: '#38bdf8', padding: '7px 10px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '800' }}
-                    >
-                      <option value="">-- Choose Customer to Auto-Populate Details --</option>
-                      {customers.map((c, idx) => (
-                        <option key={idx} value={c.customer_number || c.name}>
-                          🆔 {c.customer_number || ''} — {c.name || c.customer_name} ({c.mobile || c.phone})
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </div>
 
                   {/* GRID ROW 1: ID (LIVE MATCH), NAME, MOBILE */}
@@ -19461,381 +19452,41 @@ export default function App() {
       )}
 
       {/* MODAL: UPDATE CUSTOMER REQUIREMENT ON-THE-SPOT (STEPS 3 TO 7 OF LEAD QUALIFICATION WIZARD) */}
-      {showUpdateRequirementModal && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.85)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100000, padding: '20px' }}>
-          <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #fbbf24', width: '700px', maxHeight: '90vh', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', overflowY: 'auto' }}>
-            
-            {/* MODAL HEADER */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '12px' }}>
-              <div>
-                <span style={{ fontSize: '0.75rem', color: '#fbbf24', fontWeight: '900', letterSpacing: '0.5px' }}>
-                  🚀 FULL LEAD INTAKE REQUIREMENT UPDATE (STEPS 3 TO 7)
-                </span>
-                <h3 style={{ fontSize: '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '2px' }}>
-                  Update Requirement for {showUpdateRequirementModal.customer.custName}
-                </h3>
-                <p style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                  {showUpdateRequirementModal.customer.custCode} • Current Budget: {showUpdateRequirementModal.customer.budget_min || '₹50 Lakhs'} - {showUpdateRequirementModal.customer.budget_max || '₹1.5 Crores'}
-                </p>
-              </div>
-              <X size={22} color="#94a3b8" style={{ cursor: 'pointer' }} onClick={() => setShowUpdateRequirementModal(null)} />
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-
-              {/* STEP 3: PURPOSE & PROPERTY CATEGORY TYPE */}
-              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <span style={{ fontSize: '0.78rem', color: '#38bdf8', fontWeight: '900' }}>📌 STEP 3: Property Purchase Purpose & Category Type</span>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Transaction Purpose *</label>
-                    <select 
-                      value={updateReqForm.purpose} 
-                      onChange={(e) => setUpdateReqForm({ ...updateReqForm, purpose: e.target.value })} 
-                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: '#22c55e', fontWeight: '900', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}
-                    >
-                      <option value="🟢 BUY / OUTRIGHT PURCHASE">🟢 BUY / OUTRIGHT PURCHASE</option>
-                      <option value="🔑 RESIDENTIAL RENT / LEASE">🔑 RESIDENTIAL RENT / LEASE</option>
-                      <option value="🏢 COMMERCIAL LEASE / RENT">🏢 COMMERCIAL LEASE / RENT</option>
-                      <option value="📈 INVESTMENT (Capital Appreciation)">📈 INVESTMENT (Capital Appreciation)</option>
-                      <option value="💰 RENTAL YIELD INVESTOR">💰 RENTAL YIELD INVESTOR</option>
-                    </select>
-                  </div>
-                  <div style={{ gridColumn: 'span 2' }}>
-                    <label style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '6px' }}>
-                      Property Category Type (Multi-Select Allowed - Click Checkboxes to Select Multiple) *
-                    </label>
-                    {(() => {
-                      const allCatOptions = [
-                        "🏢 Flat / Apartment (New / Builder)",
-                        "🔄 Flat / Apartment (Resale)",
-                        "🔑 Flat / Apartment (For Rent)",
-                        "🏙️ Semi Complex (New / Builder)",
-                        "🔄 Semi Complex (Resale)",
-                        "🔑 Semi Complex (For Rent)",
-                        "🏰 Gated Villa (New / Builder)",
-                        "🔄 Gated Villa (Resale)",
-                        "🔑 Gated Villa (For Rent)",
-                        "🏡 Independent House / Bungalow (New / Builder)",
-                        "🔄 Independent House (Resale)",
-                        "🔑 Independent House (For Rent)",
-                        "🏢 Commercial Space (New / Builder)",
-                        "🔄 Commercial Space (Resale)",
-                        "🔑 Commercial Space (For Lease / Rent)",
-                        "🏬 Commercial Shop / Showroom",
-                        "🏢 Commercial Office Space",
-                        "🛌 PG / Co-Living Space (For Rent)",
-                        "📐 Open Plot / Land (New / Builder)",
-                        "📐 Open Plot / Land (Resale)",
-                        "🏭 Industrial Land / Warehouse"
-                      ];
-                      const cleanCatName = (str: string) => str.replace(/^[^\s]+\s*/, '').trim();
-                      const selectedList = (updateReqForm.propertyCategory || '').split(',').map(s => s.trim()).filter(Boolean);
-
-                      const activeCheckedCats = allCatOptions.filter(cat =>
-                        selectedList.some(s => s === cat || cleanCatName(s) === cleanCatName(cat) || cleanCatName(s) === cat)
-                      );
-
-                      return (
-                        <>
-                          <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '8px', padding: '10px', maxHeight: '160px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                            {allCatOptions.map(cat => {
-                              const isChecked = activeCheckedCats.some(c => c === cat || cleanCatName(c) === cleanCatName(cat));
-                              return (
-                                <label key={cat} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.82rem', color: isChecked ? '#38bdf8' : isLight ? '#0f172a' : '#cbd5e1', fontWeight: isChecked ? '800' : '500', cursor: 'pointer', background: isChecked ? 'rgba(56, 189, 248, 0.14)' : 'transparent', padding: '4px 8px', borderRadius: '4px' }}>
-                                  <input
-                                    type="checkbox"
-                                    checked={isChecked}
-                                    onChange={(e) => {
-                                      let updated: string[];
-                                      if (e.target.checked) {
-                                        updated = [...activeCheckedCats.filter(item => item !== cat && cleanCatName(item) !== cleanCatName(cat)), cat];
-                                      } else {
-                                        updated = activeCheckedCats.filter(item => item !== cat && cleanCatName(item) !== cleanCatName(cat));
-                                      }
-                                      setUpdateReqForm({ ...updateReqForm, propertyCategory: updated.join(', ') });
-                                    }}
-                                    style={{ accentColor: '#38bdf8', width: '15px', height: '15px' }}
-                                  />
-                                  <span>{cat}</span>
-                                </label>
-                              );
-                            })}
-                          </div>
-                          {activeCheckedCats.length > 0 && (
-                            <div style={{ fontSize: '0.72rem', color: '#4ade80', fontWeight: '800', marginTop: '4px' }}>
-                              ✓ Selected Categories: {activeCheckedCats.map(c => cleanCatName(c)).join(', ')}
-                            </div>
-                          )}
-                        </>
-                      );
-                    })()}
-                  </div>
-                </div>
-              </div>
-
-              {/* STEP 4: BHK CONFIGURATION, FACING & CONDITION */}
-              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <span style={{ fontSize: '0.78rem', color: '#fbbf24', fontWeight: '900' }}>📐 STEP 4: BHK Configuration, Facing & Possession Status</span>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>BHK Configuration *</label>
-                    <select 
-                      value={updateReqForm.configuration} 
-                      onChange={(e) => setUpdateReqForm({ ...updateReqForm, configuration: e.target.value })} 
-                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: '#fbbf24', fontWeight: '900', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}
-                    >
-                      <option value="1BHK">1BHK</option>
-                      <option value="2BHK">2BHK</option>
-                      <option value="3BHK">3BHK</option>
-                      <option value="4BHK">4BHK</option>
-                      <option value="5BHK Villa">5BHK Villa</option>
-                      <option value="Commercial">Commercial</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Facing Preference</label>
-                    <select 
-                      value={updateReqForm.facing} 
-                      onChange={(e) => setUpdateReqForm({ ...updateReqForm, facing: e.target.value })} 
-                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}
-                    >
-                      <option value="East Facing">East Facing (Poorva)</option>
-                      <option value="North-East Facing">North-East Facing (NE)</option>
-                      <option value="North Facing">North Facing (Uttara)</option>
-                      <option value="West Facing">West Facing (Paschima)</option>
-                      <option value="South Facing">South Facing (Dakshina)</option>
-                      <option value="Any Facing Acceptable">Any Facing Acceptable</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Possession Status</label>
-                    <select 
-                      value={updateReqForm.possessionCondition} 
-                      onChange={(e) => setUpdateReqForm({ ...updateReqForm, possessionCondition: e.target.value })} 
-                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}
-                    >
-                      <option value="Ready to Move">Ready to Move</option>
-                      <option value="Under Construction">Under Construction</option>
-                      <option value="New Launch / Soft Launch">New Launch / Soft Launch</option>
-                      <option value="Resale Property">Resale Property</option>
-                      <option value="Any Condition">Any Possession Status</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* STEP 5: LOCATION & RADIUS */}
-              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <span style={{ fontSize: '0.78rem', color: '#a855f7', fontWeight: '900' }}>📍 STEP 5: Preferred Location Hub & Search Radius</span>
-                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Revised Preferred Area / Localities *</label>
-                    <LocationAutocompleteInput
-                      isLight={isLight}
-                      isMulti={true}
-                      value={updateReqForm.preferredArea || ''}
-                      onChange={(val) => setUpdateReqForm({ ...updateReqForm, preferredArea: val })}
-                      placeholder="e.g. Enter preferred localities / areas"
-                      required={true}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Search Radius</label>
-                    <select 
-                      value={updateReqForm.searchRadius} 
-                      onChange={(e) => setUpdateReqForm({ ...updateReqForm, searchRadius: e.target.value })} 
-                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}
-                    >
-                      <option value="Within 3 KM">Within 3 KM</option>
-                      <option value="Within 5 KM">Within 5 KM</option>
-                      <option value="Within 10 KM">Within 10 KM</option>
-                      <option value="Entire City / Metro Zone">Entire City / Metro Zone</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* STEP 6: BUDGET RANGE & AREA SQFT */}
-              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <span style={{ fontSize: '0.78rem', color: '#4ade80', fontWeight: '900' }}>💰 STEP 6: Budget Range & Built-Up SqFt Area</span>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: '10px' }}>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Revised Budget Min *</label>
-                    <input 
-                      type="text"
-                      value={updateReqForm.budget_min} 
-                      onChange={(e) => setUpdateReqForm({ ...updateReqForm, budget_min: e.target.value })} 
-                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: '#22c55e', fontWeight: '900', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Revised Budget Max *</label>
-                    <input 
-                      type="text"
-                      value={updateReqForm.budget_max} 
-                      onChange={(e) => setUpdateReqForm({ ...updateReqForm, budget_max: e.target.value })} 
-                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: '#22c55e', fontWeight: '900', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Min Area (SqFt)</label>
-                    <input 
-                      type="text"
-                      value={updateReqForm.minAreaSqft} 
-                      onChange={(e) => setUpdateReqForm({ ...updateReqForm, minAreaSqft: e.target.value })} 
-                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Max Area (SqFt)</label>
-                    <input 
-                      type="text"
-                      value={updateReqForm.maxAreaSqft} 
-                      onChange={(e) => setUpdateReqForm({ ...updateReqForm, maxAreaSqft: e.target.value })} 
-                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* STEP 7: TIMELINE & POSSESSION */}
-              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <span style={{ fontSize: '0.78rem', color: '#f59e0b', fontWeight: '900' }}>⏳ STEP 7: Purchase Timeline & Possession Expectation</span>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Decision & Purchase Timeline *</label>
-                  <select 
-                    value={updateReqForm.purchaseTimeline} 
-                    onChange={(e) => setUpdateReqForm({ ...updateReqForm, purchaseTimeline: e.target.value })} 
-                    style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: '#fbbf24', fontWeight: '900', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}
-                  >
-                    <option value="Immediate (Within 15 Days)">Immediate (Within 15 Days)</option>
-                    <option value="Immediate (Within 30 Days)">Immediate (Within 30 Days)</option>
-                    <option value="Within 3 Months">Within 3 Months</option>
-                    <option value="Within 6 Months">Within 6 Months</option>
-                    <option value="Exploring / Long Term (6+ Months)">Exploring / Long Term (6+ Months)</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* OBJECTION REASON & FEEDBACK NOTES */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Primary Objection / Dislike Reason</label>
-                  <select 
-                    value={updateReqForm.dislike_reason} 
-                    onChange={(e) => setUpdateReqForm({ ...updateReqForm, dislike_reason: e.target.value })} 
-                    style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: '#ef4444', fontWeight: '900', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}
-                  >
-                    <option value="Over Budget">Over Budget</option>
-                    <option value="Floor Plan / Layout Issue">Floor Plan / Layout Issue</option>
-                    <option value="High Floor / Facing Preference">High Floor / Facing Preference</option>
-                    <option value="Locality Traffic / Distance">Locality Traffic / Distance</option>
-                    <option value="Builder Preference">Builder Preference</option>
-                  </select>
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Sales Executive Notes / Visit Feedback</label>
-                  <textarea 
-                    rows={2}
-                    value={updateReqForm.remarks} 
-                    onChange={(e) => setUpdateReqForm({ ...updateReqForm, remarks: e.target.value })} 
-                    placeholder="Enter customer specific feedback during site visit..."
-                    style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.82rem' }}
-                  />
-                </div>
-              </div>
-
-              {/* ACTION BUTTONS */}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '14px' }}>
-                <button onClick={() => setShowUpdateRequirementModal(null)} style={{ background: '#334155', color: '#ffffff', border: 'none', padding: '10px 18px', borderRadius: '6px', fontWeight: '800', cursor: 'pointer' }}>Cancel</button>
-                <button 
-                  onClick={() => {
-                    const custInfo = showUpdateRequirementModal.customer || {};
-                    const custName = custInfo.custName || custInfo.customerName || 'Customer';
-                    const custCode = custInfo.custCode || custInfo.customerNumber || '';
-                    const custMobile = custInfo.mobile || custInfo.custMobile || '';
-                    const visitId = custInfo.visitId || '';
-                    const costSheetId = custInfo.costSheetId || '';
-                    const newBudgetStr = `${updateReqForm.budget_min} - ${updateReqForm.budget_max}`;
-
-                    // Generate dedicated Re-Rank Code derived from Visit ID
-                    const rerankCode = visitId.includes('SRM-VS-') ? visitId.replace('SRM-VS-', 'SRM-RRK-') : `SRM-RRK-2026-000${(matchingRequestsQueue?.length || 0) + 88}`;
-                    const targetReqCode = `SRM-REQ-2026-000${(matchingRequestsQueue?.length || 0) + 95}`;
-
-                    // 1. Push dedicated Re-Rank Matching Request into matchingRequestsQueue (without locking to a single propertyCode)
-                    setMatchingRequestsQueue(prev => {
-                      const newMatchingReq = {
-                        requestId: rerankCode,
-                        requirementId: targetReqCode,
-                        requestDate: new Date().toISOString().split('T')[0],
-                        customerName: custName,
-                        customerNumber: custCode,
-                        mobile: custMobile,
-                        customerType: 'RE-RANKED FROM SITE VISIT',
-                        propertyCode: '',
-                        propCode: '',
-                        preferredArea: updateReqForm.preferredArea || 'Barasat / Banamalipur',
-                        configuration: updateReqForm.configuration || '3BHK',
-                        budget: newBudgetStr,
-                        budget_min: updateReqForm.budget_min,
-                        budget_max: updateReqForm.budget_max,
-                        propertyCategory: updateReqForm.propertyCategory || 'Flat / Apartment (New / Builder)',
-                        facing: updateReqForm.facing || 'East Facing (Poorva)',
-                        status: 'RE_RANKED_FROM_VISIT',
-                        matchScore: 92,
-                        assignedExecutive: 'Ramesh Pawar (Field Exec)',
-                        sourceVisitId: visitId,
-                        sourceCostSheetId: costSheetId
-                      };
-                      const filtered = (prev || []).filter(r => r.requestId !== rerankCode && r.customerNumber !== custCode);
-                      return [newMatchingReq, ...filtered];
-                    });
-
-                    // 2. REMOVE visit record from Visit Management so it no longer shows in Visited Projects
-                    setScheduledVisits(prev => (prev || []).filter(v => v.visitId !== visitId && v.costSheetId !== costSheetId));
-                    setVisitPlans(prev => (prev || []).filter(v => v.visitId !== visitId && v.costSheetId !== costSheetId));
-
-                    // 3. Update customer master state
-                    setCustomers(prev => (prev || []).map(c => {
-                      if (c.customer_number === custCode || c.name === custName || c.mobile === custMobile) {
-                        return {
-                          ...c,
-                          budget: newBudgetStr,
-                          budget_min: updateReqForm.budget_min,
-                          budget_max: updateReqForm.budget_max,
-                          preferredArea: updateReqForm.preferredArea,
-                          configuration: updateReqForm.configuration,
-                          facing: updateReqForm.facing,
-                          propertyCategory: updateReqForm.propertyCategory,
-                          notes: `Re-ranked requirement post site visit ${visitId}. Notes: ${updateReqForm.remarks}`
-                        };
-                      }
-                      return c;
-                    }));
-
-                    // 4. Select matching request & switch active workspace to Matching Management -> INBOUND MATCHING REQUESTS SNAPSHOT VAULT
-                    setSelectedMatchingId(rerankCode);
-                    setShowUpdateRequirementModal(null);
-                    setActiveTab('matching_management');
-                    setActiveMatchingSubTab('ai_matching_engine');
-
-                    alert(`⚡ RE-RANK CODE GENERATED: ${rerankCode}!\n\n` +
-                      `Customer: ${custName} (${custCode})\n` +
-                      `Original Visit ID: ${visitId} (${costSheetId})\n` +
-                      `New Budget: ${newBudgetStr}\n` +
-                      `Locality: ${updateReqForm.preferredArea}\n\n` +
-                      `✅ Transferred to Matching Management -> INBOUND MATCHING REQUESTS SNAPSHOT VAULT.\n` +
-                      `❌ Removed from Visit Management Visited Projects Register.`);
-                  }} 
-                  style={{ background: 'linear-gradient(135deg, #22c55e 0%, #16a34a 100%)', color: '#ffffff', border: 'none', padding: '10px 20px', borderRadius: '6px', fontWeight: '900', cursor: 'pointer', boxShadow: '0 4px 12px rgba(34, 197, 94, 0.3)' }}
-                >
-                  💾 Save & Re-Rank AI Matches
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+      {showUpdateRequirementModal && showUpdateRequirementModal.open && (
+        <UpdateRequirementNineStepModal
+          isLight={isLight}
+          customerInfo={showUpdateRequirementModal.customer}
+          customers={customers}
+          setCustomers={setCustomers}
+          leadsList={leadsList}
+          setLeadsList={setLeadsList}
+          matchingRequestsQueue={matchingRequestsQueue}
+          setMatchingRequestsQueue={setMatchingRequestsQueue}
+          individualCostSheets={individualCostSheets}
+          setIndividualCostSheets={setIndividualCostSheets}
+          scheduledVisits={scheduledVisits}
+          setScheduledVisits={setScheduledVisits}
+          visitPlans={visitPlans}
+          setVisitPlans={setVisitPlans}
+          users={users}
+          dynamicSalesExecutives={dynamicSalesExecutives}
+          setSelectedMatchingId={setSelectedMatchingId}
+          setSelectedCust={setSelectedCust}
+          setActiveTab={setActiveTab}
+          setActiveMatchingSubTab={setActiveMatchingSubTab}
+          syncAllToMongoDB={syncAllToMongoDB}
+          onClose={() => setShowUpdateRequirementModal(null)}
+          renderLocalityInput={(val, onChange) => (
+            <LocationAutocompleteInput
+              isLight={isLight}
+              isMulti={true}
+              value={val}
+              onChange={onChange}
+              placeholder="e.g. Madhyamgram, Kolkata"
+              required={true}
+            />
+          )}
+        />
       )}
 
       {/* LEAD INGESTION SUCCESS POPUP MODAL WITH CANCEL BUTTON */}

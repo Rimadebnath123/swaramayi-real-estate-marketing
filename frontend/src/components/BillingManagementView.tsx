@@ -3,6 +3,7 @@ import { CreditCard, Plus, Printer, Calendar, Link, CheckCircle2, Clock, Share2,
 import { PaginationControls, getPaginationSlice } from './PaginationControls';
 import { SearchablePropertySelect } from './SearchablePropertySelect';
 import { SearchableCustomerSelect } from './SearchableCustomerSelect';
+import { getProperPropertyLocation } from '../utils/googleMapsLoader';
 
 interface BillingManagementViewProps {
   isLight: boolean;
@@ -909,19 +910,17 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                             const custName = i.customer_name || matchedCust?.name || matchedCust?.customer_name || matchedCust?.customerName || 'Valued Customer';
                             const custNum = i.customer_number || matchedCust?.customer_number || matchedCust?.customerNumber || matchedCust?.id || '';
                             const custMobile = i.customer_mobile || matchedCust?.mobile || matchedCust?.phone || '';
-                            const custEmail = (i.customer_email && !i.customer_email.includes('customcr') && i.customer_email !== 'customer@gmail.com')
+                            const custEmail = (i.customer_email && !i.customer_email.includes('customcr') && i.customer_email !== 'customer@gmail.com' && i.customer_email !== 'customer@example.com')
                               ? i.customer_email
-                              : (matchedCust?.email || '');
+                              : ((matchedCust?.email && matchedCust.email !== 'customer@example.com') ? matchedCust.email : '');
 
-                            const propLocality = (i.property_locality && i.property_locality !== 'Kondapur, Hyderabad')
-                              ? i.property_locality
-                              : (matchedProp?.locality || matchedProp?.location || 'Barasat, Kolkata');
+                            const propLocality = getProperPropertyLocation(matchedProp, i.property_locality);
                             const custAddress = (i.customer_address && !i.customer_address.includes('Jubilee Hills'))
                               ? i.customer_address
                               : (matchedCust?.address || matchedCust?.full_address || matchedProp?.full_address || `${propLocality}, West Bengal - 700124`);
-                            const placeOfSupply = (i.place_of_supply && i.place_of_supply !== '36 - Telangana')
+                            const placeOfSupply = (i.place_of_supply && i.place_of_supply !== '36 - Telangana' && i.place_of_supply !== '19 - West Bengal')
                               ? i.place_of_supply
-                              : (matchedCust?.place_of_supply || (propLocality.toLowerCase().includes('kolkata') || propLocality.toLowerCase().includes('barasat') || (i.property_title && i.property_title.toLowerCase().includes('kolkata')) ? '19 - West Bengal' : '19 - West Bengal'));
+                              : (matchedCust?.place_of_supply || 'West Bengal');
                             const propConfig = (i.property_configuration && i.property_configuration !== '3 BHK Luxury Apartment')
                               ? i.property_configuration
                               : (matchedProp?.configuration || matchedProp?.type || '2BHK');
@@ -953,15 +952,15 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                               developer_mobile: i.developer_mobile || '',
                               developer_email: i.developer_email || '',
                               developer_address: i.developer_address || matchedProp?.developer_address || '',
-                              developer_place_of_supply: i.developer_place_of_supply || '19 - West Bengal',
+                              developer_place_of_supply: (i.developer_place_of_supply && i.developer_place_of_supply !== '19 - West Bengal' && i.developer_place_of_supply !== '36 - Telangana') ? i.developer_place_of_supply : 'West Bengal',
                               property_locality: propLocality,
                               property_configuration: propConfig,
                               customer_number: custNum,
                               customer_name: custName,
                               customer_mobile: custMobile,
                               customer_email: custEmail,
-                              place_of_supply: placeOfSupply,
-                              customer_gstin_pan: i.customer_gstin_pan || matchedCust?.gstin || matchedCust?.pan || '',
+                              place_of_supply: placeOfSupply || 'West Bengal',
+                              customer_gstin_pan: (i.customer_gstin_pan && i.customer_gstin_pan !== '36ABCDE1234F1Z5') ? i.customer_gstin_pan : (matchedCust?.gstin || matchedCust?.pan || ''),
                               customer_address: custAddress,
                               particulars: i.particulars || (isDev ? '2.0% Channel Partner Success Fee / Brokerage' : 'Property Consultation & Processing Charges'),
                               flat_price: String(flatVal),
@@ -987,7 +986,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                               company_rera_no: i.company_rera_no || 'WBRERA/A/NOR/2025/000737',
                               company_email: i.company_email || 'avishek@swaramayi.info',
                               company_mobile: i.company_mobile || '+91 88021 30791',
-                              company_website: i.company_website || 'https://www.swaramayi.com',
+                              company_website: (!i.company_website || i.company_website.includes('swaramayi.com') || i.company_website.includes('www.swaramayi.info')) ? 'https://web.swaramayi.info' : i.company_website,
                               payment_status: i.payment_status || 'UNPAID_PENDING',
                               payment_mode: i.payment_mode || '',
                               payment_ref: i.payment_ref || '',
@@ -1704,7 +1703,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                         property_title: prop.title || `${prop.property_code} Residence`,
                         developer_name: prop.developer || prop.builder || '',
                         developer_gstin: prop.developer_gstin || '',
-                        property_locality: prop.locality || prop.location || '',
+                        property_locality: getProperPropertyLocation(prop),
                         property_configuration: prop.configuration || prop.type || '',
                         flat_price: String(computedFlatPrice),
                         parking_price: String(computedParkPrice),
@@ -1746,7 +1745,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                             property_title: matched.title || `${val} Residence`,
                             developer_name: matched.developer || matched.builder || '',
                             developer_gstin: matched.developer_gstin || '',
-                            property_locality: matched.locality || matched.location || '',
+                            property_locality: getProperPropertyLocation(matched),
                             property_configuration: matched.configuration || matched.type || '',
                             flat_price: String(fPrice),
                             parking_price: String(pPrice),
@@ -1829,10 +1828,10 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                         customer_name: selected.name || selected.customer_name || selected.customerName || editInvoiceForm.customer_name,
                         customer_number: selected.customer_number || selected.customerNumber || selected.id || '',
                         customer_mobile: selected.mobile || selected.phone || selected.customer_mobile || editInvoiceForm.customer_mobile,
-                        customer_email: selected.email || `${(selected.name || selected.customer_name || 'customer').toLowerCase().replace(/[^a-z0-9]/g, '.')}@gmail.com`,
-                        customer_address: selected.address || selected.full_address || (selected.preferredArea ? `Jessore Road, ${selected.preferredArea}, West Bengal - 700124` : 'Jessore Road, Barasat, Kolkata, West Bengal - 700124'),
-                        place_of_supply: selected.state || selected.place_of_supply || '19 - West Bengal',
-                        customer_gstin_pan: selected.gstin || selected.pan || '19ABCDE1234F1Z5'
+                        customer_email: (selected.email && selected.email !== 'customer@example.com') ? selected.email : '',
+                        customer_address: selected.address || selected.full_address || selected.preferred_location || '',
+                        place_of_supply: selected.place_of_supply || selected.state || 'West Bengal',
+                        customer_gstin_pan: selected.gstin || selected.pan || ''
                       });
                     }}
                   />
@@ -1858,10 +1857,10 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                             customer_number: val,
                             customer_name: matched.name || matched.customer_name || matched.customerName || editInvoiceForm.customer_name,
                             customer_mobile: matched.mobile || matched.phone || editInvoiceForm.customer_mobile,
-                            customer_email: matched.email || `${(matched.name || 'customer').toLowerCase().replace(/[^a-z0-9]/g, '.')}@gmail.com`,
-                            customer_address: matched.address || matched.full_address || (matched.preferredArea ? `Jessore Road, ${matched.preferredArea}, West Bengal - 700124` : 'Jessore Road, Barasat, Kolkata, West Bengal - 700124'),
-                            place_of_supply: matched.state || matched.place_of_supply || (matched.preferredArea?.includes('Kolkata') || matched.preferredArea?.includes('Barasat') ? '19 - West Bengal' : '19 - West Bengal'),
-                            customer_gstin_pan: matched.gstin || matched.pan || '19ABCDE1234F1Z5'
+                            customer_email: (matched.email && matched.email !== 'customer@example.com') ? matched.email : '',
+                            customer_address: matched.address || matched.full_address || matched.preferred_location || '',
+                            place_of_supply: matched.place_of_supply || matched.state || 'West Bengal',
+                            customer_gstin_pan: matched.gstin || matched.pan || ''
                           });
                         } else {
                           setEditInvoiceForm({ ...editInvoiceForm, customer_number: val });
@@ -1888,17 +1887,17 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
                   <div>
                     <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Customer Email *</label>
-                    <input type="email" value={editInvoiceForm.customer_email || ''} onChange={(e) => setEditInvoiceForm({ ...editInvoiceForm, customer_email: e.target.value })} placeholder="customer@gmail.com" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
+                    <input type="email" value={editInvoiceForm.customer_email || ''} onChange={(e) => setEditInvoiceForm({ ...editInvoiceForm, customer_email: e.target.value })} placeholder="Leave blank for N/A or enter email" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
                   </div>
 
                   <div>
                     <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Place of Supply (State) *</label>
-                    <input type="text" value={editInvoiceForm.place_of_supply || ''} onChange={(e) => setEditInvoiceForm({ ...editInvoiceForm, place_of_supply: e.target.value })} placeholder="19 - West Bengal" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
+                    <input type="text" value={editInvoiceForm.place_of_supply || 'West Bengal'} onChange={(e) => setEditInvoiceForm({ ...editInvoiceForm, place_of_supply: e.target.value })} placeholder="West Bengal" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
                   </div>
 
                   <div>
                     <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>GSTIN / PAN (Optional)</label>
-                    <input type="text" value={editInvoiceForm.customer_gstin_pan || ''} onChange={(e) => setEditInvoiceForm({ ...editInvoiceForm, customer_gstin_pan: e.target.value })} placeholder="19ABCDE1234F1Z5 or PAN" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
+                    <input type="text" value={editInvoiceForm.customer_gstin_pan || ''} onChange={(e) => setEditInvoiceForm({ ...editInvoiceForm, customer_gstin_pan: e.target.value })} placeholder="Leave blank for N/A or enter GSTIN/PAN" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
                   </div>
                 </div>
 
@@ -2035,9 +2034,9 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                       <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>📍 Place of Supply (State) *</label>
                       <input 
                         type="text" 
-                        value={editInvoiceForm.developer_place_of_supply || '19 - West Bengal'} 
+                        value={editInvoiceForm.developer_place_of_supply || 'West Bengal'} 
                         onChange={(e) => setEditInvoiceForm({ ...editInvoiceForm, developer_place_of_supply: e.target.value })} 
-                        placeholder="19 - West Bengal" 
+                        placeholder="West Bengal" 
                         style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} 
                       />
                     </div>
@@ -2428,9 +2427,9 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                         <input 
                           type="text" 
                           disabled={!isUserSuperAdmin}
-                          value={editInvoiceForm.company_email || 'billing@swaramayi.com'} 
+                          value={editInvoiceForm.company_email || 'avishek@swaramayi.info'} 
                           onChange={(e) => isUserSuperAdmin && setEditInvoiceForm({ ...editInvoiceForm, company_email: e.target.value })} 
-                          placeholder="billing@swaramayi.com" 
+                          placeholder="avishek@swaramayi.info" 
                           style={{ width: '100%', background: !isUserSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', cursor: !isUserSuperAdmin ? 'not-allowed' : 'text', opacity: !isUserSuperAdmin ? 0.75 : 1 }} 
                         />
                       </div>
@@ -2452,9 +2451,9 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                         <input 
                           type="text" 
                           disabled={!isUserSuperAdmin}
-                          value={editInvoiceForm.company_website || 'https://www.swaramayi.com'} 
+                          value={editInvoiceForm.company_website || 'https://web.swaramayi.info'} 
                           onChange={(e) => isUserSuperAdmin && setEditInvoiceForm({ ...editInvoiceForm, company_website: e.target.value })} 
-                          placeholder="https://www.swaramayi.com" 
+                          placeholder="https://web.swaramayi.info" 
                           style={{ width: '100%', background: !isUserSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', cursor: !isUserSuperAdmin ? 'not-allowed' : 'text', opacity: !isUserSuperAdmin ? 0.75 : 1 }} 
                         />
                       </div>

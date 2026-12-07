@@ -30,7 +30,7 @@ interface VisitManagementViewProps {
   scheduledVisits: any[];
   properties: any[];
   projectVisitAgreements: any[];
-  handleMarkVisitDoneAndNotifyDeveloper: (v: any) => void;
+  handleMarkVisitDoneAndNotifyDeveloper: (v: any, stopItem?: any, stopIndex?: number) => void;
   setShowPvaDocumentModal: (val: any) => void;
   setShowPvaVerificationModal: (val: any) => void;
   leadsList: any[];
@@ -2177,9 +2177,14 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                             {currentPlan.pickupAddress && currentPlan.pickupAddress.trim() && !currentPlan.pickupAddress.includes('Barasat Banamalipur') ? currentPlan.pickupAddress : (currentIsSelfDriving ? 'Direct Arrival at Project Site (Self Driving)' : 'Direct Pickup at Location')}
                           </p>
                           <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8' }}>Mode: {currentPlan.transport || (currentIsSelfDriving ? '🏎️ Self Driving / Direct Arrival' : '🚕 Cab Pick & Drop')}</span>
-                          {currentPlan.pickupAddress && currentPlan.pickupAddress.trim() && !currentPlan.pickupAddress.includes('Barasat Banamalipur') && (
+                          {currentPlan.pickupAddress && currentPlan.pickupAddress.trim() && !currentPlan.pickupAddress.includes('Barasat Banamalipur') && (() => {
+                            const pLat = parseFloat(String(currentPlan.pickupLat || '').replace(/[^0-9.-]/g, ''));
+                            const pLng = parseFloat(String(currentPlan.pickupLng || '').replace(/[^0-9.-]/g, ''));
+                            const hasExactPick = !isNaN(pLat) && !isNaN(pLng) && !(Math.abs(pLat - 22.7205) < 0.0001 && Math.abs(pLng - 88.485) < 0.0001);
+                            const q = hasExactPick ? `${pLat},${pLng}` : currentPlan.pickupAddress;
+                            return (
                             <a 
-                              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(currentPlan.pickupAddress)}`}
+                              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`}
                               target="_blank" 
                               rel="noopener noreferrer"
                               style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '6px', background: 'rgba(34, 197, 94, 0.15)', color: '#22c55e', border: '1px solid #22c55e', padding: '4px 10px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: '800', textDecoration: 'none', width: 'fit-content' }}
@@ -2187,19 +2192,25 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                             >
                               📍 View Red Pin Pointer
                             </a>
-                          )}
+                            );
+                          })()}
                         </div>
 
                         {/* 2. PROJECT SITE ADDRESSES */}
                         <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #0284c7', borderRadius: '10px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                           <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontWeight: '900' }}>🏢 2. PROJECT SITE LOCATION(S) ({totalStops} STOPS)</span>
-                          {(currentPlan.stops || []).map((s: any, sIdx: number) => (
+                          {(currentPlan.stops || []).map((s: any, sIdx: number) => {
+                            const sLat = parseFloat(String(s.latitude || '').replace(/[^0-9.-]/g, ''));
+                            const sLng = parseFloat(String(s.longitude || '').replace(/[^0-9.-]/g, ''));
+                            const hasExactStop = !isNaN(sLat) && !isNaN(sLng) && !(Math.abs(sLat - 22.722361) < 0.0001 && Math.abs(sLng - 88.493403) < 0.0001);
+                            const stopQ = hasExactStop ? `${sLat},${sLng}` : (s.address || s.propertyTitle || s.locality || 'Barasat West Bengal');
+                            return (
                             <div key={sIdx} style={{ display: 'flex', flexDirection: 'column', gap: '2px', borderBottom: sIdx < totalStops - 1 ? '1px dashed #334155' : 'none', paddingBottom: sIdx < totalStops - 1 ? '6px' : '0' }}>
                               <p style={{ fontSize: '0.78rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>
                                 Stop {sIdx + 1}: <strong>{s.propertyTitle}</strong> <span style={{ fontSize: '0.72rem', fontWeight: 'normal', color: isLight ? '#64748b' : '#94a3b8' }}>({s.address || s.locality || 'Barasat Site'})</span>
                               </p>
                               <a 
-                                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(s.address || s.propertyTitle || s.locality || 'Barasat West Bengal')}`}
+                                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(stopQ)}`}
                                 target="_blank" 
                                 rel="noopener noreferrer"
                                 style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '2px', background: 'rgba(2, 132, 199, 0.15)', color: '#38bdf8', border: '1px solid #0284c7', padding: '2px 8px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: '800', textDecoration: 'none', width: 'fit-content' }}
@@ -2208,7 +2219,8 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                                 📍 View Red Pin Pointer
                               </a>
                             </div>
-                          ))}
+                            );
+                          })}
                         </div>
 
                         {/* 3. DROP ADDRESS */}
@@ -2218,9 +2230,14 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                             {currentPlan.dropAddress && currentPlan.dropAddress.trim() && !currentPlan.dropAddress.includes('Barasat Chapadali') ? currentPlan.dropAddress : (currentIsSelfDriving ? 'Direct Departure from Project Site' : 'Direct Drop at Location')}
                           </p>
                           <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8' }}>{currentIsSelfDriving ? 'Self-Arranged Travel (No Drop Required)' : 'Destination End Leg'}</span>
-                          {currentPlan.dropAddress && currentPlan.dropAddress.trim() && !currentPlan.dropAddress.includes('Barasat Chapadali') && (
+                          {currentPlan.dropAddress && currentPlan.dropAddress.trim() && !currentPlan.dropAddress.includes('Barasat Chapadali') && (() => {
+                            const dLat = parseFloat(String(currentPlan.dropLat || '').replace(/[^0-9.-]/g, ''));
+                            const dLng = parseFloat(String(currentPlan.dropLng || '').replace(/[^0-9.-]/g, ''));
+                            const hasExactDrop = !isNaN(dLat) && !isNaN(dLng) && !(Math.abs(dLat - 22.725) < 0.0001 && Math.abs(dLng - 88.498) < 0.0001);
+                            const dq = hasExactDrop ? `${dLat},${dLng}` : currentPlan.dropAddress;
+                            return (
                             <a 
-                              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(currentPlan.dropAddress)}`}
+                              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(dq)}`}
                               target="_blank" 
                               rel="noopener noreferrer"
                               style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '6px', background: 'rgba(239, 68, 68, 0.15)', color: '#f87171', border: '1px solid #ef4444', padding: '4px 10px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: '800', textDecoration: 'none', width: 'fit-content' }}
@@ -2228,7 +2245,8 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                             >
                               📍 View Red Pin Pointer
                             </a>
-                          )}
+                            );
+                          })()}
                         </div>
 
                       </div>
@@ -2616,30 +2634,70 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           >
                             📅 Reschedule & 🏨 Stay
                           </button>
-                          <button
-                            onClick={() => handleMarkVisitDoneAndNotifyDeveloper(v)}
-                            style={{ 
-                              background: v.status === 'COMPLETED' || v.visitDone 
-                                ? 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)' 
-                                : 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)', 
-                              color: '#ffffff', 
-                              border: 'none', 
-                              padding: '4px 8px', 
-                              borderRadius: '4px', 
-                              cursor: 'pointer', 
-                              fontWeight: '900', 
-                              fontSize: '0.72rem', 
-                              display: 'flex', 
-                              alignItems: 'center', 
-                              gap: '3px', 
-                              boxShadow: v.status === 'COMPLETED' || v.visitDone 
-                                ? '0 2px 6px rgba(22, 197, 94, 0.3)' 
-                                : '0 2px 6px rgba(239, 68, 68, 0.4)' 
-                            }}
-                            title="Mark Visit Completed & automatically send WhatsApp confirmation to Developer with Customer Name and 7-digit Customer ID"
-                          >
-                            {v.status === 'COMPLETED' || v.visitDone ? '✅ VISIT DONE (Resend WA)' : '✅ MARK VISIT DONE & WA DEV'}
-                          </button>
+                          {stopsList.length > 1 ? (
+                            stopsList.map((stopItem: any, sIdx: number) => {
+                              const stopNum = stopItem.stopNum || stopItem.stopNo || (sIdx + 1);
+                              const stopDone = Boolean(stopItem.visitDone || stopItem.status === 'VISIT_COMPLETED' || v.status === 'COMPLETED' || v.visitDone);
+                              const stopTitle = stopItem.propertyTitle || cleanPropTitle || `Stop 0${stopNum}`;
+
+                              return (
+                                <button
+                                  key={`done-${sIdx}`}
+                                  onClick={() => handleMarkVisitDoneAndNotifyDeveloper(v, stopItem, sIdx)}
+                                  style={{
+                                    background: stopDone
+                                      ? 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)'
+                                      : 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)',
+                                    color: '#ffffff',
+                                    border: 'none',
+                                    padding: '4px 8px',
+                                    borderRadius: '4px',
+                                    cursor: 'pointer',
+                                    fontWeight: '900',
+                                    fontSize: '0.72rem',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: '3px',
+                                    width: '100%',
+                                    boxShadow: stopDone
+                                      ? '0 2px 6px rgba(22, 197, 94, 0.3)'
+                                      : '0 2px 6px rgba(239, 68, 68, 0.4)'
+                                  }}
+                                  title={`Mark Stop 0${stopNum} (${stopTitle}) Completed & send WhatsApp confirmation to Developer`}
+                                >
+                                  {stopDone
+                                    ? `✅ VISIT DONE (Stop 0${stopNum})`
+                                    : `✅ MARK VISIT DONE & WA DEV (Stop 0${stopNum})`}
+                                </button>
+                              );
+                            })
+                          ) : (
+                            <button
+                              onClick={() => handleMarkVisitDoneAndNotifyDeveloper(v)}
+                              style={{ 
+                                background: v.status === 'COMPLETED' || v.visitDone 
+                                  ? 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)' 
+                                  : 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)', 
+                                color: '#ffffff', 
+                                border: 'none', 
+                                padding: '4px 8px', 
+                                borderRadius: '4px', 
+                                cursor: 'pointer', 
+                                fontWeight: '900', 
+                                fontSize: '0.72rem', 
+                                display: 'flex', 
+                                alignItems: 'center', 
+                                gap: '3px', 
+                                boxShadow: v.status === 'COMPLETED' || v.visitDone 
+                                  ? '0 2px 6px rgba(22, 197, 94, 0.3)' 
+                                  : '0 2px 6px rgba(239, 68, 68, 0.4)' 
+                              }}
+                              title="Mark Visit Completed & automatically send WhatsApp confirmation to Developer with Customer Name and 7-digit Customer ID"
+                            >
+                              {v.status === 'COMPLETED' || v.visitDone ? '✅ VISIT DONE (Resend WA)' : '✅ MARK VISIT DONE & WA DEV'}
+                            </button>
+                          )}
 
                           {stopsList.length > 1 ? (
                             stopsList.map((stopItem: any, sIdx: number) => {

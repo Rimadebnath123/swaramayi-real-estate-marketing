@@ -67,20 +67,16 @@ export async function login(req: Request, res: Response) {
     return res.status(400).json({ status: 'ERROR', message: 'Email/Username and password are required.' });
   }
 
-  await loadData();
-  let user: any = dbStore.data.users.find((u: any) =>
-    (u.email && String(u.email).trim().toLowerCase() === identifier) ||
-    (u.username && String(u.username).trim().toLowerCase() === identifier) ||
-    (u.id && String(u.id).trim().toLowerCase() === identifier)
-  );
-
-  if (!user && mongoose.connection.readyState === 1) {
+  // Fast single-user lookup directly from MongoDB (avoid blocking login on all 25+ CRM collections)
+  let user: any = null;
+  if (mongoose.connection.readyState === 1) {
     try {
       const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const doc: any = await UserModel.findOne({
         $or: [
           { email: new RegExp(`^${escaped}$`, 'i') },
-          { username: new RegExp(`^${escaped}$`, 'i') }
+          { username: new RegExp(`^${escaped}$`, 'i') },
+          { id: new RegExp(`^${escaped}$`, 'i') }
         ]
       }).lean();
       if (doc) {
@@ -88,6 +84,20 @@ export async function login(req: Request, res: Response) {
       }
     } catch {}
   }
+
+  if (!user) {
+    if (!dbStore.data?.users || dbStore.data.users.length === 0) {
+      dbStore.load();
+    }
+    user = dbStore.data.users.find((u: any) =>
+      (u.email && String(u.email).trim().toLowerCase() === identifier) ||
+      (u.username && String(u.username).trim().toLowerCase() === identifier) ||
+      (u.id && String(u.id).trim().toLowerCase() === identifier)
+    );
+  }
+
+  // Warm up CRM store in background without blocking login response
+  loadData().catch(() => {});
 
   const isSuperAdminAlias = identifier === 'avishek@swaramayi.info' || identifier === 'admin@swaramayi.com';
   if (!user && isSuperAdminAlias) {
@@ -215,19 +225,25 @@ export async function getCurrentSession(req: AuthRequest, res: Response) {
     return res.status(401).json({ status: 'ERROR', message: 'Not authenticated.' });
   }
 
-  await loadData();
-  let user: any = dbStore.data.users.find((u: any) =>
-    (u.id && u.id === req.user?.id) ||
-    (u.email && req.user?.email && String(u.email).trim().toLowerCase() === String(req.user.email).trim().toLowerCase())
-  );
-
-  if (!user && mongoose.connection.readyState === 1) {
+  // Fast single-user lookup directly from MongoDB without blocking on full CRM hydration
+  let user: any = null;
+  if (mongoose.connection.readyState === 1) {
     try {
       const doc = await UserModel.findOne({
         $or: [{ id: req.user.id }, { email: req.user.email }]
       }).lean();
       if (doc) user = doc;
     } catch {}
+  }
+
+  if (!user) {
+    if (!dbStore.data?.users || dbStore.data.users.length === 0) {
+      dbStore.load();
+    }
+    user = dbStore.data.users.find((u: any) =>
+      (u.id && u.id === req.user?.id) ||
+      (u.email && req.user?.email && String(u.email).trim().toLowerCase() === String(req.user.email).trim().toLowerCase())
+    );
   }
 
   if (!user || user.is_active === false || user.is_locked) {

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Zap, Search, X, SearchCode, Eye, FileText, Trash2, ChevronDown } from 'lucide-react';
 import { computeTotalBaseWithOtherCharges } from './ProjectManagementView';
+import { reverseGeocodeCoords } from '../utils/googleMapsLoader';
 
 interface MatchingManagementViewProps {
   isLight: boolean;
@@ -265,6 +266,15 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
     return 'N/A';
   };
 
+  const getFloorDisplay = (p: any): string => {
+    const raw = p?.floor_num ?? p?.floor_number ?? p?.unit_floor ?? p?.floor_no ?? p?.floor;
+    if (raw === undefined || raw === null) return '';
+    const str = String(raw).trim();
+    if (!str || /^n\/?a$/i.test(str)) return '';
+    if (/^\d+$/.test(str)) return `Floor ${str}`;
+    return str;
+  };
+
   // Dynamic property status helper
   const getDynamicPropertyStatus = (p: any) => {
     const isSoldOutByBilling = (invoices || []).some((inv: any) => {
@@ -339,6 +349,46 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
     return true;
   };
 
+  const GEO_CACHE_STORAGE_KEY = 'swaramayi_google_geo_cache_v2';
+  const [resolvedGeoMap, setResolvedGeoMap] = useState<Record<string, { locality: string; fullAddress: string }>>(() => {
+    try {
+      const cleaned: Record<string, { locality: string; fullAddress: string }> = {};
+      const mergeFromKey = (storageKey: string) => {
+        const raw = typeof window !== 'undefined' ? window.localStorage.getItem(storageKey) : null;
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        Object.entries(parsed || {}).forEach(([k, val]: [string, any]) => {
+          const full = String(val?.fullAddress || '');
+          if (full && !/\b(barrackpur|barasat)\s*-\s*[ivx0-9]+\b/i.test(full)) {
+            cleaned[k] = val;
+          }
+        });
+      };
+      mergeFromKey('swaramayi_google_geo_cache_v1');
+      mergeFromKey(GEO_CACHE_STORAGE_KEY);
+      return cleaned;
+    } catch {
+      return {};
+    }
+  });
+  const pendingGeoKeysRef = useRef<Set<string>>(new Set());
+
+  const getPropCoordInfo = (p: any): { lat: number; lng: number; key: string } | null => {
+    const parseCoord = (raw: any) => {
+      const cleaned = String(raw || '').trim();
+      if (!cleaned) return NaN;
+      const num = parseFloat(cleaned.replace(/[^\d.\-+]/g, ''));
+      if (isNaN(num)) return NaN;
+      return /[SW]/i.test(cleaned) ? -Math.abs(num) : num;
+    };
+    const lat = parseCoord(p?.latitude ?? p?.lat ?? p?.gps_lat);
+    const lng = parseCoord(p?.longitude ?? p?.lng ?? p?.lon ?? p?.gps_lng);
+    if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      return null;
+    }
+    return { lat, lng, key: `${lat.toFixed(6)},${lng.toFixed(6)}` };
+  };
+
   const cleanGenericAddressText = (val: any) =>
     String(val || '')
       .replace(/,\s*Greater Kolkata\b/gi, '')
@@ -346,7 +396,130 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
       .replace(/^Greater Kolkata$/gi, '')
       .trim();
 
+  const needsGoogleGeoRefresh = (p: any, coordKey: string): boolean => {
+    if (resolvedGeoMap[coordKey]) return false;
+    const full = cleanGenericAddressText(p?.full_address || p?.address || p?.location_address);
+    const low = full.toLowerCase();
+    if (!full || ['n/a', 'na', 'kolkata', 'locality hub'].includes(low)) return true;
+    // Refresh legacy Nominatim C.D. block strings (e.g., "Barrackpur - II", "Barasat - I") to Google street addresses
+    if (/\b(barrackpur|barasat)\s*-\s*[ivx0-9]+\b/i.test(full)) return true;
+    return false;
+  };
+
+  useEffect(() => {
+    if (activeMatchingSubTab !== 'ai_matching_engine' || !Array.isArray(properties) || properties.length === 0) return;
+
+    const activeReq = (matchingRequestsQueue || []).find(
+      (r: any) => r && (r.requestId === selectedMatchingId || r.matchingId === selectedMatchingId || r.id === selectedMatchingId)
+    );
+
+    let targetProps: any[] = properties;
+    if (activeReq && typeof calculatePropertyMatchScore === 'function') {
+      const scored = properties
+        .map((p: any) => ({ p, score: calculatePropertyMatchScore(p, activeReq)?.total ?? 0 }))
+        .filter((x: any) => x.score >= 80)
+        .sort((a: any, b: any) => b.score - a.score)
+        .map((x: any) => x.p);
+      if (scored.length > 0) {
+        targetProps = scored;
+      }
+    } else {
+      const prefAreaLow = String(activeReq?.preferredArea || activeReq?.locality || '').toLowerCase().trim();
+      const prefTokens = prefAreaLow.split(/[\s,]+/).filter((t: string) => t.length >= 3);
+      if (prefTokens.length > 0) {
+        targetProps = [...properties].sort((a: any, b: any) => {
+          const aText = `${a?.locality || ''} ${a?.full_address || ''} ${a?.address || ''}`.toLowerCase();
+          const bText = `${b?.locality || ''} ${b?.full_address || ''} ${b?.address || ''}`.toLowerCase();
+          const aHit = prefTokens.some((t: string) => aText.includes(t)) ? 1 : 0;
+          const bHit = prefTokens.some((t: string) => bText.includes(t)) ? 1 : 0;
+          return bHit - aHit;
+        });
+      }
+    }
+
+    const toResolve: Array<{ key: string; lat: number; lng: number }> = [];
+    const seen = new Set<string>();
+
+    for (const p of targetProps) {
+      if (!p) continue;
+      const info = getPropCoordInfo(p);
+      if (!info || seen.has(info.key) || pendingGeoKeysRef.current.has(info.key)) continue;
+      if (!needsGoogleGeoRefresh(p, info.key)) continue;
+      seen.add(info.key);
+      toResolve.push(info);
+    }
+
+    if (toResolve.length === 0) return;
+
+    let cancelled = false;
+    toResolve.forEach(item => pendingGeoKeysRef.current.add(item.key));
+
+    (async () => {
+      let pendingUpdates: Record<string, { locality: string; fullAddress: string }> = {};
+      const flushUpdates = () => {
+        if (cancelled || Object.keys(pendingUpdates).length === 0) return;
+        const batchToApply = pendingUpdates;
+        pendingUpdates = {};
+        setResolvedGeoMap(prev => {
+          const next = { ...prev, ...batchToApply };
+          try {
+            if (typeof window !== 'undefined') {
+              window.localStorage.setItem(GEO_CACHE_STORAGE_KEY, JSON.stringify(next));
+            }
+          } catch {}
+          return next;
+        });
+        try {
+          const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+          const apiBase = isLocal ? `http://${window.location.hostname}:5000` : '';
+          const entries = Object.entries(batchToApply).map(([key, v]) => ({
+            key,
+            locality: v.locality,
+            full_address: v.fullAddress
+          }));
+          if (entries.length > 0) {
+            fetch(`${apiBase}/api/v1/crm/cache-locations`, {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ entries })
+            }).catch(() => {});
+          }
+        } catch {}
+      };
+
+      for (let i = 0; i < toResolve.length; i += 1) {
+        if (cancelled) break;
+        const item = toResolve[i];
+        try {
+          const rev = await reverseGeocodeCoords(item.lat, item.lng);
+          if (rev.fullAddress && !/\b(barrackpur|barasat)\s*-\s*[ivx0-9]+\b/i.test(rev.fullAddress)) {
+            pendingUpdates[item.key] = {
+              locality: cleanGenericAddressText(rev.locality || rev.fullAddress),
+              fullAddress: cleanGenericAddressText(rev.fullAddress)
+            };
+          }
+        } catch {}
+        if (Object.keys(pendingUpdates).length >= 3) {
+          flushUpdates();
+        }
+        if (i + 1 < toResolve.length && !cancelled) {
+          await new Promise(r => setTimeout(r, 250));
+        }
+      }
+
+      flushUpdates();
+      toResolve.forEach(item => pendingGeoKeysRef.current.delete(item.key));
+    })();
+
+    return () => { cancelled = true; };
+  }, [activeMatchingSubTab, properties, selectedMatchingId]);
+
   const getProperPropertyLocality = (p: any) => {
+    const info = getPropCoordInfo(p);
+    if (info && resolvedGeoMap[info.key]?.locality) {
+      return resolvedGeoMap[info.key].locality;
+    }
     const loc = cleanGenericAddressText(p?.locality || p?.location);
     if (loc && !['n/a', 'na', 'kolkata', 'locality hub'].includes(loc.toLowerCase())) return loc;
     const full = cleanGenericAddressText(p?.full_address || p?.address || p?.location_address);
@@ -355,6 +528,10 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
   };
 
   const getProperPropertyFullAddress = (p: any) => {
+    const info = getPropCoordInfo(p);
+    if (info && resolvedGeoMap[info.key]?.fullAddress) {
+      return resolvedGeoMap[info.key].fullAddress;
+    }
     const full = cleanGenericAddressText(p?.full_address || p?.address || p?.location_address);
     if (full && !['n/a', 'na', 'kolkata', 'locality hub'].includes(full.toLowerCase())) return full;
     return getProperPropertyLocality(p);
@@ -365,6 +542,13 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
   const [selectedSourcingReasons, setSelectedSourcingReasons] = useState<string[]>([]);
   const [sourcingReasonInput, setSourcingReasonInput] = useState<string>('');
   const [sourcingError, setSourcingError] = useState<string>('');
+  const sourcingTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (sourcingTextareaRef.current && sourcingTextareaRef.current.value !== sourcingReasonInput) {
+      sourcingTextareaRef.current.value = sourcingReasonInput;
+    }
+  }, [sourcingReasonInput, sourcingModalRequest]);
 
   const SOURCING_REASON_OPTIONS = [
     '🚫 No properties matching requirement in current inventory',
@@ -445,7 +629,8 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
   const handleConfirmMoveToSourcing = () => {
     if (!sourcingModalRequest) return;
 
-    const finalReason = sourcingReasonInput.trim() || selectedSourcingReasons.join('\n');
+    const currentText = sourcingTextareaRef.current ? sourcingTextareaRef.current.value : sourcingReasonInput;
+    const finalReason = currentText.trim() || selectedSourcingReasons.join('\n');
     if (!finalReason) {
       setSourcingError('⚠️ Reason Required! Please select at least one option or enter why you are sending this customer into Property Sourcing Request.');
       return;
@@ -2121,6 +2306,8 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                         getProperPropertyLocality(p).toLowerCase().includes(ddQuery) ||
                         getProperPropertyFullAddress(p).toLowerCase().includes(ddQuery) ||
                         (p.configuration || p.bhk || '').toString().toLowerCase().includes(ddQuery) ||
+                        getSuperBuiltupAreaDisplay(p).toLowerCase().includes(ddQuery) ||
+                        getFloorDisplay(p).toLowerCase().includes(ddQuery) ||
                         (p.developer || '').toString().toLowerCase().includes(ddQuery)
                       )
                     : availableInventory;
@@ -2206,7 +2393,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                                 autoFocus
                                 value={quickDropdownSearch}
                                 onChange={(e) => setQuickDropdownSearch(e.target.value)}
-                                placeholder="Search code, title, locality, BHK, developer..."
+                                placeholder="Search code, title, locality, BHK, area, floor..."
                                 style={{ background: 'transparent', border: 'none', color: isLight ? '#0f172a' : '#ffffff', outline: 'none', fontSize: '0.8rem', width: '100%', fontWeight: '700' }}
                               />
                               {quickDropdownSearch && (
@@ -2271,12 +2458,28 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                                       <span style={{ fontSize: '0.78rem', fontWeight: '900', color: '#38bdf8', fontFamily: 'monospace' }}>
                                         {p.property_code}
                                       </span>
-                                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                        {p.configuration && (
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                                        {(p.configuration || p.bhk) && (
                                           <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#fbbf24', background: 'rgba(251, 191, 36, 0.12)', padding: '1px 6px', borderRadius: '4px' }}>
-                                            {p.configuration}
+                                            {p.configuration || p.bhk}
                                           </span>
                                         )}
+                                        {(() => {
+                                          const areaStr = getSuperBuiltupAreaDisplay(p);
+                                          return areaStr && areaStr !== 'N/A' ? (
+                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#4ade80', background: 'rgba(74, 222, 128, 0.12)', padding: '1px 6px', borderRadius: '4px' }} title="Super Built-up Area">
+                                              {areaStr}
+                                            </span>
+                                          ) : null;
+                                        })()}
+                                        {(() => {
+                                          const floorStr = getFloorDisplay(p);
+                                          return floorStr ? (
+                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#c084fc', background: 'rgba(192, 132, 252, 0.14)', padding: '1px 6px', borderRadius: '4px' }} title="Floor">
+                                              {floorStr}
+                                            </span>
+                                          ) : null;
+                                        })()}
                                         {isAlreadySelected && (
                                           <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#4ade80' }}>✓ Selected</span>
                                         )}
@@ -2945,6 +3148,14 @@ const matchedPropsList = evaluatedPropsList
                               <span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.7rem', display: 'block' }}>Address & Developer:</span>
                               <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{getProperPropertyLocality(p)}</strong>
                               <div style={{ fontSize: '0.68rem', color: isLight ? '#475569' : '#cbd5e1', lineHeight: '1.3', marginTop: '2px' }}>{getProperPropertyFullAddress(p)}</div>
+                              {(() => {
+                                const info = getPropCoordInfo(p);
+                                return info ? (
+                                  <div style={{ fontSize: '0.64rem', color: '#38bdf8', fontFamily: 'monospace', marginTop: '2px' }}>
+                                    📍 {info.lat.toFixed(5)}, {info.lng.toFixed(5)}
+                                  </div>
+                                ) : null;
+                              })()}
                               <div style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>{p.developer}</div>
                             </div>
                             <div>
@@ -3111,6 +3322,14 @@ const matchedPropsList = evaluatedPropsList
                             <td style={{ padding: '12px', maxWidth: '250px' }}>
                               <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{getProperPropertyLocality(p)}</strong>
                               <div style={{ fontSize: '0.7rem', color: isLight ? '#475569' : '#cbd5e1', lineHeight: '1.3', marginTop: '2px' }}>{getProperPropertyFullAddress(p)}</div>
+                              {(() => {
+                                const info = getPropCoordInfo(p);
+                                return info ? (
+                                  <div style={{ fontSize: '0.66rem', color: '#38bdf8', fontFamily: 'monospace', marginTop: '2px' }}>
+                                    📍 {info.lat.toFixed(5)}, {info.lng.toFixed(5)}
+                                  </div>
+                                ) : null;
+                              })()}
                               <div style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>{p.developer}</div>
                             </td>
                             <td style={{ padding: '12px' }}>
@@ -3399,7 +3618,7 @@ const matchedPropsList = evaluatedPropsList
 
       {/* PROPERTY SOURCING REQUEST MESSAGE CONTAINER MODAL */}
       {sourcingModalRequest && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.75)', backdropFilter: 'blur(6px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.86)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
           <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1.5px solid #0284c7', borderRadius: '16px', width: '100%', maxWidth: '580px', padding: windowWidth <= 640 ? '16px' : '24px', maxHeight: '90vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.4)' }}>
             
             {/* MODAL HEADER */}
@@ -3529,11 +3748,13 @@ const matchedPropsList = evaluatedPropsList
                   Compiled Reason Message / Custom Sourcing Instructions:
                 </label>
                 <textarea
+                  ref={sourcingTextareaRef}
                   rows={4}
-                  value={sourcingReasonInput}
+                  defaultValue={sourcingReasonInput}
                   onChange={(e) => {
-                    setSourcingReasonInput(e.target.value);
-                    if (e.target.value.trim() || selectedSourcingReasons.length > 0) setSourcingError('');
+                    if (sourcingError && (e.target.value.trim() || selectedSourcingReasons.length > 0)) {
+                      setSourcingError('');
+                    }
                   }}
                   placeholder="Select reasons above or type additional custom requirements..."
                   style={{

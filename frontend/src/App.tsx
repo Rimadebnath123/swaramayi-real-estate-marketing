@@ -64,6 +64,7 @@ try {
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { setCounterSnapshot, previewNextCode, reserveNextCodeFromBackend } from './utils/sequenceService';
+import { getProperPropertyLocation } from './utils/googleMapsLoader';
 import { 
   LayoutDashboard, UserCog, Building, Users, CreditCard, User, FileCheck,
   Building2, ShieldAlert, Sparkles, MapPin, Search, Plus, ShieldCheck, 
@@ -368,7 +369,7 @@ import { MultiSelectFloorSelector } from './components/MultiSelectFloorSelector'
 import { LocationAutocompleteInput } from './components/LocationAutocompleteInput';
 import { SearchablePropertySelect } from './components/SearchablePropertySelect';
 import { SearchableCustomerSelect } from './components/SearchableCustomerSelect';
-import { loadGoogleMapsApi, geocodeAddress, getGoogleMapsApiKey, reverseGeocodeCoords } from './utils/googleMapsLoader';
+import { loadGoogleMapsApi, geocodeAddress, getGoogleMapsApiKey, reverseGeocodeCoords, computeMultiStopRoadRoute } from './utils/googleMapsLoader';
 
 function InteractiveRoutePlanMap({ plan, isLight = false, autoStart = false, branches = [] }: { plan: any; isLight?: boolean; autoStart?: boolean; branches?: any[] }) {
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -620,6 +621,30 @@ function InteractiveRoutePlanMap({ plan, isLight = false, autoStart = false, bra
       setCurrentLegLabel(`${normalizedNodes[0].title} (Project Site)`);
       setStatusMessage(`At Destination: ${normalizedNodes[0].title}`);
     }
+
+    // Resolve any node whose coordinates are missing or still on default fallback (22.722361, 88.493403)
+    let cancelled = false;
+    const isDefaultCoord = (n: any) =>
+      (Math.abs(Number(n.lat) - 22.722361) < 0.02 && Math.abs(Number(n.lng) - 88.493403) < 0.02 && n.nodeType === 'PROJECT') ||
+      (n.nodeType === 'PICKUP' && Math.abs(Number(n.lat) - 22.7205) < 0.0001 && Math.abs(Number(n.lng) - 88.485) < 0.0001) ||
+      (n.nodeType === 'DROP' && Math.abs(Number(n.lat) - 22.725) < 0.0001 && Math.abs(Number(n.lng) - 88.498) < 0.0001);
+
+    (async () => {
+      const updates: Record<string, { lat: number; lng: number }> = {};
+      for (const n of normalizedNodes) {
+        if (n.address && isDefaultCoord(n) && !/direct (pickup|drop|arrival|departure)|real estate site/i.test(n.address)) {
+          const geo = await geocodeAddress(n.address);
+          if (geo && !cancelled) {
+            updates[n.id] = geo;
+          }
+        }
+      }
+      if (!cancelled && Object.keys(updates).length > 0) {
+        setRouteNodes(prev => prev.map(n => updates[n.id] ? { ...n, lat: updates[n.id].lat, lng: updates[n.id].lng } : n));
+      }
+    })();
+
+    return () => { cancelled = true; };
   }, [normalizedNodes]);
 
   // Bearing / Heading Angle Calculation between two coordinates
@@ -645,98 +670,64 @@ function InteractiveRoutePlanMap({ plan, isLight = false, autoStart = false, bra
     return R * c;
   };
 
-  // Build Real Road Polyline & Legs using Google Directions API (multi-waypoint) or Fallback
+  // Build Real Road Polyline & Legs: Google Directions -> Google Routes API v2 -> OSRM fallback -> Haversine arc
   useEffect(() => {
     if (routeNodes.length < 2) return;
 
     let isSubscribed = true;
 
     const computeAllLegs = async () => {
-      const googleMaps = (window as any).google && (window as any).google.maps ? (window as any).google.maps : null;
-
-      if (googleMaps && googleMaps.DirectionsService) {
-        try {
-          const dirService = new googleMaps.DirectionsService();
-          const originNode = routeNodes[0];
-          const destNode = routeNodes[routeNodes.length - 1];
-          const waypoints = routeNodes.slice(1, routeNodes.length - 1).map((node: any) => ({
-            location: { lat: node.lat, lng: node.lng },
-            stopover: true
-          }));
-
-          const result: any = await new Promise((resolve) => {
-            dirService.route({
-              origin: { lat: originNode.lat, lng: originNode.lng },
-              destination: { lat: destNode.lat, lng: destNode.lng },
-              waypoints: waypoints,
-              travelMode: googleMaps.TravelMode.DRIVING
-            }, (res: any, status: string) => {
-              if (status === 'OK' && res && res.routes && res.routes[0]) {
-                resolve(res);
-              } else {
-                resolve(null);
-              }
-            });
+      try {
+        const roadRoute = await computeMultiStopRoadRoute(routeNodes);
+        if (isSubscribed && roadRoute && roadRoute.legs.length > 0) {
+          let totalDist = 0;
+          let totalDur = 0;
+          const computedLegs = roadRoute.legs.map((rLeg, idx) => {
+            const fromNode = routeNodes[idx] || { title: `Node ${idx + 1}` };
+            const toNode = routeNodes[idx + 1] || { title: `Node ${idx + 2}` };
+            const distKm = rLeg.distanceKm || calculateHaversineKm(fromNode.lat, fromNode.lng, toNode.lat, toNode.lng);
+            const durMin = rLeg.durationMin || Math.max(2, Math.round(distKm * 3));
+            totalDist += distKm;
+            totalDur += durMin;
+            return {
+              legIndex: idx,
+              legId: `leg-${idx + 1}`,
+              fromNode,
+              toNode,
+              label: `LEG ${idx + 1}: ${fromNode.title} ➔ ${toNode.title}`,
+              path: rLeg.path.length > 0 ? rLeg.path : [{ lat: fromNode.lat, lng: fromNode.lng }, { lat: toNode.lat, lng: toNode.lng }],
+              distanceKm: Math.round(distKm * 10) / 10,
+              durationMin: durMin
+            };
           });
 
-          if (isSubscribed && result && result.routes && result.routes[0]) {
-            const gLegs = result.routes[0].legs || [];
-            const computedLegs: any[] = [];
-            let totalDist = 0;
-            let totalDur = 0;
+          setRouteLegs(computedLegs);
+          setDistanceRemainingKm(Math.round(totalDist * 10) / 10);
+          setEtaMinutes(totalDur);
 
-            gLegs.forEach((gLeg: any, idx: number) => {
-              const fromNode = routeNodes[idx] || { title: `Node ${idx + 1}` };
-              const toNode = routeNodes[idx + 1] || { title: `Node ${idx + 2}` };
-              const distKm = gLeg.distance?.value ? Math.round((gLeg.distance.value / 1000) * 10) / 10 : calculateHaversineKm(fromNode.lat, fromNode.lng, toNode.lat, toNode.lng);
-              const durMin = gLeg.duration?.value ? Math.round(gLeg.duration.value / 60) : Math.round(distKm * 3);
-
-              const legPath = (gLeg.steps || []).flatMap((step: any) =>
-                (step.path || []).map((p: any) => ({ lat: p.lat(), lng: p.lng() }))
-              );
-
-              totalDist += distKm;
-              totalDur += durMin;
-
-              computedLegs.push({
-                legIndex: idx,
-                legId: `leg-${idx + 1}`,
-                fromNode,
-                toNode,
-                label: `LEG ${idx + 1}: ${fromNode.title} ➔ ${toNode.title}`,
-                path: legPath.length > 0 ? legPath : [{ lat: fromNode.lat, lng: fromNode.lng }, { lat: toNode.lat, lng: toNode.lng }],
-                distanceKm: Math.round(distKm * 10) / 10,
-                durationMin: durMin
-              });
-            });
-
-            setRouteLegs(computedLegs);
-            setDistanceRemainingKm(Math.round(totalDist * 10) / 10);
-            setEtaMinutes(totalDur);
-
-            // Render Google DirectionsRenderer with thick solid royal blue road polyline
-            if (googleMapRef.current) {
-              if (directionsRendererRef.current) {
-                directionsRendererRef.current.setMap(null);
-              }
-              const renderer = new googleMaps.DirectionsRenderer({
-                map: googleMapRef.current,
-                suppressMarkers: true,
-                polylineOptions: {
-                  strokeColor: '#2563eb', // Thick Solid Royal Blue Road Polyline matching Google Maps
-                  strokeOpacity: 0.95,
-                  strokeWeight: 8
-                }
-              });
-              renderer.setDirections(result);
-              directionsRendererRef.current = renderer;
-            }
-
-            return;
+          // Clear any old Google DirectionsRenderer if current route came from Routes API / OSRM, or render Google DirectionsRenderer
+          const googleMaps = (window as any).google?.maps;
+          if (directionsRendererRef.current) {
+            directionsRendererRef.current.setMap(null);
+            directionsRendererRef.current = null;
           }
-        } catch (err) {
-          console.warn('Multi-waypoint Google Directions API failed, using fallback:', err);
+          if (roadRoute.provider === 'google_directions' && roadRoute.directionsResult && googleMapRef.current && googleMaps?.DirectionsRenderer) {
+            const renderer = new googleMaps.DirectionsRenderer({
+              map: googleMapRef.current,
+              suppressMarkers: true,
+              polylineOptions: {
+                strokeColor: '#2563eb',
+                strokeOpacity: 0.95,
+                strokeWeight: 8
+              }
+            });
+            renderer.setDirections(roadRoute.directionsResult);
+            directionsRendererRef.current = renderer;
+          }
+          return;
         }
+      } catch (err) {
+        console.warn('Multi-stop road route resolution failed, using fallback:', err);
       }
 
       // Fallback leg computation if Directions API is unavailable
@@ -1550,8 +1541,10 @@ function ScheduleVisitModalContent({
     (targetCustName ? `${targetCustName}'s Residence Address` : 'Customer Residence Address');
 
   const [pickupAddress, setPickupAddress] = useState<string>('');
+  const [pickupCoords, setPickupCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [pickupTime, setPickupTime] = useState<string>('10:00 AM');
   const [dropAddress, setDropAddress] = useState<string>('');
+  const [dropCoords, setDropCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [visitDate, setVisitDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [startTime, setStartTime] = useState<string>('10:00 AM');
 
@@ -1779,7 +1772,10 @@ function ScheduleVisitModalContent({
       let resolvedDropLat = '22.725000° N';
       let resolvedDropLng = '88.498000° E';
 
-      if (pickupAddress && pickupAddress.trim()) {
+      if (pickupCoords?.lat && pickupCoords?.lng) {
+        resolvedPickLat = `${pickupCoords.lat.toFixed(6)}° N`;
+        resolvedPickLng = `${pickupCoords.lng.toFixed(6)}° E`;
+      } else if (pickupAddress && pickupAddress.trim()) {
         try {
           const geoP = await geocodeAddress(pickupAddress.trim());
           if (geoP && geoP.lat && geoP.lng) {
@@ -1789,7 +1785,10 @@ function ScheduleVisitModalContent({
         } catch (e) {}
       }
 
-      if (dropAddress && dropAddress.trim()) {
+      if (dropCoords?.lat && dropCoords?.lng) {
+        resolvedDropLat = `${dropCoords.lat.toFixed(6)}° N`;
+        resolvedDropLng = `${dropCoords.lng.toFixed(6)}° E`;
+      } else if (dropAddress && dropAddress.trim()) {
         try {
           const geoD = await geocodeAddress(dropAddress.trim());
           if (geoD && geoD.lat && geoD.lng) {
@@ -2225,7 +2224,8 @@ function ScheduleVisitModalContent({
             <label style={{ fontSize: '0.75rem', color: '#38bdf8', fontWeight: '900', display: 'block', marginBottom: '4px' }}>1. Customer Pickup Address</label>
             <LocationAutocompleteInput 
               value={pickupAddress} 
-              onChange={(val) => setPickupAddress(val)} 
+              onChange={(val) => { setPickupAddress(val); setPickupCoords(null); }} 
+              onSelectLocation={(loc) => { if (loc.lat !== undefined && loc.lng !== undefined) setPickupCoords({ lat: loc.lat, lng: loc.lng }); }}
               placeholder="Type Customer Pickup Address..." 
               isLight={isLight}
             />
@@ -2235,7 +2235,8 @@ function ScheduleVisitModalContent({
             <label style={{ fontSize: '0.75rem', color: '#38bdf8', fontWeight: '900', display: 'block', marginBottom: '4px' }}>2. Customer Drop Address</label>
             <LocationAutocompleteInput 
               value={dropAddress} 
-              onChange={(val) => setDropAddress(val)} 
+              onChange={(val) => { setDropAddress(val); setDropCoords(null); }} 
+              onSelectLocation={(loc) => { if (loc.lat !== undefined && loc.lng !== undefined) setDropCoords({ lat: loc.lat, lng: loc.lng }); }}
               placeholder="Type Customer Drop Address..." 
               isLight={isLight}
             />
@@ -8277,6 +8278,7 @@ export default function App() {
       language: newCustomerForm.language || 'Bengali',
       source: newCustomerForm.lead_source || newLeadForm.source || 'Direct Intake',
       lead_source: newCustomerForm.lead_source || newLeadForm.source || 'Direct Intake',
+      lead_date: newCustomerForm.lead_date || newLeadForm.lead_date || todayStr,
       campaign_id: newCustomerForm.campaign_id || newCustomerForm.project_posting_id || '',
       project_posting_id: newCustomerForm.project_posting_id || newCustomerForm.campaign_id || '',
       utm_source: newCustomerForm.utm_source || newCustomerForm.searched_property_code || '',
@@ -8289,6 +8291,8 @@ export default function App() {
       bhk: newCustomerForm.configuration || '',
       preferredArea: newCustomerForm.preferredArea || '',
       preferred_location: newCustomerForm.preferredArea || '',
+      preferredLat: (newCustomerForm as any).preferredLat,
+      preferredLng: (newCustomerForm as any).preferredLng,
       secondary_areas: newCustomerForm.secondary_areas || '',
       secondaryAreas: newCustomerForm.secondary_areas || '',
       floor_pref: newCustomerForm.floor_pref || '',
@@ -8322,7 +8326,7 @@ export default function App() {
       next_action: resolvedDisp.next_action,
       followup_remarks: resolvedDisp.followup_remarks,
       last_completed_step: leadIntakeStep,
-      created_at: existingLead ? (existingLead.created_at || todayStr) : todayStr,
+      created_at: newCustomerForm.lead_date || (existingLead ? (existingLead.created_at || todayStr) : todayStr),
       updated_at: new Date().toISOString()
     };
 
@@ -8350,6 +8354,8 @@ export default function App() {
       property_type: newCustomerForm.property_type || '',
       configuration: newCustomerForm.configuration || '',
       preferredArea: newCustomerForm.preferredArea || '',
+      preferredLat: (newCustomerForm as any).preferredLat,
+      preferredLng: (newCustomerForm as any).preferredLng,
       secondary_areas: newCustomerForm.secondary_areas || '',
       secondaryAreas: newCustomerForm.secondary_areas || '',
       floor_pref: newCustomerForm.floor_pref || '',
@@ -8425,6 +8431,7 @@ export default function App() {
       pincode: lead.pincode || '',
       language: lead.language || 'Bengali',
       lead_source: lead.lead_source || lead.source || 'Facebook',
+      lead_date: lead.lead_date || (lead.created_at && /^\d{4}-\d{2}-\d{2}/.test(String(lead.created_at)) ? String(lead.created_at).slice(0, 10) : new Date().toISOString().split('T')[0]),
       campaign_id: lead.campaign_id || lead.project_posting_id || lead.campaign || '',
       project_posting_id: lead.project_posting_id || lead.campaign_id || lead.campaign || '',
       utm_source: lead.utm_source || lead.searched_property_code || '',
@@ -8544,6 +8551,8 @@ export default function App() {
     return endpoint;
   };
 
+  const prefetchedSyncPromiseRef = React.useRef<Promise<Response> | null>(null);
+
   // Hydrate authenticated session & UI preferences from MongoDB via HttpOnly cookie
   useEffect(() => {
     const checkSession = async () => {
@@ -8560,6 +8569,16 @@ export default function App() {
         setAuthChecking(false);
         return;
       }
+
+      // Start CRM data fetch in parallel with session verification to eliminate auth -> sync waterfall
+      prefetchedSyncPromiseRef.current = fetch(getBackendApiUrl(`/api/v1/crm/sync?_t=${Date.now()}`), {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'Pragma': 'no-cache'
+        }
+      }).catch(() => null as any);
 
       try {
         const res = await fetch(getBackendApiUrl(`/api/v1/auth/me?_t=${Date.now()}`), {
@@ -8735,15 +8754,23 @@ export default function App() {
 
     const loadFromMongoDB = async () => {
       try {
-        const apiUrl = getBackendApiUrl(`/api/v1/crm/sync?_t=${Date.now()}`);
-        const res = await fetch(apiUrl, {
-          credentials: 'include',
-          cache: 'no-store',
-          headers: {
-            'Cache-Control': 'no-cache, no-store, must-revalidate',
-            'Pragma': 'no-cache'
-          }
-        });
+        let res: Response | null = null;
+        if (prefetchedSyncPromiseRef.current) {
+          const prefetched = prefetchedSyncPromiseRef.current;
+          prefetchedSyncPromiseRef.current = null;
+          res = await prefetched;
+        }
+        if (!res || !res.ok) {
+          const apiUrl = getBackendApiUrl(`/api/v1/crm/sync?_t=${Date.now()}`);
+          res = await fetch(apiUrl, {
+            credentials: 'include',
+            cache: 'no-store',
+            headers: {
+              'Cache-Control': 'no-cache, no-store, must-revalidate',
+              'Pragma': 'no-cache'
+            }
+          });
+        }
         if (res.ok) {
           const result = await res.json();
           if (result.status === 'SUCCESS' && result.data) {
@@ -10551,7 +10578,7 @@ export default function App() {
     const revRes = await reverseGeocodeCoords(lat, lng);
     if (revRes.fullAddress) {
       return {
-        locality: revRes.fullAddress,
+        locality: revRes.locality || revRes.fullAddress,
         fullAddress: revRes.fullAddress,
         rawDetails: revRes.rawDetails
       };
@@ -10590,12 +10617,13 @@ export default function App() {
 
         const result = await detectLocalityFromCoords(lat, lng);
         const fetchedAddress = result.fullAddress || result.locality || '';
+        const fetchedLocality = result.locality || fetchedAddress;
 
         setNewPropertyForm((prev: any) => ({
           ...prev,
           latitude: lat,
           longitude: lng,
-          locality: fetchedAddress || prev.locality || '',
+          locality: fetchedLocality || prev.locality || '',
           full_address: result.fullAddress || fetchedAddress || prev.full_address || ''
         }));
 
@@ -10613,12 +10641,13 @@ export default function App() {
         const fallbackLng = '88.493403';
         const result = await detectLocalityFromCoords(fallbackLat, fallbackLng);
         const fetchedAddress = result.fullAddress || result.locality || '';
+        const fetchedLocality = result.locality || fetchedAddress;
 
         setNewPropertyForm((prev: any) => ({
           ...prev,
           latitude: prev.latitude || fallbackLat,
           longitude: prev.longitude || fallbackLng,
-          locality: fetchedAddress || prev.locality || '',
+          locality: fetchedLocality || prev.locality || '',
           full_address: prev.full_address || result.fullAddress || fetchedAddress || ''
         }));
         setGpsCaptureStatus(`⚠️ ${errorMsg} Default coordinates set (${fallbackLat}, ${fallbackLng}) • Address: ${fetchedAddress}`);
@@ -10871,6 +10900,19 @@ export default function App() {
       newCustNumber = await reserveNextCodeFromBackend('customer');
     }
     const custName = newCustomerForm.name || 'New Customer Master';
+    let resolvedCustLat = (newCustomerForm as any).preferredLat;
+    let resolvedCustLng = (newCustomerForm as any).preferredLng;
+    const prefAreaStr = newCustomerForm.preferredArea || newCustomerForm.locality || '';
+    if (prefAreaStr && (!resolvedCustLat || !resolvedCustLng)) {
+      try {
+        const geo = await geocodeAddress(prefAreaStr);
+        if (geo) {
+          resolvedCustLat = geo.lat;
+          resolvedCustLng = geo.lng;
+        }
+      } catch {}
+    }
+
     const newC = {
       id: `CUS-${Date.now()}`,
       customer_number: newCustNumber,
@@ -10879,18 +10921,21 @@ export default function App() {
       phone: newCustomerForm.mobile || newCustomerForm.phone || '',
       mobile: newCustomerForm.mobile || newCustomerForm.phone || '',
       whatsapp: newCustomerForm.whatsapp || newCustomerForm.mobile || '',
-      email: newCustomerForm.email || 'customer@example.com',
+      email: (newCustomerForm.email || '').trim(),
       city: newCustomerForm.city || 'Kolkata',
       locality: newCustomerForm.locality || newCustomerForm.preferredArea || 'Kolkata',
       address: newCustomerForm.address || newCustomerForm.locality || 'Kolkata',
       pincode: newCustomerForm.pincode || '700001',
       source: newCustomerForm.lead_source || 'Direct Intake',
       lead_source: newCustomerForm.lead_source || 'Direct Intake',
+      lead_date: newCustomerForm.lead_date || newLeadForm.lead_date || new Date().toISOString().split('T')[0],
       investment_purpose: newCustomerForm.investment_purpose || 'BUY / OUTRIGHT PURCHASE',
       property_type: newCustomerForm.property_type || 'Flat / Apartment',
       configuration: newCustomerForm.configuration || '2BHK',
       bhk: newCustomerForm.configuration || '2BHK',
       preferredArea: newCustomerForm.preferredArea || 'Kolkata',
+      preferredLat: resolvedCustLat,
+      preferredLng: resolvedCustLng,
       secondary_areas: newCustomerForm.secondary_areas || '',
       secondaryAreas: newCustomerForm.secondary_areas || '',
       budget: newCustomerForm.budget || formatBudgetSummaryText(newCustomerForm.budget_min || '40', newCustomerForm.budget_max || '80', newCustomerForm.budget_min_unit || newCustomerForm.budget_unit || 'Lakhs (L)', newCustomerForm.budget_max_unit || newCustomerForm.budget_unit || 'Lakhs (L)', '-'),
@@ -10917,7 +10962,7 @@ export default function App() {
       assigned_employee_id: newCustomerForm.assigned_employee_id || 'Avishek Das',
       assigned_employee_name: newCustomerForm.assigned_employee_id || 'Avishek Das',
       notes: newCustomerForm.notes || '',
-      created_at: new Date().toLocaleString(),
+      created_at: newCustomerForm.lead_date || new Date().toLocaleString(),
       updated_at: new Date().toLocaleString()
     };
 
@@ -10949,6 +10994,8 @@ export default function App() {
       bhk: newCustomerForm.configuration || '2BHK',
       property_type: newCustomerForm.property_type || 'Flat / Apartment',
       preferredArea: newCustomerForm.preferredArea || newCustomerForm.locality || 'Kolkata',
+      preferredLat: resolvedCustLat,
+      preferredLng: resolvedCustLng,
       secondary_areas: newCustomerForm.secondary_areas || '',
       secondaryAreas: newCustomerForm.secondary_areas || '',
       budget: newCustomerForm.budget || formatBudgetSummaryText(newCustomerForm.budget_min || '40', newCustomerForm.budget_max || '80', newCustomerForm.budget_min_unit || newCustomerForm.budget_unit || 'Lakhs (L)', newCustomerForm.budget_max_unit || newCustomerForm.budget_unit || 'Lakhs (L)', '-'),
@@ -10976,7 +11023,8 @@ export default function App() {
       assignedExecutive: newCustomerForm.assigned_employee_id || newCustomerForm.assigned_employee_name || 'Avishek Das (Super Admin)',
       assigned_employee_id: newCustomerForm.assigned_employee_id || 'Avishek Das (Super Admin)',
       assigned_employee_name: newCustomerForm.assigned_employee_name || newCustomerForm.assigned_employee_id || 'Avishek Das (Super Admin)',
-      requestDate: new Date().toISOString(),
+      requestDate: newCustomerForm.lead_date ? new Date(newCustomerForm.lead_date).toISOString() : new Date().toISOString(),
+      lead_date: newCustomerForm.lead_date || newLeadForm.lead_date || new Date().toISOString().split('T')[0],
       createdAt: new Date().toLocaleString(),
       source: newCustomerForm.lead_source || 'Direct Intake',
       notes: newCustomerForm.notes || '',
@@ -11236,50 +11284,141 @@ export default function App() {
     return raw.padStart(7, '0');
   };
 
-  const handleMarkVisitDoneAndNotifyDeveloper = (v: any) => {
-    const custName = v.customerName || v.name || v.customer_name || 'Valued Customer';
+  const handleMarkVisitDoneAndNotifyDeveloper = (v: any, stopItem?: any, stopIndex?: number) => {
     const fullCustNo = v.customerNumber || v.customer_number || v.customerId || '';
-    const sevenDigitCustNo = getSevenDigitCustomerNumber(fullCustNo, v.mobile);
-    const rawPropTitle = v.propertyTitle || v.title || 'Visited Property';
-    const propTitle = rawPropTitle.split(/\s*\(\+/)[0].trim();
-    const devName = v.developer || v.developerName || v.developer_name || 'Channel Partner Developer';
+    const vMobDigits = String(v.mobile || v.customerMobile || v.phone || '').replace(/\D/g, '');
+    const matchedCust = (customers || []).find((c: any) => {
+      const cNo = String(c.customer_number || c.custCode || c.id || '').trim().toLowerCase();
+      const cMob = String(c.mobile || c.phone || c.customer_mobile || '').replace(/\D/g, '');
+      if (fullCustNo && cNo && cNo === String(fullCustNo).trim().toLowerCase()) return true;
+      if (vMobDigits.length >= 7 && cMob.length >= 7 && (cMob.endsWith(vMobDigits.slice(-10)) || vMobDigits.endsWith(cMob.slice(-10)))) return true;
+      return false;
+    });
+    const custName = v.customerName || v.name || v.customer_name || matchedCust?.customer_name || matchedCust?.full_name || matchedCust?.name || 'Valued Customer';
+    const custMobile = v.mobile || v.customerMobile || v.phone || matchedCust?.mobile || matchedCust?.phone || matchedCust?.customer_mobile || '';
+    const sevenDigitCustNo = getSevenDigitCustomerNumber(custMobile, fullCustNo);
+
+    const targetPropCode = stopItem?.propertyCode || v.propertyCode || v.propCode || '';
+    const targetPropId = stopItem?.propertyId || v.propertyId || '';
+    const targetPropTitle = stopItem?.propertyTitle || v.propertyTitle || v.title || '';
+    const stopProp = (properties || []).find((p: any) =>
+      (targetPropCode && (p.property_code === targetPropCode || p.id === targetPropCode)) ||
+      (targetPropId && p.id === targetPropId) ||
+      (targetPropTitle && p.title && p.title.toLowerCase().includes(String(targetPropTitle).split(/\s*\(\+/)[0].trim().toLowerCase()))
+    ) || null;
+
+    const rawPropTitle = stopItem?.propertyTitle || stopProp?.title || v.propertyTitle || v.title || 'Visited Property';
+    const propTitle = String(rawPropTitle).split(/\s*\(\+/)[0].trim();
+    const devName =
+      stopItem?.developer ||
+      stopItem?.developerName ||
+      stopProp?.developerName ||
+      stopProp?.developer ||
+      stopProp?.developer_name ||
+      v.developer ||
+      v.developerName ||
+      v.developer_name ||
+      'Channel Partner Developer';
+    const matchedDev = (developers || []).find((d: any) =>
+      (stopProp?.developer_id && d.id && d.id === stopProp.developer_id) ||
+      (devName && d.name && String(d.name).trim().toLowerCase() === String(devName).trim().toLowerCase()) ||
+      (devName && d.developer_name && String(d.developer_name).trim().toLowerCase() === String(devName).trim().toLowerCase())
+    ) || null;
     const execName = v.assignedExecutive || v.salesPersonName || v.sales_executive || 'Field Executive';
-    const devPhone = v.developerMobile || v.developer_whatsapp || v.developer_phone || '';
+    const rawDevPhone =
+      stopItem?.developer_mobile ||
+      stopItem?.developer_contact ||
+      stopItem?.developerMobile ||
+      stopItem?.developer_whatsapp ||
+      stopItem?.developer_phone ||
+      stopProp?.developer_mobile ||
+      stopProp?.developer_contact ||
+      stopProp?.developer_phone ||
+      stopProp?.developerMobile ||
+      stopProp?.developer_whatsapp ||
+      stopProp?.developerPhone ||
+      matchedDev?.mobile ||
+      matchedDev?.phone ||
+      matchedDev?.whatsapp ||
+      matchedDev?.contact ||
+      matchedDev?.developer_mobile ||
+      matchedDev?.developer_phone ||
+      v.developer_mobile ||
+      v.developer_contact ||
+      v.developerMobile ||
+      v.developer_whatsapp ||
+      v.developer_phone ||
+      '';
+    const devPhoneDigits = String(rawDevPhone).replace(/[^0-9]/g, '');
+    const cleanDevPhone = devPhoneDigits.length === 10
+      ? `91${devPhoneDigits}`
+      : (devPhoneDigits.length === 11 && devPhoneDigits.startsWith('0') ? `91${devPhoneDigits.slice(1)}` : devPhoneDigits);
+    const devPhone = cleanDevPhone || String(rawDevPhone || '');
     const visitIdStr = v.visitId || v.id || v.visitPlanId || 'SRM-VS-2026-000001';
     const nowStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) + ' at ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    const stopNumLabel = stopItem ? ` (Stop 0${stopItem.stopNum || stopItem.stopNo || ((stopIndex ?? 0) + 1)})` : '';
 
     // Formulate official Developer WhatsApp confirmation message
     const msg = `🏢 *SWARAMAYI REAL ESTATE — OFFICIAL SITE VISIT COMPLETION CONFIRMATION*\n\n` +
-      `✅ *VISIT STATUS*: COMPLETED / DONE\n` +
+      `✅ *VISIT STATUS*: COMPLETED / DONE${stopNumLabel}\n` +
       `👤 *Customer Full Name*: ${custName}\n` +
-      `🆔 *7-Digit Customer Number*: ${sevenDigitCustNo} (${fullCustNo})\n` +
+      `🆔 *7-Digit Customer Number*: ${sevenDigitCustNo}\n` +
       `🏠 *Visited Property*: ${propTitle}\n` +
       `🏢 *Developer Partner*: ${devName}\n` +
       `🗓️ *Completion Date & Time*: ${nowStr}\n` +
       `👤 *Assigned Sales Exec*: ${execName}\n\n` +
-      `📌 *CRM Audit Note*: Site visit for ${custName} (7-Digit ID: ${sevenDigitCustNo}) is successfully completed & recorded in Swaramayi Real Estate CRM. Brokerage Protection (PVA) is active for this client.`;
+      `📌 *CRM Audit Note*: Site visit for ${custName} is successfully completed & recorded in Swaramayi Real Estate CRM. Brokerage Protection (PVA) is active for this client.`;
 
-    const cleanDevPhone = devPhone.replace(/[^0-9]/g, '');
     const waUrl = `https://api.whatsapp.com/send?phone=${cleanDevPhone}&text=${encodeURIComponent(msg)}`;
 
+    const isTargetStop = (s: any, idx: number) => {
+      if (!stopItem) return true;
+      if (stopItem.stopId && s?.stopId && s.stopId === stopItem.stopId) return true;
+      if (stopItem.costSheetId && s?.costSheetId && s.costSheetId === stopItem.costSheetId) return true;
+      if (stopItem.propertyCode && s?.propertyCode && s.propertyCode === stopItem.propertyCode) return true;
+      if (typeof stopIndex === 'number' && idx === stopIndex) return true;
+      return false;
+    };
+
     // 1. Update Scheduled Visits State (compute synchronously so syncAllToMongoDB never sends [])
-    const updatedScheduledVisits: any[] = (scheduledVisits || []).map((sv: any) =>
-      (sv.visitId === visitIdStr || sv.id === v.id || sv.customerNumber === fullCustNo) ? {
+    const updatedScheduledVisits: any[] = (scheduledVisits || []).map((sv: any) => {
+      const isMatch = sv.visitId === visitIdStr || sv.id === v.id || (!stopItem && sv.customerNumber === fullCustNo);
+      if (!isMatch) return sv;
+      if (stopItem && Array.isArray(sv.stops) && sv.stops.length > 0) {
+        const updatedStops = sv.stops.map((s: any, idx: number) =>
+          isTargetStop(s, idx)
+            ? { ...s, status: 'VISIT_COMPLETED', visitDone: true, visitCompletedTime: nowStr }
+            : s
+        );
+        const allStopsDone = updatedStops.every((s: any) => s.visitDone || s.status === 'VISIT_COMPLETED');
+        return {
+          ...sv,
+          stops: updatedStops,
+          ...(allStopsDone ? { status: 'COMPLETED', visitDone: true, visitCompletedTime: nowStr } : {})
+        };
+      }
+      return {
         ...sv,
         status: 'COMPLETED',
         visitDone: true,
         visitCompletedTime: nowStr
-      } : sv
-    );
+      };
+    });
     setScheduledVisits(updatedScheduledVisits);
 
     // 2. Update Visit Plans State
     const updatedPlans: any[] = (visitPlans || []).map((vp: any) => {
-      if (vp.customerNumber === fullCustNo || vp.visitPlanId === visitIdStr) {
+      if (vp.visitPlanId === visitIdStr || vp.visitScheduleId === visitIdStr || (!stopItem && vp.customerNumber === fullCustNo)) {
+        const updatedStops = (vp.stops || []).map((s: any, idx: number) =>
+          isTargetStop(s, idx)
+            ? { ...s, status: 'VISIT_COMPLETED', visitDone: true, visitCompletedTime: nowStr }
+            : s
+        );
+        const allStopsDone = updatedStops.length === 0 || updatedStops.every((s: any) => s.visitDone || s.status === 'VISIT_COMPLETED');
         return {
           ...vp,
-          status: 'COMPLETED',
-          stops: (vp.stops || []).map((s: any) => ({ ...s, status: 'VISIT_COMPLETED' }))
+          ...(allStopsDone ? { status: 'COMPLETED', visitDone: true } : {}),
+          stops: updatedStops
         };
       }
       return vp;
@@ -11289,10 +11428,19 @@ export default function App() {
     // 3. Do not create new project visit agreement on visit done.
     // If an existing PVA was already created (e.g. during OTP verification), update its completion status.
     const updatedPvas: any[] = (projectVisitAgreements || []).map(p => {
-      const isMatch = (v.visitScheduleId && (p.visitScheduleId === v.visitScheduleId || p.visitId === v.visitScheduleId)) ||
-                      (v.visitId && (p.visitScheduleId === v.visitId || p.visitId === v.visitId)) ||
-                      (p.customerId === fullCustNo && p.projectTitle === propTitle);
-      return isMatch ? { ...p, status: 'VISIT_COMPLETED', whatsappConfirmed: true, developerWhatsapp: devPhone } : p;
+      const visitMatch = (v.visitScheduleId && (p.visitScheduleId === v.visitScheduleId || p.visitId === v.visitScheduleId)) ||
+                         (v.visitId && (p.visitScheduleId === v.visitId || p.visitId === v.visitId)) ||
+                         (p.customerId === fullCustNo && p.projectTitle === propTitle);
+      if (!visitMatch) return p;
+      if (stopItem) {
+        const stopMatch =
+          (stopItem.propertyCode && p.propertyId && p.propertyId.toLowerCase() === String(stopItem.propertyCode).toLowerCase()) ||
+          (stopItem.costSheetId && p.costSheetId && p.costSheetId.toLowerCase() === String(stopItem.costSheetId).toLowerCase()) ||
+          (stopItem.stopId && p.visitStopId && p.visitStopId.toLowerCase() === String(stopItem.stopId).toLowerCase()) ||
+          (p.projectTitle && propTitle && p.projectTitle.toLowerCase() === propTitle.toLowerCase());
+        return stopMatch ? { ...p, status: 'VISIT_COMPLETED', whatsappConfirmed: true, developerWhatsapp: devPhone } : p;
+      }
+      return { ...p, status: 'VISIT_COMPLETED', whatsappConfirmed: true, developerWhatsapp: devPhone };
     });
     setProjectVisitAgreements(updatedPvas);
 
@@ -11304,12 +11452,16 @@ export default function App() {
     }
 
     // 4. Trigger WhatsApp Developer Confirmation
-    window.open(waUrl, '_blank');
+    if (cleanDevPhone) {
+      window.open(waUrl, '_blank');
+    }
 
-    alert(`✅ VISIT MARKED COMPLETED & CONFIRMED!\n\n` +
-      `📲 Dispatched WhatsApp Confirmation to Developer (${devPhone}):\n` +
+    alert(`✅ VISIT MARKED COMPLETED & CONFIRMED${stopNumLabel}!\n\n` +
+      (cleanDevPhone
+        ? `📲 Dispatched WhatsApp Confirmation to Developer (${devPhone}):\n`
+        : `⚠️ Developer mobile number not found in Property/Developer Master for "${devName}". Please add developer mobile to open WhatsApp directly.\n`) +
       `• Customer Full Name: ${custName}\n` +
-      `• 7-Digit Customer Number: ${sevenDigitCustNo}\n` +
+      `• 7-Digit Customer Number (Phone Last 7 Digits): ${sevenDigitCustNo}\n` +
       `• Property: ${propTitle}\n` +
       `• Developer: ${devName}`);
   };
@@ -11967,7 +12119,18 @@ export default function App() {
         gap: '12px'
       }}>
         <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#38bdf8' }}>SWARAMAYI ENTERPRISE CRM</div>
-        <div style={{ fontSize: '0.85rem', color: '#94a3b8' }}>Verifying active MongoDB session...</div>
+        <style>{`@keyframes swaramayiBootSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }`}</style>
+        <div
+          aria-label="Loading"
+          style={{
+            width: '34px',
+            height: '34px',
+            borderRadius: '50%',
+            border: '3px solid rgba(56, 189, 248, 0.2)',
+            borderTopColor: '#38bdf8',
+            animation: 'swaramayiBootSpin 0.8s linear infinite'
+          }}
+        />
       </div>
     );
   }
@@ -14005,40 +14168,144 @@ export default function App() {
                 })()}
 
                 {(() => {
-                  const teamAlphaCusts = customers.filter(c => !c.branch || c.branch?.includes('Head Office') || c.branch?.includes('Alpha'));
-                  const teamAlphaLeads = teamAlphaCusts.length;
-                  const teamAlphaVisits = scheduledVisits.length;
-                  const teamAlphaBkgs = bookings.length;
-                  const teamAlphaBrkVal = bookings.reduce((sum, b) => sum + parsePriceToNumeric(b.brokerage_amount || b.commission_amount || 0), 0);
-                  const teamAlphaBrk = `₹${(teamAlphaBrkVal / 100000).toFixed(2)}L`;
+                  const normalizeStr = (v: any) => String(v || '').trim().toLowerCase();
+                  const normalizePhone10 = (v: any) => {
+                    const d = String(v || '').replace(/\D/g, '');
+                    return d.length >= 10 ? d.slice(-10) : d;
+                  };
 
-                  const teamBravoCusts = customers.filter(c => c.branch && (c.branch.includes('Bravo') || c.branch.includes('Regional')));
-                  const teamBravoLeads = teamBravoCusts.length;
-                  const teamBravoVisits = siteVisits.length;
-                  const teamBravoBkgs = bookings.filter(b => b.branch && (b.branch.includes('Bravo') || b.branch.includes('Regional'))).length;
-                  const teamBravoBrkVal = bookings.filter(b => b.branch && (b.branch.includes('Bravo') || b.branch.includes('Regional'))).reduce((sum, b) => sum + parsePriceToNumeric(b.brokerage_amount || 0), 0);
-                  const teamBravoBrk = `₹${(teamBravoBrkVal / 100000).toFixed(2)}L`;
+                  const activeTeams = Array.isArray(teams) ? teams : [];
+                  const teamStats = activeTeams.map((t: any, idx: number) => {
+                    const tId = normalizeStr(t.id);
+                    const tName = String(t.team_name || t.name || `Team ${idx + 1}`).trim();
+                    const tNameLow = tName.toLowerCase();
+                    const tBranchLow = normalizeStr(t.branch_name || t.branch);
+                    const tLeaderClean = String(t.leader_name || '').replace(/Rajesh V[ae]rma/gi, 'Avishek Das').trim();
+                    const tLeaderLow = tLeaderClean.toLowerCase();
+
+                    const memberNames = new Set<string>();
+                    if (tLeaderLow) memberNames.add(tLeaderLow);
+                    (users || []).forEach((u: any) => {
+                      const uTeamId = normalizeStr(u.team_id);
+                      const uTeamName = normalizeStr(u.team_name || u.team);
+                      const uBranch = normalizeStr(u.branch || u.branch_name);
+                      const uName = normalizeStr(u.name || u.full_name);
+                      if (
+                        (tId && uTeamId === tId) ||
+                        (tNameLow && uTeamName === tNameLow) ||
+                        (tBranchLow && uBranch === tBranchLow)
+                      ) {
+                        if (uName) memberNames.add(uName);
+                      }
+                    });
+
+                    const isSingleTeam = activeTeams.length === 1;
+                    const matchesTeam = (rec: any) => {
+                      if (!rec) return false;
+                      const rTeamId = normalizeStr(rec.team_id);
+                      const rTeamName = normalizeStr(rec.team_name || rec.team);
+                      if (tId && rTeamId === tId) return true;
+                      if (tNameLow && rTeamName === tNameLow) return true;
+
+                      const rOwner = normalizeStr(rec.assigned_to || rec.salesperson || rec.advisor_name || rec.lead_owner || rec.created_by);
+                      if (rOwner && (memberNames.has(rOwner) || (tLeaderLow && rOwner.includes(tLeaderLow)))) return true;
+
+                      const rBranch = normalizeStr(rec.branch || rec.branch_name);
+                      if (tBranchLow && rBranch && (rBranch === tBranchLow || rBranch.includes(tBranchLow) || tBranchLow.includes(rBranch))) return true;
+
+                      // If there is only one active team and record has no conflicting team/branch, attribute to that team
+                      if (isSingleTeam && !rTeamId && !rTeamName && !rBranch) return true;
+                      return false;
+                    };
+
+                    // Deduplicate leads + customers for this team
+                    const seenKeys = new Set<string>();
+                    let leadsCount = 0;
+                    const addLeadIfUnique = (item: any) => {
+                      const num = normalizeStr(item.customer_number || item.customer_id || item.customerNumber);
+                      const mob = normalizePhone10(item.mobile || item.phone || item.customer_mobile);
+                      const key = num ? `num:${num}` : mob ? `mob:${mob}` : `id:${normalizeStr(item.id || item.name || item.customer_name)}`;
+                      if (seenKeys.has(key)) return;
+                      seenKeys.add(key);
+                      leadsCount += 1;
+                    };
+
+                    (leadsList || []).filter(matchesTeam).forEach(addLeadIfUnique);
+                    (customers || []).filter(matchesTeam).forEach(addLeadIfUnique);
+
+                    const allVisits = [...(scheduledVisits || []), ...(siteVisits || [])];
+                    const seenVisitIds = new Set<string>();
+                    const visitsCount = allVisits.filter((v: any) => {
+                      if (!matchesTeam(v)) return false;
+                      const vKey = normalizeStr(v.id || `${v.customer_number || v.customerName || ''}-${v.visit_date || v.date || ''}`);
+                      if (vKey && seenVisitIds.has(vKey)) return false;
+                      if (vKey) seenVisitIds.add(vKey);
+                      return true;
+                    }).length;
+
+                    const teamBkgs = (bookings || []).filter((b: any) => {
+                      const st = normalizeStr(b?.status);
+                      if (st === 'cancelled' || st === 'rejected') return false;
+                      return matchesTeam(b);
+                    });
+                    const bkgCount = teamBkgs.length;
+
+                    let brkVal = teamBkgs.reduce((sum: number, b: any) => sum + parsePriceToNumeric(b.brokerage_amount || b.commission_amount || 0), 0);
+                    if (brkVal === 0 && bkgCount > 0) {
+                      const bkgCustNums = new Set(teamBkgs.map((b: any) => normalizeStr(b.customer_number || b.customerNumber)).filter(Boolean));
+                      const bkgPropCodes = new Set(teamBkgs.map((b: any) => normalizeStr(b.property_code || b.propertyCode)).filter(Boolean));
+                      brkVal = (invoices || [])
+                        .filter((inv: any) => {
+                          const st = normalizeStr(inv?.status);
+                          if (st === 'cancelled') return false;
+                          const cN = normalizeStr(inv.customer_number || inv.customerNumber);
+                          const pC = normalizeStr(inv.property_code || inv.propertyCode);
+                          return (cN && bkgCustNums.has(cN)) || (pC && bkgPropCodes.has(pC));
+                        })
+                        .reduce((sum: number, inv: any) => sum + parsePriceToNumeric(inv.total_invoice_amount || inv.taxable_value || 0), 0);
+                    }
+                    const brkFormatted = `₹${(brkVal / 100000).toFixed(2)}L`;
+
+                    return {
+                      id: t.id || `team-${idx}`,
+                      name: tName,
+                      branch: t.branch_name || t.branch || '',
+                      leader: tLeaderClean || 'Not Assigned',
+                      leads: leadsCount,
+                      visits: visitsCount,
+                      bookings: bkgCount,
+                      brk: brkFormatted,
+                      accent: idx % 2 === 0 ? '#38bdf8' : '#fbbf24'
+                    };
+                  });
 
                   return (
                     <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
                       <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
                         <Layers size={18} color="#38bdf8" /> TEAM COMPARISON
                       </h3>
-                      <div style={{ background: isLight ? '#f8fafc' : '#0f172a', padding: '12px', borderRadius: '8px' }}>
-                        <span style={{ fontSize: '0.75rem', color: '#38bdf8', fontWeight: '800' }}>TEAM ALPHA</span>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginTop: '4px' }}>
-                          <span>Leads: {teamAlphaLeads} | Visits: {teamAlphaVisits}</span>
-                          <strong style={{ color: '#4ade80' }}>{teamAlphaBkgs} Bookings ({teamAlphaBrk})</strong>
+                      {teamStats.length > 0 ? (
+                        teamStats.map((tm) => (
+                          <div key={tm.id} style={{ background: isLight ? '#f8fafc' : '#0f172a', padding: '12px', borderRadius: '8px', border: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '0.78rem', color: tm.accent, fontWeight: '800', textTransform: 'uppercase' }}>{tm.name}</span>
+                              {tm.branch && (
+                                <span style={{ fontSize: '0.68rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>
+                                  {tm.branch} • Lead: {tm.leader}
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginTop: '6px' }}>
+                              <span>Leads: <strong>{tm.leads}</strong> | Visits: <strong>{tm.visits}</strong></span>
+                              <strong style={{ color: '#4ade80' }}>{tm.bookings} Bookings ({tm.brk})</strong>
+                            </div>
+                          </div>
+                        ))
+                      ) : (
+                        <div style={{ padding: '16px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.82rem' }}>
+                          No teams configured yet. Add teams in Role &amp; Management.
                         </div>
-                      </div>
-
-                      <div style={{ background: isLight ? '#f8fafc' : '#0f172a', padding: '12px', borderRadius: '8px' }}>
-                        <span style={{ fontSize: '0.75rem', color: '#fbbf24', fontWeight: '800' }}>TEAM BRAVO (GACHIBOWLI)</span>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginTop: '4px' }}>
-                          <span>Leads: {teamBravoLeads} | Visits: {teamBravoVisits}</span>
-                          <strong style={{ color: '#4ade80' }}>{teamBravoBkgs} Bookings ({teamBravoBrk})</strong>
-                        </div>
-                      </div>
+                      )}
                     </div>
                   );
                 })()}
@@ -14135,23 +14402,117 @@ export default function App() {
                 })()}
 
                 {(() => {
-                  const channels = [
-                    { name: 'Meta Ads', key: 'meta' },
-                    { name: 'Google Search', key: 'google' },
-                    { name: 'WhatsApp Blast', key: 'whatsapp' },
-                    { name: 'Property Portal', key: 'portal' }
+                  type RoiChannel = 'Meta / Facebook' | 'Google Ads' | 'WhatsApp' | '99acres / Portal' | 'Website' | 'Referral' | 'Others';
+                  const CHANNELS: Array<{ name: RoiChannel; costPerLead: number }> = [
+                    { name: 'Meta / Facebook', costPerLead: 350 },
+                    { name: 'Google Ads', costPerLead: 450 },
+                    { name: 'WhatsApp', costPerLead: 150 },
+                    { name: '99acres / Portal', costPerLead: 350 },
+                    { name: 'Website', costPerLead: 0 },
+                    { name: 'Referral', costPerLead: 0 },
+                    { name: 'Others', costPerLead: 0 }
                   ];
 
-                  const campaignData = channels.map(ch => {
-                    const chLeadsList = customers.filter(c => (c.source || c.lead_source || '').toLowerCase().includes(ch.key));
-                    const leadsCount = chLeadsList.length;
-                    const chBkgs = bookings.filter(b => (b.source || '').toLowerCase().includes(ch.key));
+                  const normalizeSourceChannel = (rawSource?: string): RoiChannel => {
+                    const s = String(rawSource || '').trim().toLowerCase();
+                    if (!s) return 'Others';
+                    if (s.includes('facebook') || s.includes('meta') || s.includes('instagram') || s === 'fb') return 'Meta / Facebook';
+                    if (s.includes('google') || s.includes('adwords') || s.includes('gads')) return 'Google Ads';
+                    if (s.includes('whatsapp') || s.includes('wa ')) return 'WhatsApp';
+                    if (s.includes('99acres') || s.includes('99acrs') || s.includes('99 acres') || s.includes('portal') || s.includes('magicbricks') || s.includes('housing')) return '99acres / Portal';
+                    if (s.includes('website') || s === 'web' || s.includes('swaramayi')) return 'Website';
+                    if (s.includes('referral') || s.includes('partner') || s.includes('developer')) return 'Referral';
+                    return 'Others';
+                  };
+
+                  const normalizeId = (val: any) => String(val || '').trim().toLowerCase();
+                  const normalizePhone10 = (val: any) => {
+                    const d = String(val || '').replace(/\D/g, '');
+                    return d.length >= 10 ? d.slice(-10) : d;
+                  };
+
+                  const sourceByCustNum = new Map<string, RoiChannel>();
+                  const sourceByPhone = new Map<string, RoiChannel>();
+                  const sourceByName = new Map<string, RoiChannel>();
+                  const custMapByNum = new Map<string, any>();
+                  const custMapByPhone = new Map<string, any>();
+
+                  (customers || []).forEach((c: any) => {
+                    const cNum = normalizeId(c.customer_number || c.customer_id || c.customerNumber);
+                    const cMob = normalizePhone10(c.mobile || c.phone);
+                    if (cNum) custMapByNum.set(cNum, c);
+                    if (cMob && cMob.length >= 7) custMapByPhone.set(cMob, c);
+                  });
+
+                  const leadCounts: Record<RoiChannel, number> = {
+                    'Meta / Facebook': 0, 'Google Ads': 0, 'WhatsApp': 0,
+                    '99acres / Portal': 0, 'Website': 0, 'Referral': 0, 'Others': 0
+                  };
+                  const seenKeys = new Set<string>();
+
+                  const registerLeadSource = (item: any, fallbackSrc?: string) => {
+                    const cNum = normalizeId(item.customer_number || item.customer_id || item.customerNumber);
+                    const cMob = normalizePhone10(item.mobile || item.phone || item.customer_mobile);
+                    const cName = normalizeId(item.customer_name || item.full_name || item.name);
+                    const dedupeKey = cNum ? `num:${cNum}` : cMob ? `mob:${cMob}` : cName ? `name:${cName}` : '';
+                    if (dedupeKey && seenKeys.has(dedupeKey)) return;
+                    if (dedupeKey) seenKeys.add(dedupeKey);
+
+                    const ch = normalizeSourceChannel(item.source || item.lead_source || fallbackSrc || '');
+                    leadCounts[ch] += 1;
+                    if (cNum) sourceByCustNum.set(cNum, ch);
+                    if (cMob && cMob.length >= 7) sourceByPhone.set(cMob, ch);
+                    if (cName && cName.length > 2) sourceByName.set(cName, ch);
+                  };
+
+                  (leadsList || []).forEach((l: any) => {
+                    const cNum = normalizeId(l.customer_number || l.customer_id);
+                    const cMob = normalizePhone10(l.mobile || l.phone || l.customer_mobile);
+                    const linked = (cNum && custMapByNum.get(cNum)) || (cMob && custMapByPhone.get(cMob));
+                    registerLeadSource(l, linked?.lead_source || linked?.source);
+                  });
+                  (customers || []).forEach((c: any) => registerLeadSource(c));
+
+                  const resolveChannelForRecord = (rec: any): RoiChannel => {
+                    const cNum = normalizeId(rec?.customer_number || rec?.customerNumber || rec?.customerId || rec?.customer_id);
+                    const cMob = normalizePhone10(rec?.customer_mobile || rec?.customerMobile || rec?.mobile || rec?.phone);
+                    const cName = normalizeId(rec?.customer_name || rec?.customerName || rec?.full_name || rec?.name);
+                    if (cNum && sourceByCustNum.has(cNum)) return sourceByCustNum.get(cNum)!;
+                    if (cMob && cMob.length >= 7 && sourceByPhone.has(cMob)) return sourceByPhone.get(cMob)!;
+                    if (cName && sourceByName.has(cName)) return sourceByName.get(cName)!;
+                    if (rec?.source || rec?.lead_source || rec?.leadSource) {
+                      return normalizeSourceChannel(rec.source || rec.lead_source || rec.leadSource);
+                    }
+                    return 'Others';
+                  };
+
+                  const campaignData = CHANNELS.map(ch => {
+                    const leadsCount = leadCounts[ch.name];
+                    const chBkgs = (bookings || []).filter((b: any) => {
+                      const st = normalizeId(b?.status);
+                      if (st === 'cancelled' || st === 'rejected') return false;
+                      return resolveChannelForRecord(b) === ch.name;
+                    });
                     const bkgCount = chBkgs.length;
-                    const brkVal = chBkgs.reduce((sum, b) => sum + parsePriceToNumeric(b.brokerage_amount || b.commission_amount || 0), 0);
+                    let brkVal = chBkgs.reduce((sum: number, b: any) => sum + parsePriceToNumeric(b.brokerage_amount || b.commission_amount || 0), 0);
+                    if (brkVal === 0 && bkgCount > 0) {
+                      const bkgCustNums = new Set(chBkgs.map((b: any) => normalizeId(b.customer_number || b.customerNumber)).filter(Boolean));
+                      const bkgPropCodes = new Set(chBkgs.map((b: any) => normalizeId(b.property_code || b.propertyCode)).filter(Boolean));
+                      brkVal = (invoices || [])
+                        .filter((inv: any) => {
+                          if (normalizeId(inv?.status) === 'cancelled') return false;
+                          const cN = normalizeId(inv.customer_number || inv.customerNumber);
+                          const pC = normalizeId(inv.property_code || inv.propertyCode);
+                          return (cN && bkgCustNums.has(cN)) || (pC && bkgPropCodes.has(pC));
+                        })
+                        .reduce((sum: number, inv: any) => sum + parsePriceToNumeric(inv.total_invoice_amount || inv.taxable_value || 0), 0);
+                    }
                     const brk = `₹${(brkVal / 100000).toFixed(2)}L`;
-                    const spendVal = leadsCount * 350;
-                    const spend = spendVal > 0 ? `₹${spendVal.toLocaleString()}` : '₹0';
-                    const roi = spendVal > 0 && brkVal > 0 ? `${Math.round(((brkVal - spendVal) / spendVal) * 100)}%` : '0%';
+                    const spendVal = leadsCount * ch.costPerLead;
+                    const spend = spendVal > 0 ? `₹${spendVal.toLocaleString('en-IN')}` : '₹0';
+                    const roi = spendVal > 0 && brkVal > 0
+                      ? `${Math.round(((brkVal - spendVal) / spendVal) * 100)}%`
+                      : brkVal > 0 ? 'Organic' : '0%';
 
                     return { ch: ch.name, spend, leads: leadsCount, bkg: bkgCount, brk, roi };
                   });
@@ -15483,7 +15844,7 @@ export default function App() {
           return '';
         };
 
-        const custEmail = cust.email || liveViewCust?.email || `${custName.toLowerCase().replace(/[^a-z0-9]/g, '.')}37@gmail.com`;
+        const custEmail = (cust.email && cust.email !== 'customer@example.com' ? cust.email : '') || (liveViewCust?.email && liveViewCust.email !== 'customer@example.com' ? liveViewCust.email : '') || 'N/A';
         const preferredLoc = cust.preferredLocation || liveViewMatch?.preferredArea || liveViewCust?.preferred_location || prop.locality || cs.locality || '';
         const budgetRange = cust.budgetRange || formatViewBudget(liveViewMatch) || formatViewBudget(liveViewCust) || cust.budget || 'As per Requirement';
         
@@ -18052,7 +18413,7 @@ export default function App() {
                         property_title: prop.title || `${prop.property_code} Residence`,
                         developer_name: prop.developer || prop.builder || '',
                         developer_gstin: prop.developer_gstin || '',
-                        property_locality: prop.locality || '',
+                        property_locality: getProperPropertyLocation(prop),
                         property_configuration: prop.configuration || '',
                         flat_price: String(computedFlatPrice),
                         parking_price: String(computedParkPrice),
@@ -18094,7 +18455,7 @@ export default function App() {
                             property_title: matched.title || `${val} Residence`,
                             developer_name: matched.developer || matched.builder || '',
                             developer_gstin: matched.developer_gstin || '',
-                            property_locality: matched.locality || '',
+                            property_locality: getProperPropertyLocation(matched),
                             property_configuration: matched.configuration || '',
                             flat_price: String(fPrice),
                             parking_price: String(pPrice),
@@ -18177,10 +18538,10 @@ export default function App() {
                           customer_name: selected.name || selected.customer_name || selected.customerName || createInvoiceForm.customer_name,
                           customer_number: selected.customer_number || selected.customerNumber || selected.id || '',
                           customer_mobile: selected.mobile || selected.phone || selected.customer_mobile || createInvoiceForm.customer_mobile,
-                          customer_email: selected.email || `${(selected.name || selected.customer_name || 'customer').toLowerCase().replace(/[^a-z0-9]/g, '.')}@gmail.com`,
-                          customer_address: selected.address || (selected.preferred_location ? `Plot 42, ${selected.preferred_location}, Hyderabad - 500033` : 'Flat 402, Jubilee Hills, Hyderabad - 500033'),
-                          place_of_supply: selected.state || '36 - Telangana',
-                          customer_gstin_pan: selected.gstin || selected.pan || '36ABCDE1234F1Z5'
+                          customer_email: (selected.email && selected.email !== 'customer@example.com') ? selected.email : '',
+                          customer_address: selected.address || selected.full_address || selected.preferred_location || '',
+                          place_of_supply: selected.place_of_supply || selected.state || 'West Bengal',
+                          customer_gstin_pan: selected.gstin || selected.pan || ''
                         });
                       }}
                     />
@@ -18205,10 +18566,10 @@ export default function App() {
                               customer_number: val,
                               customer_name: matched.name || matched.customer_name || createInvoiceForm.customer_name,
                               customer_mobile: matched.mobile || matched.phone || createInvoiceForm.customer_mobile,
-                              customer_email: matched.email || `${(matched.name || 'customer').toLowerCase().replace(/[^a-z0-9]/g, '.')}@gmail.com`,
-                              customer_address: matched.address || (matched.preferred_location ? `Plot 42, ${matched.preferred_location}, Hyderabad - 500033` : 'Flat 402, Jubilee Hills, Hyderabad - 500033'),
-                              place_of_supply: matched.state || '36 - Telangana',
-                              customer_gstin_pan: matched.gstin || matched.pan || '36ABCDE1234F1Z5'
+                              customer_email: (matched.email && matched.email !== 'customer@example.com') ? matched.email : '',
+                              customer_address: matched.address || matched.full_address || matched.preferred_location || '',
+                              place_of_supply: matched.place_of_supply || matched.state || 'West Bengal',
+                              customer_gstin_pan: matched.gstin || matched.pan || ''
                             });
                           } else {
                             setCreateInvoiceForm({ ...createInvoiceForm, customer_number: val });
@@ -18240,12 +18601,12 @@ export default function App() {
 
                     <div>
                       <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Place of Supply (State) *</label>
-                      <input type="text" value={createInvoiceForm.place_of_supply || ''} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, place_of_supply: e.target.value })} placeholder="36 - Telangana" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
+                      <input type="text" value={createInvoiceForm.place_of_supply || 'West Bengal'} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, place_of_supply: e.target.value })} placeholder="West Bengal" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
                     </div>
 
                     <div>
                       <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>GSTIN / PAN (Optional)</label>
-                      <input type="text" value={createInvoiceForm.customer_gstin_pan || ''} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, customer_gstin_pan: e.target.value })} placeholder="36ABCDE1234F1Z5 or PAN" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
+                      <input type="text" value={createInvoiceForm.customer_gstin_pan || ''} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, customer_gstin_pan: e.target.value })} placeholder="Leave blank for N/A or enter GSTIN/PAN" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
                     </div>
                   </div>
 
@@ -18781,9 +19142,9 @@ export default function App() {
                         <input 
                           type="text" 
                           disabled={!isSuperAdmin}
-                          value={createInvoiceForm.company_email || 'billing@swaramayi.com'} 
+                          value={createInvoiceForm.company_email || 'avishek@swaramayi.info'} 
                           onChange={(e) => isSuperAdmin && setCreateInvoiceForm({ ...createInvoiceForm, company_email: e.target.value })} 
-                          placeholder="billing@swaramayi.com" 
+                          placeholder="avishek@swaramayi.info" 
                           style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
                         />
                       </div>
@@ -19142,14 +19503,63 @@ export default function App() {
                   <span>🆔 WBRERA: {showPrintInvoiceModal.invoice.company_rera_no || 'WBRERA/A/NOR/2025/000737'}</span>
                   <span>📧 Email: {showPrintInvoiceModal.invoice.company_email || 'avishek@swaramayi.info'}</span>
                   <span>📱 Phone: {showPrintInvoiceModal.invoice.company_mobile || '+91 88021 30791'}</span>
-                  <span>🌐 Web: {showPrintInvoiceModal.invoice.company_website || 'https://web.swaramayi.info'}</span>
+                  <span>🌐 Web: {(!showPrintInvoiceModal.invoice.company_website || showPrintInvoiceModal.invoice.company_website.includes('swaramayi.com') || showPrintInvoiceModal.invoice.company_website.includes('www.swaramayi.info')) ? 'https://web.swaramayi.info' : showPrintInvoiceModal.invoice.company_website}</span>
                 </div>
               </div>
 
               {/* TWO-COLUMN INFORMATIONAL CARDS */}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
                 {(() => {
-                  const isDevInvoice = showPrintInvoiceModal.invoice.invoice_category === 'DEVELOPER';
+                  const inv = showPrintInvoiceModal.invoice;
+                  const isDevInvoice = inv.invoice_category === 'DEVELOPER';
+                  const matchedProp = properties.find((p: any) =>
+                    (inv.property_code && p.property_code === inv.property_code) ||
+                    (inv.property_id && p.id === inv.property_id) ||
+                    (inv.property_title && (p.title || '').toLowerCase() === inv.property_title.toLowerCase())
+                  );
+                  const matchedCust = customers.find((c: any) =>
+                    (inv.customer_number && (c.customer_number === inv.customer_number || c.customerNumber === inv.customer_number)) ||
+                    (inv.customer_id && c.id === inv.customer_id) ||
+                    (inv.customer_mobile && (c.mobile === inv.customer_mobile || c.phone === inv.customer_mobile)) ||
+                    (inv.customer_name && (c.name || c.customer_name || '').toLowerCase() === inv.customer_name.toLowerCase())
+                  );
+
+                  const dynBranch = inv.branch_name || 'Head Office (Kolkata)';
+                  const dynCustName = inv.customer_name || matchedCust?.name || matchedCust?.customer_name || 'N/A';
+                  const dynCustNum = inv.customer_number || matchedCust?.customer_number || matchedCust?.customerNumber || 'N/A';
+                  const dynCustMobile = (inv.customer_mobile && inv.customer_mobile !== '+91 90490 12345')
+                    ? inv.customer_mobile
+                    : (matchedCust?.mobile || matchedCust?.phone || 'N/A');
+
+                  const rawEmail = (inv.customer_email || '').trim();
+                  const isDummyEmail = !rawEmail || rawEmail === 'customer@example.com' || rawEmail === 'customer@gmail.com' || rawEmail.includes('customcr');
+                  const matchedCustEmail = (matchedCust?.email || '').trim();
+                  const dynCustEmail = !isDummyEmail
+                    ? rawEmail
+                    : (matchedCustEmail && matchedCustEmail !== 'customer@example.com' ? matchedCustEmail : 'N/A');
+
+                  const dynPlaceOfSupply = (inv.place_of_supply && inv.place_of_supply !== '36 - Telangana' && inv.place_of_supply !== '19 - West Bengal')
+                    ? inv.place_of_supply
+                    : (matchedCust?.place_of_supply || matchedCust?.state || 'West Bengal');
+
+                  const rawGstinPan = (inv.customer_gstin_pan || '').trim();
+                  const isDummyGstin = !rawGstinPan || rawGstinPan === '36ABCDE1234F1Z5';
+                  const dynGstinPan = !isDummyGstin
+                    ? rawGstinPan
+                    : (matchedCust?.gstin || matchedCust?.pan || 'N/A');
+
+                  const dynCustAddress = (inv.customer_address && !inv.customer_address.includes('Jubilee Hills'))
+                    ? inv.customer_address
+                    : (matchedCust?.address || matchedCust?.full_address || matchedCust?.preferred_location || 'N/A');
+
+                  const dynPropCode = inv.property_code || matchedProp?.property_code || 'N/A';
+                  const dynPropTitle = inv.property_title || matchedProp?.title || 'N/A';
+                  const dynDevName = inv.developer_name || matchedProp?.developer || matchedProp?.developer_name || 'N/A';
+                  const dynPropConfig = (inv.property_configuration && inv.property_configuration !== '3 BHK Luxury Apartment')
+                    ? inv.property_configuration
+                    : (matchedProp?.configuration || matchedProp?.bhk || matchedProp?.type || 'N/A');
+                  const dynPropLocality = getProperPropertyLocation(matchedProp, inv.property_locality) || 'N/A';
+
                   const customerBillingCard = (
                     <div key="customer-billing" style={{ background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.78rem' }}>
                       <div style={{ borderBottom: `1px solid ${activeT.cardBorder}`, paddingBottom: '4px', marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -19159,42 +19569,42 @@ export default function App() {
 
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748b' }}>Issuing Branch:</span>
-                        <strong style={{ color: activeT.cardTitle }}>{showPrintInvoiceModal.invoice.branch_name || 'Kolkata Branch'}</strong>
+                        <strong style={{ color: activeT.cardTitle }}>{dynBranch}</strong>
                       </div>
 
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748b' }}>Billed To:</span>
-                        <strong style={{ color: '#0f172a' }}>{showPrintInvoiceModal.invoice.customer_name}</strong>
+                        <strong style={{ color: '#0f172a' }}>{dynCustName}</strong>
                       </div>
 
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748b' }}>Customer ID:</span>
-                        <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>{showPrintInvoiceModal.invoice.customer_number || 'N/A'}</span>
+                        <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>{dynCustNum}</span>
                       </div>
 
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748b' }}>Contact Phone:</span>
-                        <strong>{showPrintInvoiceModal.invoice.customer_mobile || '+91 90490 12345'}</strong>
+                        <strong>{dynCustMobile}</strong>
                       </div>
 
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748b' }}>Email Address:</span>
-                        <span>{showPrintInvoiceModal.invoice.customer_email || ''}</span>
+                        <span>{dynCustEmail}</span>
                       </div>
 
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748b' }}>Place of Supply:</span>
-                        <strong>{showPrintInvoiceModal.invoice.place_of_supply || '36 - Telangana'}</strong>
+                        <strong>{dynPlaceOfSupply}</strong>
                       </div>
 
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748b' }}>GSTIN / PAN:</span>
-                        <strong style={{ fontFamily: 'monospace' }}>{showPrintInvoiceModal.invoice.customer_gstin_pan || '36ABCDE1234F1Z5'}</strong>
+                        <strong style={{ fontFamily: 'monospace' }}>{dynGstinPan}</strong>
                       </div>
 
                       <div style={{ borderTop: `1px solid ${activeT.cardBorder}`, paddingTop: '4px', marginTop: '2px' }}>
                         <span style={{ color: '#64748b', display: 'block', marginBottom: '1px' }}>Billing Address:</span>
-                        <div style={{ fontWeight: '600', color: '#1e293b' }}>{showPrintInvoiceModal.invoice.customer_address || 'Flat 402, Royal Heights, Jubilee Hills, Hyderabad - 500033'}</div>
+                        <div style={{ fontWeight: '600', color: '#1e293b' }}>{dynCustAddress}</div>
                       </div>
                     </div>
                   );
@@ -19208,27 +19618,27 @@ export default function App() {
 
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748b' }}>Property Code:</span>
-                        <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>{showPrintInvoiceModal.invoice.property_code || 'N/A'}</span>
+                        <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>{dynPropCode}</span>
                       </div>
 
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748b' }}>Property Title:</span>
-                        <strong style={{ color: '#0f172a' }}>{showPrintInvoiceModal.invoice.property_title}</strong>
+                        <strong style={{ color: '#0f172a' }}>{dynPropTitle}</strong>
                       </div>
 
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748b' }}>Developer / Builder:</span>
-                        <strong>{showPrintInvoiceModal.invoice.developer_name || ''}</strong>
+                        <strong>{dynDevName}</strong>
                       </div>
 
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748b' }}>Configuration:</span>
-                        <span>{showPrintInvoiceModal.invoice.property_configuration || '3 BHK Luxury Apartment'}</span>
+                        <span>{dynPropConfig}</span>
                       </div>
 
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748b' }}>Locality / City:</span>
-                        <span>{showPrintInvoiceModal.invoice.property_locality || '-'}</span>
+                        <span>{dynPropLocality}</span>
                       </div>
 
                       <div style={{ borderTop: `1px solid ${activeT.cardBorder}`, paddingTop: '4px', marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
@@ -19356,9 +19766,6 @@ export default function App() {
                   <span style={{ fontSize: '0.72rem', color: '#16a34a', fontWeight: '900', display: 'flex', alignItems: 'center', gap: '4px' }}>
                     <CheckCircle2 size={15} color="#16a34a" /> AUTHORIZED DIGITAL SIGNATURE
                   </span>
-                  <div style={{ background: '#ffffff', border: `1px solid ${activeT.cardBorder}`, padding: '3px 8px', borderRadius: '6px', fontSize: '0.68rem', color: activeT.footerText, fontFamily: 'monospace', fontWeight: '700' }}>
-                    SHA256-INV-STAMP-#904128
-                  </div>
                 </div>
               </div>
 
@@ -19731,7 +20138,7 @@ export default function App() {
                     Step 1: Lead Source Attribution & Marketing Details
                   </h4>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr 1fr', gap: '12px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr 1fr 1fr', gap: '12px' }}>
                     <div>
                       <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Lead Source *</label>
                       <select
@@ -19752,6 +20159,20 @@ export default function App() {
                         <option value="Customer / Partner Referral">Customer / Partner Referral</option>
                         <option value="Walk-in Visitor">Walk-in Visitor</option>
                       </select>
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Lead Date *</label>
+                      <input
+                        type="date"
+                        required
+                        value={newCustomerForm.lead_date || newLeadForm.lead_date || new Date().toISOString().split('T')[0]}
+                        onChange={e => {
+                          setNewCustomerForm({ ...newCustomerForm, lead_date: e.target.value });
+                          setNewLeadForm({ ...newLeadForm, lead_date: e.target.value });
+                        }}
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.86rem' }}
+                      />
                     </div>
 
                     <div>
@@ -20278,7 +20699,8 @@ export default function App() {
                       <LocationAutocompleteInput
                         isLight={isLight}
                         value={newCustomerForm.preferredArea || ''}
-                        onChange={(val) => setNewCustomerForm({ ...newCustomerForm, preferredArea: val })}
+                        onChange={(val) => setNewCustomerForm({ ...newCustomerForm, preferredArea: val, preferredLat: undefined, preferredLng: undefined } as any)}
+                        onSelectLocation={(loc) => setNewCustomerForm((prev: any) => ({ ...prev, preferredArea: loc.fullText, preferredLat: loc.lat, preferredLng: loc.lng }))}
                         placeholder="e.g. Enter preferred locality or sector"
                         required={true}
                         style={{

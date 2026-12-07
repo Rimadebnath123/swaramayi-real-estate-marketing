@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { Plus, UserPlus, Trash2, Search, FileText, Printer, Download, X, Edit, Save, CheckCircle2, Eye } from 'lucide-react';
+import { LocationAutocompleteInput } from './LocationAutocompleteInput';
+import { geocodeAddress } from '../utils/googleMapsLoader';
 
 interface CustomerManagementViewProps {
   currentRole?: string;
@@ -535,7 +537,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     setShowEditCustomerDialog(true);
   };
 
-  const handleSaveCustomerEdits = (e: React.FormEvent) => {
+  const handleSaveCustomerEdits = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCustomerRecord) return;
 
@@ -573,6 +575,17 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
       : (editingCustomerRecord.amenities ? String(editingCustomerRecord.amenities).split(',').map((s: string) => s.trim()).filter(Boolean) : []);
 
     const preferredAreaVal = editingCustomerRecord.preferredArea || editingCustomerRecord.locality || '';
+    let resolvedPrefLat = editingCustomerRecord.preferredLat;
+    let resolvedPrefLng = editingCustomerRecord.preferredLng;
+    if (preferredAreaVal && (!resolvedPrefLat || !resolvedPrefLng)) {
+      try {
+        const geo = await geocodeAddress(preferredAreaVal);
+        if (geo) {
+          resolvedPrefLat = geo.lat;
+          resolvedPrefLng = geo.lng;
+        }
+      } catch {}
+    }
 
     const updatedCust = {
       ...editingCustomerRecord,
@@ -622,6 +635,8 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
       // Step 5
       preferredArea: preferredAreaVal,
       preferred_location: preferredAreaVal,
+      preferredLat: resolvedPrefLat,
+      preferredLng: resolvedPrefLng,
       secondary_areas: editingCustomerRecord.secondary_areas,
       secondaryAreas: editingCustomerRecord.secondary_areas,
       radius_km: Number(editingCustomerRecord.radius_km) || 2,
@@ -2717,6 +2732,21 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                               >
                                 🆔 {c.customer_number}
                               </span>
+                            {(() => {
+                              const rawDate = c.lead_date || matchingLead?.lead_date || matchingLead?.created_at || c.created_at || '';
+                              let formattedDate = '';
+                              if (rawDate) {
+                                const parsed = new Date(rawDate);
+                                formattedDate = !isNaN(parsed.getTime())
+                                  ? parsed.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+                                  : String(rawDate).split(',')[0].trim();
+                              }
+                              return formattedDate ? (
+                                <span style={{ fontSize: '0.72rem', color: '#fbbf24', fontFamily: 'monospace', fontWeight: '700', background: 'rgba(251, 191, 36, 0.1)', border: '1px solid rgba(251, 191, 36, 0.3)', padding: '2px 6px', borderRadius: '4px' }}>
+                                  📅 Lead Date: {formattedDate}
+                                </span>
+                              ) : null;
+                            })()}
                             {matchingLead && (
                               <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontFamily: 'monospace', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '2px 6px', borderRadius: '4px' }}>
                                 📋 {matchingLead.lead_number}
@@ -2916,6 +2946,21 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                                 </span>
                               );
                             })()}
+                            {(() => {
+                              const rawDate = c.lead_date || matchingLead?.lead_date || matchingLead?.created_at || c.created_at || '';
+                              let formattedDate = '';
+                              if (rawDate) {
+                                const parsed = new Date(rawDate);
+                                formattedDate = !isNaN(parsed.getTime())
+                                  ? parsed.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+                                  : String(rawDate).split(',')[0].trim();
+                              }
+                              return formattedDate ? (
+                                <div style={{ fontSize: '0.72rem', color: '#fbbf24', fontFamily: 'monospace', fontWeight: '700', marginTop: '4px' }}>
+                                  📅 Lead Date: {formattedDate}
+                                </div>
+                              ) : null;
+                            })()}
                             {matchingLead && (
                               <div style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontFamily: 'monospace', marginTop: '2px' }}>
                                 📋 {matchingLead.lead_number}
@@ -2926,7 +2971,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                           <td style={{ padding: '12px' }}>
                             <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.9rem' }}>{c.name}</strong>
                             <br /><span style={{ fontSize: '0.75rem', color: '#4ade80', fontFamily: 'monospace' }}>{maskPhone(c.mobile)}</span>
-                            {c.email && (
+                            {c.email && c.email !== 'customer@example.com' && (
                               <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', display: 'block' }}>{c.email}</span>
                             )}
                           </td>
@@ -4073,20 +4118,23 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                     <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
                       <div>
                         <label style={labelStyle}>Primary Preferred Locality *</label>
-                        <input
-                          type="text"
+                        <LocationAutocompleteInput
+                          isLight={isLight}
                           value={er.preferredArea || ''}
-                          onChange={e => setEditingCustomerRecord({ ...er, preferredArea: e.target.value })}
+                          onChange={(val: string) => setEditingCustomerRecord({ ...er, preferredArea: val, preferredLat: undefined, preferredLng: undefined })}
+                          onSelectLocation={(loc) => setEditingCustomerRecord((prev: any) => ({ ...prev, preferredArea: loc.fullText, preferredLat: loc.lat, preferredLng: loc.lng }))}
                           placeholder="e.g. Madhyamgram, Kolkata"
+                          required={true}
                           style={inputStyle}
                         />
                       </div>
                       <div>
                         <label style={labelStyle}>Secondary Preferred Localities</label>
-                        <input
-                          type="text"
+                        <LocationAutocompleteInput
+                          isLight={isLight}
+                          isMulti={true}
                           value={er.secondary_areas || ''}
-                          onChange={e => setEditingCustomerRecord({ ...er, secondary_areas: e.target.value })}
+                          onChange={(val: string) => setEditingCustomerRecord({ ...er, secondary_areas: val })}
                           placeholder="e.g. Barasat, Sodepur"
                           style={inputStyle}
                         />

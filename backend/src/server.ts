@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import compression from 'compression';
 import dotenv from 'dotenv';
 import path from 'path';
 import mongoose from 'mongoose';
@@ -38,6 +39,7 @@ app.use(cors({
   origin: true,
   credentials: true
 }));
+app.use(compression());
 // Anti-Cache Headers: Ensure no device or proxy caches API responses
 app.use((req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');

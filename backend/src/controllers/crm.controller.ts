@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
 import { dbStore, loadData, saveData, logAudit, generateID } from '../db/database.js';
 import { AuthRequest } from '../middleware/auth.js';
+import { upsertCoordCacheEntries, getCoordKey, parseCoordNumber } from '../utils/locationResolver.js';
 
 function maskPhone(phone: string): string {
   if (!phone || phone.length <= 5) return '***';
@@ -691,6 +692,82 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
 export async function syncMongoDB(req: AuthRequest, res: Response) {
   const payload = req.body;
   if (payload) {
+    // FAST SINGLE-PROPERTY UPSERT PATH: Avoids 747-item diff/bulkWrite & blocking geocoding
+    if (payload.upsert_property && typeof payload.upsert_property === 'object') {
+      const rawProp = payload.upsert_property;
+      const cleanProp: any = {
+        ...rawProp,
+        locality: cleanAddressText(rawProp.locality || ''),
+        full_address: cleanAddressText(rawProp.full_address || rawProp.address || rawProp.locality || ''),
+        address: cleanAddressText(rawProp.address || rawProp.full_address || rawProp.locality || '')
+      };
+      const targetId = String(cleanProp.id || '').trim().toLowerCase();
+      const targetCode = String(cleanProp.property_code || cleanProp.code || '').trim().toLowerCase();
+
+      if (!Array.isArray(dbStore.data.properties)) {
+        dbStore.data.properties = [];
+      }
+      const existingIdx = dbStore.data.properties.findIndex((p: any) => {
+        const pId = String(p?.id || '').trim().toLowerCase();
+        const pCode = String(p?.property_code || p?.code || '').trim().toLowerCase();
+        return (targetId && pId === targetId) || (targetCode && pCode === targetCode);
+      });
+      if (existingIdx >= 0) {
+        dbStore.data.properties[existingIdx] = { ...dbStore.data.properties[existingIdx], ...cleanProp };
+      } else {
+        dbStore.data.properties.unshift(cleanProp);
+      }
+      dbStore.save();
+
+      if (mongoose.connection.readyState === 1) {
+        const filterOr: any[] = [];
+        if (cleanProp.id) filterOr.push({ id: cleanProp.id });
+        if (cleanProp.property_code) filterOr.push({ property_code: cleanProp.property_code });
+        const filter = filterOr.length > 0 ? { $or: filterOr } : { id: cleanProp.id };
+        const { _id, ...setFields } = cleanProp;
+        await PropertyModel.updateOne(filter, { $set: setFields }, { upsert: true });
+      }
+
+      // Non-blocking background address enrichment if location is still generic
+      const needsResolve =
+        isGenericLocation(cleanProp?.locality) ||
+        isGenericLocation(cleanProp?.full_address || cleanProp?.address) ||
+        String(cleanProp?.full_address || '').toLowerCase().includes('greater kolkata');
+      if (needsResolve) {
+        resolveAndPersistLocationAsync(cleanProp)
+          .then(async (enriched) => {
+            if (!enriched) return;
+            if (Array.isArray(dbStore.data.properties)) {
+              dbStore.data.properties = dbStore.data.properties.map((p: any) => {
+                const pId = String(p?.id || '').trim().toLowerCase();
+                const pCode = String(p?.property_code || p?.code || '').trim().toLowerCase();
+                return ((targetId && pId === targetId) || (targetCode && pCode === targetCode))
+                  ? { ...p, ...enriched }
+                  : p;
+              });
+              dbStore.save();
+            }
+            if (mongoose.connection.readyState === 1) {
+              const filterOr: any[] = [];
+              if (enriched.id) filterOr.push({ id: enriched.id });
+              if (enriched.property_code) filterOr.push({ property_code: enriched.property_code });
+              if (filterOr.length > 0) {
+                const { _id: _eid, ...enrichedSet } = enriched;
+                await PropertyModel.updateOne({ $or: filterOr }, { $set: enrichedSet });
+              }
+            }
+          })
+          .catch(() => {});
+      }
+
+      return res.json({
+        status: 'SUCCESS',
+        message: 'Property saved to MongoDB Atlas',
+        property: cleanProp,
+        synced_at: new Date().toISOString()
+      });
+    }
+
     const isTestRecord = (rec: any) => {
       if (!rec || typeof rec !== 'object') return true;
       if (rec.is_test === true || rec.is_demo === true || rec.is_dummy === true || rec.test_record === true) {
@@ -1448,6 +1525,44 @@ export async function getNextSequenceCode(req: AuthRequest, res: Response) {
       status: 'ERROR',
       message: err?.message || 'Failed to reserve sequence code'
     });
+  }
+}
+
+export async function cachePropertyLocations(req: AuthRequest, res: Response) {
+  try {
+    const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const updatedCount = upsertCoordCacheEntries(entries);
+    if (updatedCount > 0 && Array.isArray(dbStore.data.properties)) {
+      const entryMap = new Map<string, { locality: string; full_address: string }>();
+      for (const e of entries) {
+        if (e?.key && e?.full_address) {
+          entryMap.set(String(e.key).trim(), {
+            locality: String(e.locality || '').trim(),
+            full_address: String(e.full_address).trim()
+          });
+        }
+      }
+      let touched = false;
+      for (const p of dbStore.data.properties as any[]) {
+        const lat = parseCoordNumber(p?.latitude ?? p?.lat ?? p?.gps_lat);
+        const lng = parseCoordNumber(p?.longitude ?? p?.lng ?? p?.lon ?? p?.gps_lng);
+        if (lat !== null && lng !== null) {
+          const hit = entryMap.get(getCoordKey(lat, lng));
+          if (hit) {
+            if (hit.locality) p.locality = hit.locality;
+            p.full_address = hit.full_address;
+            p.address = hit.full_address;
+            touched = true;
+          }
+        }
+      }
+      if (touched) {
+        saveData();
+      }
+    }
+    return res.json({ status: 'SUCCESS', updatedCount });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'ERROR', message: err?.message || 'Failed to cache locations' });
   }
 }
 

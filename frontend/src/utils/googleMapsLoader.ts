@@ -456,6 +456,57 @@ export const geocodeAddressWithDetails = async (
   return null;
 };
 
+export const cleanPropertyAddressText = (val: any): string =>
+  String(val || '')
+    .replace(/,\s*Greater Kolkata\b/gi, '')
+    .replace(/^Greater Kolkata,\s*/gi, '')
+    .replace(/^Greater Kolkata$/gi, '')
+    .trim();
+
+export const getProperPropertyLocation = (p: any, fallback?: string): string => {
+  const genericSet = new Set(['n/a', 'na', 'kolkata', 'locality hub', '-', 'kondapur, hyderabad']);
+  const isGeneric = (s: string) => !s || genericSet.has(s.toLowerCase());
+
+  if (p) {
+    const parseCoord = (raw: any) => {
+      const cleaned = String(raw || '').trim();
+      if (!cleaned) return NaN;
+      const num = parseFloat(cleaned.replace(/[^\d.\-+]/g, ''));
+      if (isNaN(num)) return NaN;
+      return /[SW]/i.test(cleaned) ? -Math.abs(num) : num;
+    };
+    const lat = parseCoord(p?.latitude ?? p?.lat ?? p?.gps_lat);
+    const lng = parseCoord(p?.longitude ?? p?.lng ?? p?.lon ?? p?.gps_lng);
+    if (!isNaN(lat) && !isNaN(lng) && !(lat === 0 && lng === 0)) {
+      try {
+        if (typeof window !== 'undefined') {
+          const rawCache = window.localStorage.getItem('swaramayi_google_geo_cache_v1');
+          if (rawCache) {
+            const cache = JSON.parse(rawCache);
+            const key = `${lat.toFixed(6)},${lng.toFixed(6)}`;
+            const cachedFull = cleanPropertyAddressText(cache?.[key]?.fullAddress);
+            if (!isGeneric(cachedFull)) return cachedFull;
+            const cachedLoc = cleanPropertyAddressText(cache?.[key]?.locality);
+            if (!isGeneric(cachedLoc)) return cachedLoc;
+          }
+        }
+      } catch {}
+    }
+
+    const full = cleanPropertyAddressText(p?.full_address || p?.address || p?.location_address);
+    if (!isGeneric(full) && !/\b(barrackpur|barasat)\s*-\s*[ivx0-9]+\b/i.test(full)) {
+      return full;
+    }
+
+    const loc = cleanPropertyAddressText(p?.locality || p?.location || p?.city);
+    if (!isGeneric(loc)) return loc;
+  }
+
+  const fb = cleanPropertyAddressText(fallback);
+  if (!isGeneric(fb)) return fb;
+  return '';
+};
+
 export const geocodeAddress = async (address: string): Promise<{ lat: number; lng: number } | null> => {
   if (!address || !address.trim()) return null;
   const cleanAddr = normalizePlaceQuery(address).toLowerCase();
@@ -466,17 +517,67 @@ export const geocodeAddress = async (address: string): Promise<{ lat: number; ln
   return detail ? { lat: detail.lat, lng: detail.lng } : null;
 };
 
-const reverseGeocodeCache = new Map<string, string>();
+const reverseGeocodeCache = new Map<string, { fullAddress: string; locality: string; rawDetails: any }>();
+
+// Extract a concise neighborhood/locality name (e.g. "Shaktipur, Agarpara") from Google/Nominatim reverse-geocode results
+export const extractLocalityFromReverseGeocode = (fullAddress: string, rawDetails: any): string => {
+  const parts: string[] = [];
+  const pushUnique = (val?: string) => {
+    const cleaned = String(val || '').trim();
+    if (!cleaned) return;
+    if (/^(west bengal|india|greater kolkata|\d{6})$/i.test(cleaned)) return;
+    if (!parts.some(p => p.toLowerCase() === cleaned.toLowerCase())) {
+      parts.push(cleaned);
+    }
+  };
+
+  if (Array.isArray(rawDetails?.address_components)) {
+    const comps = rawDetails.address_components;
+    const findType = (t: string) =>
+      comps.find((c: any) => Array.isArray(c.types) && c.types.includes(t))?.long_name;
+    pushUnique(findType('sublocality_level_2'));
+    pushUnique(findType('sublocality_level_1') || findType('sublocality') || findType('neighborhood'));
+    if (parts.length < 2) {
+      pushUnique(findType('locality') || findType('administrative_area_level_3'));
+    }
+  } else if (rawDetails && typeof rawDetails === 'object') {
+    pushUnique(rawDetails.neighbourhood || rawDetails.quarter || rawDetails.residential);
+    pushUnique(rawDetails.suburb || rawDetails.hamlet || rawDetails.locality);
+    if (parts.length < 2) {
+      pushUnique(rawDetails.town || rawDetails.city || rawDetails.village);
+    }
+  }
+
+  if (parts.length > 0) {
+    return parts.slice(0, 2).join(', ');
+  }
+
+  // Fallback from comma-separated formatted address: skip leading plot/house/road segments
+  const segs = String(fullAddress || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  for (const seg of segs) {
+    if (/^(plot|flat|house|no\.?|block|\d+[a-z0-9/-]*)$/i.test(seg)) continue;
+    if (/\b(rd|road|street|st|lane|avenue|ave|sarani|bypass|highway|nh\s*\d+)\b/i.test(seg) && segs.length > 3) continue;
+    pushUnique(seg);
+    if (parts.length >= 2) break;
+  }
+  return parts.join(', ') || segs[0] || '';
+};
 
 // Reverse geocode lat/lng using Google Maps Geocoder first, then OpenStreetMap Nominatim fallback
-export const reverseGeocodeCoords = async (lat: number, lng: number): Promise<{ fullAddress: string; rawDetails: any }> => {
+export const reverseGeocodeCoords = async (
+  lat: number,
+  lng: number
+): Promise<{ fullAddress: string; locality: string; rawDetails: any }> => {
   if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-    return { fullAddress: '', rawDetails: null };
+    return { fullAddress: '', locality: '', rawDetails: null };
   }
 
   const cacheKey = `${lat.toFixed(6)},${lng.toFixed(6)}`;
   if (reverseGeocodeCache.has(cacheKey)) {
-    return { fullAddress: reverseGeocodeCache.get(cacheKey)!, rawDetails: null };
+    return reverseGeocodeCache.get(cacheKey)!;
   }
 
   // 1. Try Google Maps Geocoder (loads SDK on demand if VITE_GOOGLE_MAPS_API_KEY is valid)
@@ -484,22 +585,32 @@ export const reverseGeocodeCoords = async (lat: number, lng: number): Promise<{ 
     const maps = await loadGoogleMapsApi();
     if (maps && maps.Geocoder) {
       const geocoder = new maps.Geocoder();
-      const googleRes = await new Promise<any>((resolve) => {
-        geocoder.geocode({ location: { lat, lng } }, (results: any, status: any) => {
-          if (status === 'OK' && Array.isArray(results) && results.length > 0) {
-            const detailed =
-              results.find((r: any) => !Array.isArray(r.types) || !r.types.includes('plus_code')) ||
-              results[0];
-            resolve(detailed);
-          } else {
-            resolve(null);
-          }
+      const runGeocode = () =>
+        new Promise<{ res: any; status: string }>((resolve) => {
+          geocoder.geocode({ location: { lat, lng } }, (results: any, status: any) => {
+            if (status === 'OK' && Array.isArray(results) && results.length > 0) {
+              const detailed =
+                results.find((r: any) => !Array.isArray(r.types) || !r.types.includes('plus_code')) ||
+                results[0];
+              resolve({ res: detailed, status });
+            } else {
+              resolve({ res: null, status: String(status || 'ERROR') });
+            }
+          });
         });
-      });
+
+      let attempt = await runGeocode();
+      if (!attempt.res && attempt.status === 'OVER_QUERY_LIMIT') {
+        await new Promise((r) => setTimeout(r, 1100));
+        attempt = await runGeocode();
+      }
+      const googleRes = attempt.res;
 
       if (googleRes?.formatted_address) {
-        reverseGeocodeCache.set(cacheKey, googleRes.formatted_address);
-        return { fullAddress: googleRes.formatted_address, rawDetails: googleRes };
+        const locality = extractLocalityFromReverseGeocode(googleRes.formatted_address, googleRes);
+        const entry = { fullAddress: googleRes.formatted_address, locality, rawDetails: googleRes };
+        reverseGeocodeCache.set(cacheKey, entry);
+        return entry;
       }
     }
   } catch (err) {
@@ -544,11 +655,210 @@ export const reverseGeocodeCoords = async (lat: number, lng: number): Promise<{ 
         : (constructed || data.display_name || '');
 
       if (bestAddress) {
-        reverseGeocodeCache.set(cacheKey, bestAddress);
-        return { fullAddress: bestAddress, rawDetails: addr };
+        const locality = extractLocalityFromReverseGeocode(bestAddress, addr);
+        const entry = { fullAddress: bestAddress, locality, rawDetails: addr };
+        reverseGeocodeCache.set(cacheKey, entry);
+        return entry;
       }
     }
   } catch (osmErr) {}
 
-  return { fullAddress: '', rawDetails: null };
+  return { fullAddress: '', locality: '', rawDetails: null };
+};
+
+export interface RoadRouteLeg {
+  path: Array<{ lat: number; lng: number }>;
+  distanceKm: number;
+  durationMin: number;
+}
+
+export interface MultiStopRoadRouteResult {
+  legs: RoadRouteLeg[];
+  provider: 'google_directions' | 'google_routes' | 'osrm';
+  directionsResult?: any;
+}
+
+const roadRouteCache = new Map<string, MultiStopRoadRouteResult>();
+
+// Decode Google Routes API encoded polyline (precision 1e5)
+const decodeEncodedPolyline = (encoded: string): Array<{ lat: number; lng: number }> => {
+  const poly: Array<{ lat: number; lng: number }> = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+  while (index < encoded.length) {
+    let b = 0;
+    let shift = 0;
+    let result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < encoded.length);
+    const dlat = (result & 1) ? ~(result >> 1) : (result >> 1);
+    lat += dlat;
+
+    shift = 0;
+    result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < encoded.length);
+    const dlng = (result & 1) ? ~(result >> 1) : (result >> 1);
+    lng += dlng;
+
+    poly.push({ lat: lat / 1e5, lng: lng / 1e5 });
+  }
+  return poly;
+};
+
+// Compute multi-stop driving route: Google Directions -> Google Routes API v2 -> Free OSRM fallback
+export const computeMultiStopRoadRoute = async (
+  nodes: Array<{ lat: number; lng: number }>
+): Promise<MultiStopRoadRouteResult | null> => {
+  if (!Array.isArray(nodes) || nodes.length < 2) return null;
+
+  const cacheKey = nodes.map(n => `${Number(n.lat).toFixed(5)},${Number(n.lng).toFixed(5)}`).join('|');
+  if (roadRouteCache.has(cacheKey)) {
+    return roadRouteCache.get(cacheKey)!;
+  }
+
+  // 1. Try Google Maps DirectionsService if SDK is loaded
+  try {
+    const maps: any = await loadGoogleMapsApi().catch(() => null);
+    if (maps?.DirectionsService) {
+      const dirService = new maps.DirectionsService();
+      const origin = nodes[0];
+      const destination = nodes[nodes.length - 1];
+      const waypoints = nodes.slice(1, nodes.length - 1).map(n => ({
+        location: { lat: n.lat, lng: n.lng },
+        stopover: true
+      }));
+
+      const result: any = await new Promise((resolve) => {
+        dirService.route(
+          {
+            origin: { lat: origin.lat, lng: origin.lng },
+            destination: { lat: destination.lat, lng: destination.lng },
+            waypoints,
+            travelMode: maps.TravelMode.DRIVING
+          },
+          (res: any, status: string) => {
+            resolve(status === 'OK' && res?.routes?.[0] ? res : null);
+          }
+        );
+      });
+
+      if (result?.routes?.[0]?.legs?.length) {
+        const legs: RoadRouteLeg[] = result.routes[0].legs.map((gLeg: any, idx: number) => {
+          const fromN = nodes[idx];
+          const toN = nodes[idx + 1];
+          const distKm = gLeg.distance?.value ? Math.round((gLeg.distance.value / 1000) * 10) / 10 : 0;
+          const durMin = gLeg.duration?.value ? Math.max(1, Math.round(gLeg.duration.value / 60)) : 2;
+          const legPath = (gLeg.steps || []).flatMap((step: any) =>
+            (step.path || []).map((p: any) => ({ lat: p.lat(), lng: p.lng() }))
+          );
+          return {
+            path: legPath.length > 0 ? legPath : [{ lat: fromN.lat, lng: fromN.lng }, { lat: toN.lat, lng: toN.lng }],
+            distanceKm: distKm,
+            durationMin: durMin
+          };
+        });
+        const out: MultiStopRoadRouteResult = { legs, provider: 'google_directions', directionsResult: result };
+        roadRouteCache.set(cacheKey, out);
+        return out;
+      }
+    }
+  } catch {}
+
+  // 2. Try Google Routes API v2 (Compute Routes Essentials, TRAFFIC_UNAWARE = 10,000 free/mo)
+  const apiKey = getGoogleMapsApiKey();
+  if (apiKey && apiKey.startsWith('AIza')) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const resp = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': apiKey,
+          'X-Goog-FieldMask': 'routes.legs.distanceMeters,routes.legs.duration,routes.legs.polyline.encodedPolyline'
+        },
+        body: JSON.stringify({
+          origin: { location: { latLng: { latitude: nodes[0].lat, longitude: nodes[0].lng } } },
+          destination: { location: { latLng: { latitude: nodes[nodes.length - 1].lat, longitude: nodes[nodes.length - 1].lng } } },
+          intermediates: nodes.slice(1, -1).map(n => ({
+            location: { latLng: { latitude: n.lat, longitude: n.lng } }
+          })),
+          travelMode: 'DRIVE',
+          routingPreference: 'TRAFFIC_UNAWARE'
+        })
+      });
+      clearTimeout(timeoutId);
+
+      if (resp.ok) {
+        const data = await resp.json();
+        const rLegs = data?.routes?.[0]?.legs;
+        if (Array.isArray(rLegs) && rLegs.length > 0) {
+          const legs: RoadRouteLeg[] = rLegs.map((leg: any, idx: number) => {
+            const fromN = nodes[idx];
+            const toN = nodes[idx + 1];
+            const distKm = leg.distanceMeters ? Math.round((leg.distanceMeters / 1000) * 10) / 10 : 0;
+            const durSec = parseInt(String(leg.duration || '0').replace(/[^\d]/g, ''), 10) || 0;
+            const durMin = durSec > 0 ? Math.max(1, Math.round(durSec / 60)) : Math.max(2, Math.round(distKm * 3));
+            const encoded = leg.polyline?.encodedPolyline;
+            const legPath = encoded ? decodeEncodedPolyline(encoded) : [];
+            return {
+              path: legPath.length > 0 ? legPath : [{ lat: fromN.lat, lng: fromN.lng }, { lat: toN.lat, lng: toN.lng }],
+              distanceKm: distKm,
+              durationMin: durMin
+            };
+          });
+          const out: MultiStopRoadRouteResult = { legs, provider: 'google_routes' };
+          roadRouteCache.set(cacheKey, out);
+          return out;
+        }
+      }
+    } catch {}
+  }
+
+  // 3. Free OSRM real-road fallback (requested once per route & cached)
+  try {
+    const coordStr = nodes.map(n => `${Number(n.lng).toFixed(6)},${Number(n.lat).toFixed(6)}`).join(';');
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5500);
+    const resp = await fetch(
+      `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&steps=true`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timeoutId);
+
+    if (resp.ok) {
+      const data = await resp.json();
+      const osrmLegs = data?.routes?.[0]?.legs;
+      if (data?.code === 'Ok' && Array.isArray(osrmLegs) && osrmLegs.length > 0) {
+        const legs: RoadRouteLeg[] = osrmLegs.map((leg: any, idx: number) => {
+          const fromN = nodes[idx];
+          const toN = nodes[idx + 1];
+          const distKm = leg.distance ? Math.round((leg.distance / 1000) * 10) / 10 : 0;
+          const durMin = leg.duration ? Math.max(1, Math.round(leg.duration / 60)) : Math.max(2, Math.round(distKm * 3));
+          const stepCoords: Array<{ lat: number; lng: number }> = (leg.steps || []).flatMap((st: any) =>
+            (st.geometry?.coordinates || []).map((c: number[]) => ({ lat: c[1], lng: c[0] }))
+          );
+          return {
+            path: stepCoords.length > 1 ? stepCoords : [{ lat: fromN.lat, lng: fromN.lng }, { lat: toN.lat, lng: toN.lng }],
+            distanceKm: distKm,
+            durationMin: durMin
+          };
+        });
+        const out: MultiStopRoadRouteResult = { legs, provider: 'osrm' };
+        roadRouteCache.set(cacheKey, out);
+        return out;
+      }
+    }
+  } catch {}
+
+  return null;
 };

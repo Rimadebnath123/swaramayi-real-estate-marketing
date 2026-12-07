@@ -404,3 +404,31 @@ export async function resolveAndPersistLocationAsync<T extends Record<string, an
     resolvedSearchText: resolved.searchText
   };
 }
+
+export function upsertCoordCacheEntries(
+  entries: Array<{ key: string; locality: string; full_address: string }>
+): number {
+  if (!Array.isArray(entries) || entries.length === 0) return 0;
+  if (coordCache.size === 0 && fs.existsSync(CACHE_PATH)) {
+    loadCoordCache();
+  }
+  let count = 0;
+  for (const item of entries) {
+    const key = String(item?.key || '').trim();
+    const locality = cleanAddressText(item?.locality || '');
+    const full_address = cleanAddressText(item?.full_address || '');
+    if (!key || !full_address) continue;
+    const prev = coordCache.get(key);
+    coordCache.set(key, {
+      ...(prev || {}),
+      locality: locality || prev?.locality || 'Kolkata',
+      full_address,
+      searchText: Array.from(new Set([locality, full_address, prev?.searchText || ''].filter(Boolean))).join(' ')
+    });
+    count++;
+  }
+  if (count > 0) {
+    persistCoordCache();
+  }
+  return count;
+}

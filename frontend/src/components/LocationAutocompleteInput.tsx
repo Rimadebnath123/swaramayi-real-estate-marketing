@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { MapPin } from 'lucide-react';
-import { fetchPlaceSuggestions, normalizePlaceQuery } from '../utils/googleMapsLoader';
+import { fetchPlaceSuggestions, geocodeAddressWithDetails, normalizePlaceQuery, PlaceSuggestion } from '../utils/googleMapsLoader';
 
 // Curated list of high-demand Indian real estate localities & hubs
 const DEFAULT_LOCALITIES = [
@@ -101,6 +101,7 @@ const DEFAULT_LOCALITIES = [
 interface LocationAutocompleteInputProps {
   value: string;
   onChange: (value: string) => void;
+  onSelectLocation?: (loc: { fullText: string; lat?: number; lng?: number }) => void;
   placeholder?: string;
   isLight?: boolean;
   isMulti?: boolean;
@@ -114,6 +115,7 @@ interface LocationAutocompleteInputProps {
 export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps> = ({
   value = '',
   onChange,
+  onSelectLocation,
   placeholder = 'Type location, address or landmark...',
   isLight = false,
   isMulti = false,
@@ -124,7 +126,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
   className
 }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [suggestions, setSuggestions] = useState<Array<{ mainText: string; secondaryText?: string; fullText: string; source: 'local' | 'google' | 'nominatim' }>>([]);
+  const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
   const [loading, setLoading] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
 
@@ -167,7 +169,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
       source: 'local' as const
     }));
 
-    const combinedMap = new Map<string, { mainText: string; secondaryText?: string; fullText: string; source: 'local' | 'google' | 'nominatim' }>();
+    const combinedMap = new Map<string, PlaceSuggestion>();
     localMatches.forEach(item => combinedMap.set(item.fullText.toLowerCase(), item));
 
     // Debounce remote/shared place suggestions by 180ms
@@ -177,12 +179,9 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
         remote.forEach(item => {
           const key = item.fullText.toLowerCase();
           if (!combinedMap.has(key)) {
-            combinedMap.set(key, {
-              mainText: item.mainText,
-              secondaryText: item.secondaryText,
-              fullText: item.fullText,
-              source: item.source
-            });
+            combinedMap.set(key, item);
+          } else if ((item.lat && item.lng) || item.resolveCoords) {
+            combinedMap.set(key, item);
           }
         });
       } catch {
@@ -227,7 +226,8 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
     onChange(newValue);
   };
 
-  const selectSuggestion = (fullText: string) => {
+  const selectSuggestion = (item: PlaceSuggestion) => {
+    const fullText = item.fullText;
     let finalValue = fullText;
     if (isMulti) {
       const parts = (value || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -249,6 +249,21 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
     if (inputRef.current) {
       inputRef.current.focus();
     }
+
+    if (onSelectLocation) {
+      if (item.lat !== undefined && item.lng !== undefined) {
+        onSelectLocation({ fullText, lat: item.lat, lng: item.lng });
+      } else {
+        const resolver = item.resolveCoords ? item.resolveCoords() : geocodeAddressWithDetails(fullText);
+        resolver
+          .then((coords) => {
+            onSelectLocation({ fullText, lat: coords?.lat, lng: coords?.lng });
+          })
+          .catch(() => {
+            onSelectLocation({ fullText });
+          });
+      }
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -268,7 +283,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
     } else if (e.key === 'Enter' || e.key === 'Tab') {
       if (highlightedIndex >= 0 && highlightedIndex < suggestions.length) {
         e.preventDefault();
-        selectSuggestion(suggestions[highlightedIndex].fullText);
+        selectSuggestion(suggestions[highlightedIndex]);
       }
     } else if (e.key === 'Escape') {
       setIsOpen(false);
@@ -390,7 +405,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
             return (
               <div
                 key={idx}
-                onClick={() => selectSuggestion(item.fullText)}
+                onClick={() => selectSuggestion(item)}
                 onMouseEnter={() => setHighlightedIndex(idx)}
                 style={{
                   padding: '8px 10px',

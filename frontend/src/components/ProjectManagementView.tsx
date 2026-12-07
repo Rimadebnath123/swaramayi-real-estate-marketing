@@ -2,6 +2,7 @@ import React from 'react';
 import * as XLSX from 'xlsx';
 import { extractAllIdentifiers, isItemInRecycledSet } from '../App';
 import { previewNextCode, reserveNextCodeFromBackend, reserveNextCodesFromBackend } from '../utils/sequenceService';
+import { reverseGeocodeCoords, extractLocalityFromReverseGeocode } from '../utils/googleMapsLoader';
 import { Upload, Building2, Share2, ArrowRightLeft, Compass, Navigation, Camera, Video, Search, X, Download, Trash2, ChevronDown, ChevronLeft, ChevronRight, Check, MapPin, CheckCircle2, AlertTriangle, FileSpreadsheet, FileText, RefreshCw, Eye, EyeOff } from 'lucide-react';
 
 export const parseSqftValue = (val: any): number => {
@@ -2595,10 +2596,6 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   const [newDevAltMobileInput, setNewDevAltMobileInput] = React.useState<string>('');
   const [newDevEmailInput, setNewDevEmailInput] = React.useState<string>('');
   const [newDevProjectTitleInput, setNewDevProjectTitleInput] = React.useState<string>('');
-  const [newDevProjectLocalityInput, setNewDevProjectLocalityInput] = React.useState<string>('');
-  const [newDevProjectAddressInput, setNewDevProjectAddressInput] = React.useState<string>('');
-  const [newDevProjectLatInput, setNewDevProjectLatInput] = React.useState<string>('');
-  const [newDevProjectLngInput, setNewDevProjectLngInput] = React.useState<string>('');
   const [viewPropertyModal, setViewPropertyModal] = React.useState<any | null>(null);
   const [resolvedModalAddress, setResolvedModalAddress] = React.useState<string>('');
   const [isResolvingModalAddress, setIsResolvingModalAddress] = React.useState<boolean>(false);
@@ -2719,17 +2716,64 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   const coordsLookupDebounceRef = React.useRef<any>(null);
   const lastFetchedCoordsRef = React.useRef<string>('');
 
-  const fetchAddressForCoordinates = React.useCallback(async (latInput: string, lngInput: string, force: boolean = false) => {
-    const parseCoordVal = (raw: string) => {
-      const cleaned = String(raw || '').trim();
-      const num = parseFloat(cleaned.replace(/[^\d.\-+]/g, ''));
-      if (isNaN(num)) return NaN;
-      return /[SW]/i.test(cleaned) ? -Math.abs(num) : num;
+  const parseCoordPairValue = (raw: string, negDir: RegExp = /[SW]/i) => {
+    const cleaned = String(raw || '').trim();
+    const num = parseFloat(cleaned.replace(/[^\d.\-+]/g, ''));
+    if (isNaN(num)) return NaN;
+    return negDir.test(cleaned) ? -Math.abs(num) : num;
+  };
+
+  // Shared clean GPS -> { locality, fullAddress } resolver using Google Geocoder + Nominatim fallback
+  const resolveCleanLocalityAndAddress = React.useCallback(async (latStr: string, lngStr: string) => {
+    const lat = parseCoordPairValue(latStr);
+    const lng = parseCoordPairValue(lngStr);
+    if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      return { locality: '', fullAddress: '' };
+    }
+
+    const cleanTxt = (v: any) =>
+      String(v || '')
+        .replace(/,\s*Greater Kolkata\b/gi, '')
+        .replace(/^Greater Kolkata,\s*/gi, '')
+        .replace(/^Greater Kolkata$/gi, '')
+        .trim();
+
+    let fullAddress = '';
+    let locality = '';
+    let rawDetails: any = null;
+
+    if (detectLocalityFromCoords) {
+      try {
+        const res = await detectLocalityFromCoords(String(lat), String(lng));
+        fullAddress = cleanTxt(res?.fullAddress || '');
+        locality = cleanTxt(res?.locality || '');
+        rawDetails = res?.rawDetails || null;
+      } catch {}
+    }
+
+    if (!fullAddress) {
+      const rev = await reverseGeocodeCoords(lat, lng);
+      fullAddress = cleanTxt(rev.fullAddress || '');
+      locality = cleanTxt(rev.locality || '');
+      rawDetails = rev.rawDetails || null;
+    }
+
+    // Ensure locality is concise (neighborhood/area) rather than full street/plot address
+    if (fullAddress && (!locality || locality.toLowerCase() === fullAddress.toLowerCase())) {
+      locality = cleanTxt(extractLocalityFromReverseGeocode(fullAddress, rawDetails));
+    }
+
+    return {
+      locality: locality || fullAddress,
+      fullAddress: fullAddress || locality
     };
+  }, [detectLocalityFromCoords]);
+
+  const fetchAddressForCoordinates = React.useCallback(async (latInput: string, lngInput: string, force: boolean = false) => {
     const latStr = (latInput || '').trim();
     const lngStr = (lngInput || '').trim();
-    const lat = parseCoordVal(latStr);
-    const lng = parseCoordVal(lngStr);
+    const lat = parseCoordPairValue(latStr);
+    const lng = parseCoordPairValue(lngStr);
 
     if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
       return;
@@ -2743,39 +2787,20 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     setCoordsAddressMessage(`📡 Reverse geocoding GPS coordinates (${lat.toFixed(5)}, ${lng.toFixed(5)})...`);
 
     try {
-      let resolvedAddress = '';
-      if (detectLocalityFromCoords) {
-        const result = await detectLocalityFromCoords(latStr, lngStr);
-        resolvedAddress = result.fullAddress || result.locality || '';
-      }
+      const { locality: resolvedLocality, fullAddress: resolvedAddress } = await resolveCleanLocalityAndAddress(latStr, lngStr);
 
-      // Direct Nominatim reverse fetch if detectLocalityFromCoords returned blank
-      if (!resolvedAddress) {
-        try {
-          const resp = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`, {
-            headers: { 'Accept-Language': 'en' }
-          });
-          if (resp.ok) {
-            const data = await resp.json();
-            resolvedAddress = data.display_name || '';
-          }
-        } catch (e) {
-          console.warn('Fallback Nominatim reverse geocode error:', e);
-        }
-      }
-
-      if (resolvedAddress) {
+      if (resolvedAddress || resolvedLocality) {
         lastFetchedCoordsRef.current = coordKey;
         setNewPropertyForm((prev: any) => ({
           ...prev,
           latitude: latStr,
           longitude: lngStr,
-          locality: resolvedAddress,
-          full_address: resolvedAddress
+          locality: resolvedLocality || resolvedAddress || prev.locality,
+          full_address: resolvedAddress || resolvedLocality || prev.full_address
         }));
-        setCoordsAddressMessage(`✓ Auto-Fetched Address: ${resolvedAddress}`);
+        setCoordsAddressMessage(`✓ Auto-Fetched Address: ${resolvedAddress || resolvedLocality}`);
         if (setGpsCaptureStatus) {
-          setGpsCaptureStatus(`✓ GPS Coordinates Address Auto-Fetched: ${resolvedAddress}`);
+          setGpsCaptureStatus(`✓ GPS Coordinates Address Auto-Fetched: ${resolvedAddress || resolvedLocality}`);
         }
       } else {
         setCoordsAddressMessage(`⚠️ Could not determine address for coordinates (${latStr}, ${lngStr})`);
@@ -2786,7 +2811,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     } finally {
       setIsFetchingCoordsAddress(false);
     }
-  }, [detectLocalityFromCoords, setNewPropertyForm, setGpsCaptureStatus]);
+  }, [resolveCleanLocalityAndAddress, setNewPropertyForm, setGpsCaptureStatus]);
 
   const handleCoordsInputChange = (field: 'latitude' | 'longitude', val: string) => {
     let newLat = field === 'latitude' ? val : (newPropertyForm.latitude || '');
@@ -3996,37 +4021,37 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
 
   const handleOpenNewPropertyForm = React.useCallback(() => {
     const nextPropCode = generateDynamicPropertyCode();
-    const allProjects = getAllMasterProjects();
-    const defaultProj = allProjects.length > 0 ? allProjects[0] : null;
+    setProjComboboxSearch('');
+    setIsProjDropdownOpen(false);
 
     setNewPropertyForm({
-      project_id: defaultProj?.code || defaultProj?.id || '',
+      project_id: '',
       property_code: nextPropCode,
-      developer_id: defaultProj?.developer_id || '',
-      developer: defaultProj?.developer || '',
-      developer_email: defaultProj?.email || '',
-      developer_mobile: defaultProj?.mobile || '',
-      developer_alt_mobile: defaultProj?.altMobile || '',
-      title: defaultProj?.title || '',
-      locality: defaultProj?.locality || '',
+      developer_id: '',
+      developer: '',
+      developer_email: '',
+      developer_mobile: '',
+      developer_alt_mobile: '',
+      title: '',
+      locality: '',
       configuration: '',
       super_builtup_area: '',
       carpet_area: '',
       floor_num: '',
-      total_floors: defaultProj?.total_floors || 'G+4 Floors (5 Storey)',
-      number_of_towers: defaultProj?.number_of_towers || '',
+      total_floors: 'G+4 Floors (5 Storey)',
+      number_of_towers: '',
       facing: '',
       furnishing: '',
       final_price: '',
       price_sqft: '',
       car_parking: '',
-      parking_price: defaultProj?.covered_parking_rate || '',
-      total_covered_parking_capacity: defaultProj?.total_covered_parking_capacity || 0,
-      covered_parking_rate: defaultProj?.covered_parking_rate || '',
-      total_ev_parking_capacity: defaultProj?.total_ev_parking_capacity || 0,
-      ev_parking_rate: defaultProj?.ev_parking_rate || '',
-      total_open_parking_capacity: defaultProj?.total_open_parking_capacity || 0,
-      open_parking_rate: defaultProj?.open_parking_rate || '',
+      parking_price: '',
+      total_covered_parking_capacity: 0,
+      covered_parking_rate: '',
+      total_ev_parking_capacity: 0,
+      ev_parking_rate: '',
+      total_open_parking_capacity: 0,
+      open_parking_rate: '',
       amenity_charges: '',
       clubhouse_charge: '',
       floor_rise_charge: '',
@@ -4035,8 +4060,8 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       legal_doc_charge: '',
       total_all_inclusive_price: '',
       maintenance_monthly: '',
-      latitude: defaultProj?.latitude || '',
-      longitude: defaultProj?.longitude || '',
+      latitude: '',
+      longitude: '',
       selected_amenities: [],
       building_photos: [],
       building_photo: '',
@@ -4050,8 +4075,8 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       site_person_name: '',
       site_person_contact: '',
       architectural_description: '',
-      rera_id: defaultProj?.rera_id || '',
-      hera_no: defaultProj?.hera_no || '',
+      rera_id: '',
+      hera_no: '',
       layout_photos: [],
       layout_photo: '',
       floor_plan_photos: [],
@@ -4388,7 +4413,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
         setProperties(updatedProps);
       }
 
-      // 2. Direct Network Sync to backend + MongoDB Atlas with response validation
+      // 2. Fast Single-Record Network Sync to backend + MongoDB Atlas (avoids sending all 747+ properties twice)
       const backendUrl = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
         ? `http://${window.location.hostname}:5000/api/v1/crm/sync`
         : '/api/v1/crm/sync';
@@ -4396,7 +4421,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ properties: updatedProps })
+        body: JSON.stringify({ upsert_property: fullRecord })
       });
       if (!syncRes.ok) {
         throw new Error(`Server returned HTTP ${syncRes.status}: ${syncRes.statusText}`);
@@ -4404,15 +4429,6 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       const syncJson = await syncRes.json().catch(() => null);
       if (syncJson && syncJson.status === 'ERROR') {
         throw new Error(syncJson.message || 'Database sync rejected by server');
-      }
-
-      // 3. Trigger parent syncAllToMongoDB helper for complete state sync
-      if (syncAllToMongoDB) {
-        try {
-          await syncAllToMongoDB({ properties: updatedProps });
-        } catch (syncErr) {
-          console.warn('syncAllToMongoDB warning:', syncErr);
-        }
       }
 
       lastHydratedPropertyIdRef.current = null;
@@ -4859,6 +4875,33 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                     required 
                   />
                 </div>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                  <label style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>
+                    📍 Project Full Physical Address (Auto-Fetched from GPS)
+                  </label>
+                  {isFetchingCoordsAddress && (
+                    <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontWeight: '800' }}>Fetching full address...</span>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={newPropertyForm.full_address || ''}
+                  onChange={(e) => setNewPropertyForm({ ...newPropertyForm, full_address: e.target.value })}
+                  placeholder={isFetchingCoordsAddress ? "Fetching full physical address from Google Maps..." : "Auto-populated from Lat/Lng (or enter full street address)"}
+                  style={{
+                    width: '100%',
+                    background: isLight ? '#ffffff' : '#1e293b',
+                    border: isFetchingCoordsAddress ? '1.5px solid #38bdf8' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
+                    color: isLight ? '#0f172a' : '#ffffff',
+                    padding: '10px 14px',
+                    borderRadius: '8px',
+                    fontSize: '0.88rem',
+                    fontWeight: '700'
+                  }}
+                />
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(1, 1fr)' : 'repeat(2, 1fr)', gap: '14px' }}>
@@ -5616,7 +5659,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                 }}
               >
                 {isSavingProperty ? <RefreshCw size={16} className="spin" /> : null}
-                {isSavingProperty ? 'SAVING TO MONGODB ATLAS...' : '💾 SAVE & COMPLETE REGISTRATION'}
+                {isSavingProperty ? 'SAVING...' : '💾 SAVE & COMPLETE REGISTRATION'}
               </button>
 
               <div style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1.5px solid #38bdf8', borderRadius: '10px', padding: '8px 14px', textAlign: 'right' }}>
@@ -5978,6 +6021,81 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                       </span>
                     </div>
                   </div>
+                </div>
+
+                {/* PROPERTY GPS COORDINATES & AUTO-FETCHED ADDRESS */}
+                <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #0284c7', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <span style={{ fontSize: '0.78rem', fontWeight: '900', color: '#38bdf8' }}>
+                      📍 Property GPS Location & Address (Auto-Fetches from Lat / Lng via Google Maps)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isFetchingCoordsAddress || !newPropertyForm.latitude || !newPropertyForm.longitude}
+                      onClick={() => fetchAddressForCoordinates(newPropertyForm.latitude, newPropertyForm.longitude, true)}
+                      style={{
+                        background: (!newPropertyForm.latitude || !newPropertyForm.longitude) ? (isLight ? '#f1f5f9' : '#0f172a') : '#0284c7',
+                        color: (!newPropertyForm.latitude || !newPropertyForm.longitude) ? '#94a3b8' : '#ffffff',
+                        border: 'none',
+                        padding: '6px 12px',
+                        borderRadius: '6px',
+                        fontSize: '0.74rem',
+                        fontWeight: '800',
+                        cursor: (!newPropertyForm.latitude || !newPropertyForm.longitude) ? 'not-allowed' : (isFetchingCoordsAddress ? 'wait' : 'pointer')
+                      }}
+                    >
+                      {isFetchingCoordsAddress ? '⏳ Fetching Address...' : '🔄 Fetch Google Address'}
+                    </button>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(4, minmax(0, 1fr))', gap: '10px' }}>
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>GPS Latitude (or paste "lat, lng")</label>
+                      <input
+                        type="text"
+                        value={newPropertyForm.latitude || ''}
+                        onChange={(e) => handleCoordsInputChange('latitude', e.target.value)}
+                        onBlur={() => fetchAddressForCoordinates(newPropertyForm.latitude, newPropertyForm.longitude)}
+                        placeholder="e.g. 22.689006"
+                        style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: '#4ade80', fontWeight: '800', padding: '8px 10px', borderRadius: '6px', fontSize: '0.82rem' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>GPS Longitude</label>
+                      <input
+                        type="text"
+                        value={newPropertyForm.longitude || ''}
+                        onChange={(e) => handleCoordsInputChange('longitude', e.target.value)}
+                        onBlur={() => fetchAddressForCoordinates(newPropertyForm.latitude, newPropertyForm.longitude)}
+                        placeholder="e.g. 88.391218"
+                        style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: '#4ade80', fontWeight: '800', padding: '8px 10px', borderRadius: '6px', fontSize: '0.82rem' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Property Locality *</label>
+                      <input
+                        type="text"
+                        value={newPropertyForm.locality || ''}
+                        onChange={(e) => setNewPropertyForm({ ...newPropertyForm, locality: e.target.value })}
+                        placeholder="Auto-fetched area / locality"
+                        style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', padding: '8px 10px', borderRadius: '6px', fontSize: '0.82rem' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '4px' }}>Full Physical Address</label>
+                      <input
+                        type="text"
+                        value={newPropertyForm.full_address || ''}
+                        onChange={(e) => setNewPropertyForm({ ...newPropertyForm, full_address: e.target.value })}
+                        placeholder="Auto-fetched full address"
+                        style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', padding: '8px 10px', borderRadius: '6px', fontSize: '0.82rem' }}
+                      />
+                    </div>
+                  </div>
+                  {coordsAddressMessage && (
+                    <div style={{ fontSize: '0.74rem', fontWeight: '800', color: coordsAddressMessage.startsWith('✓') ? '#4ade80' : '#38bdf8' }}>
+                      {coordsAddressMessage}
+                    </div>
+                  )}
                 </div>
               </div>
               {/* 🚗 PROJECT PARKING STOCK CAPACITY & DEFAULT RATES MANAGEMENT SYSTEM */}
@@ -7077,7 +7195,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                 >
                   {isSavingProperty ? <RefreshCw size={18} className="spin" /> : null}
                   {isSavingProperty
-                    ? 'SAVING TO MONGODB ATLAS...'
+                    ? 'SAVING...'
                     : (editingProperty ? `💾 SAVE & UPDATE PROPERTY (${editingProperty.property_code})` : `💾 SAVE & COMPLETE PROPERTY REGISTRATION`)}
                 </button>
               </div>
@@ -7564,6 +7682,11 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                           <div>
                             <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', display: 'block' }}>Config & Area</span>
                             <strong style={{ color: '#38bdf8' }}>{p.configuration || p.bhk || p.config || 'N/A'}</strong> • <span style={{ color: '#fbbf24' }}>{superDisp}</span>
+                            {(p.unit_floor || p.floor || p.floor_number || p.floor_no) && (
+                              <span style={{ fontSize: '0.72rem', color: isLight ? '#475569' : '#cbd5e1', display: 'block', marginTop: '2px', fontWeight: '700' }}>
+                                Floor: {p.unit_floor || p.floor || p.floor_number || p.floor_no}
+                              </span>
+                            )}
                           </div>
                           <div>
                             <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', display: 'block' }}>Total Base (+ Charges)</span>
@@ -7798,7 +7921,18 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                               🔑 {projCode}
                             </span>
                           </td>
-                          <td style={{ padding: '12px', color: '#38bdf8', fontWeight: '800' }}>{p.configuration || p.bhk || p.config || '-'}</td>
+                          <td style={{ padding: '12px' }}>
+                            <div style={{ color: '#38bdf8', fontWeight: '800' }}>{p.configuration || p.bhk || p.config || '-'}</div>
+                            {(p.unit_floor || p.floor || p.floor_number || p.floor_no) ? (
+                              <span style={{ fontSize: '0.72rem', color: isLight ? '#475569' : '#cbd5e1', fontWeight: '700', display: 'block', marginTop: '2px' }}>
+                                {p.unit_floor || p.floor || p.floor_number || p.floor_no}
+                              </span>
+                            ) : (
+                              <span style={{ fontSize: '0.7rem', color: isLight ? '#94a3b8' : '#64748b', display: 'block', marginTop: '2px' }}>
+                                Floor: N/A
+                              </span>
+                            )}
+                          </td>
                           <td style={{ padding: '12px', fontWeight: '900', color: '#fbbf24' }}>{superDisp}</td>
                           <td style={{ padding: '12px', fontWeight: '700' }}>
                             {p.carpet_area ? (String(p.carpet_area).toLowerCase().includes('sq') ? String(p.carpet_area) : `${p.carpet_area} Sq.Ft.`) : '-'}
@@ -8145,54 +8279,6 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                   placeholder="Initial Project Title *" 
                   style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '9px 12px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '700' }} 
                 />
-                <input 
-                  type="text" 
-                  value={newDevProjectLocalityInput} 
-                  onChange={(e) => setNewDevProjectLocalityInput(e.target.value)} 
-                  placeholder="Project Locality (e.g. Madhyamgram)" 
-                  style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '9px 12px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '700' }} 
-                />
-                <input 
-                  type="text" 
-                  value={newDevProjectAddressInput} 
-                  onChange={(e) => setNewDevProjectAddressInput(e.target.value)} 
-                  placeholder="Project Full Physical Address" 
-                  style={{ width: '100%', gridColumn: windowWidth <= 640 ? 'span 1' : 'span 2', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '9px 12px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '700' }} 
-                />
-                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                  <input 
-                    type="text" 
-                    value={newDevProjectLatInput} 
-                    onChange={(e) => setNewDevProjectLatInput(e.target.value)} 
-                    placeholder="Lat (e.g. 22.689639)" 
-                    style={{ width: '50%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '9px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '700' }} 
-                  />
-                  <input 
-                    type="text" 
-                    value={newDevProjectLngInput} 
-                    onChange={(e) => setNewDevProjectLngInput(e.target.value)} 
-                    placeholder="Lng (e.g. 88.449663)" 
-                    style={{ width: '50%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '9px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '700' }} 
-                  />
-                </div>
-                {detectLocalityFromCoords && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const lat = newDevProjectLatInput.trim();
-                      const lng = newDevProjectLngInput.trim();
-                      if (!lat || !lng) return alert('Enter Latitude and Longitude first to auto-detect address.');
-                      const res = await detectLocalityFromCoords(lat, lng);
-                      const cleanedFull = String(res?.fullAddress || '').replace(/,\s*Greater Kolkata\b/gi, '').trim();
-                      const cleanedLoc = String(res?.locality || '').replace(/,\s*Greater Kolkata\b/gi, '').split(',')[0].trim();
-                      if (cleanedFull) setNewDevProjectAddressInput(cleanedFull);
-                      if (cleanedLoc) setNewDevProjectLocalityInput(cleanedLoc);
-                    }}
-                    style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '9px 12px', borderRadius: '6px', fontWeight: '800', fontSize: '0.78rem', cursor: 'pointer' }}
-                  >
-                    📍 Auto-Fill Address from GPS
-                  </button>
-                )}
                 <button 
                   type="button" 
                   onClick={async () => {
@@ -8201,21 +8287,6 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                     const generatedProjId = newDevProjectTitleInput 
                       ? await reserveNextCodeFromBackend('project')
                       : '';
-
-                    let projLoc = newDevProjectLocalityInput.replace(/,\s*Greater Kolkata\b/gi, '').replace(/^Greater Kolkata$/gi, '').trim();
-                    let projFull = newDevProjectAddressInput.replace(/,\s*Greater Kolkata\b/gi, '').replace(/^Greater Kolkata$/gi, '').trim();
-                    const projLat = newDevProjectLatInput.trim();
-                    const projLng = newDevProjectLngInput.trim();
-                    if (projLat && projLng && detectLocalityFromCoords && (!projLoc || !projFull)) {
-                      try {
-                        const res = await detectLocalityFromCoords(projLat, projLng);
-                        const gpsFull = String(res?.fullAddress || '').replace(/,\s*Greater Kolkata\b/gi, '').trim();
-                        if (!projFull && gpsFull) projFull = gpsFull;
-                        if (!projLoc && gpsFull) projLoc = gpsFull.split(',')[0].trim();
-                      } catch (_e) {}
-                    }
-                    if (!projFull && projLoc) projFull = projLoc;
-                    if (!projLoc && projFull) projLoc = projFull.split(',')[0].trim();
 
                     const newProjEntry = newDevProjectTitleInput ? {
                       id: generatedProjId,
@@ -8227,13 +8298,13 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                       developer_mobile: newDevMobileInput,
                       developer_alt_mobile: newDevAltMobileInput || '',
                       developer_email: newDevEmailInput || '',
-                      locality: projLoc,
-                      full_address: projFull,
-                      address: projFull,
-                      lat: projLat,
-                      lng: projLng,
-                      latitude: projLat,
-                      longitude: projLng,
+                      locality: '',
+                      full_address: '',
+                      address: '',
+                      lat: '',
+                      lng: '',
+                      latitude: '',
+                      longitude: '',
                       total_floors: '',
                       number_of_towers: '',
                       otp_verified: false,
@@ -8296,10 +8367,6 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                     setNewDevAltMobileInput('');
                     setNewDevEmailInput('');
                     setNewDevProjectTitleInput('');
-                    setNewDevProjectLocalityInput('');
-                    setNewDevProjectAddressInput('');
-                    setNewDevProjectLatInput('');
-                    setNewDevProjectLngInput('');
                     if (syncAllToMongoDB) {
                       syncAllToMongoDB({ developers: nextDevList, recycled_items: updatedRecycled });
                     }
@@ -9440,14 +9507,71 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                       📍 GPS LOCATION & EXACT GEOLOCATION COORDINATES
                     </h4>
                     {viewPropertyModal.latitude && viewPropertyModal.longitude ? (
-                      <a 
-                        href={`https://www.google.com/maps?q=${viewPropertyModal.latitude},${viewPropertyModal.longitude}`} 
-                        target="_blank" 
-                        rel="noopener noreferrer"
-                        style={{ background: '#0284c7', color: '#ffffff', textDecoration: 'none', padding: '4px 12px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '4px' }}
-                      >
-                        🗺️ Open Direct Google Maps View
-                      </a>
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          disabled={isResolvingModalAddress}
+                          onClick={async () => {
+                            const latStr = String(viewPropertyModal.latitude || '');
+                            const lngStr = String(viewPropertyModal.longitude || '');
+                            setIsResolvingModalAddress(true);
+                            try {
+                              const { locality, fullAddress } = await resolveCleanLocalityAndAddress(latStr, lngStr);
+                              if (fullAddress || locality) {
+                                const coordKey = `${parseCoordPairValue(latStr).toFixed(6)},${parseCoordPairValue(lngStr).toFixed(6)}`;
+                                resolvedModalAddressCacheRef.current[coordKey] = fullAddress || locality;
+                                setResolvedModalAddress(fullAddress || locality);
+                                const nextLoc = locality || viewPropertyModal.locality;
+                                const nextFull = fullAddress || viewPropertyModal.full_address;
+                                setViewPropertyModal((prev: any) => prev ? { ...prev, locality: nextLoc, full_address: nextFull, address: nextFull } : prev);
+
+                                const targetPropId = viewPropertyModal.id;
+                                const targetPropCode = viewPropertyModal.property_code;
+                                const targetProjId = viewPropertyModal.project_id;
+                                const updatedProps = (properties || []).map((p: any) =>
+                                  (targetPropId && p.id === targetPropId) ||
+                                  (targetPropCode && p.property_code === targetPropCode) ||
+                                  (targetProjId && p.project_id === targetProjId)
+                                    ? { ...p, locality: nextLoc, full_address: nextFull, address: nextFull }
+                                    : p
+                                );
+                                if (setProperties) setProperties(updatedProps);
+
+                                const updatedDevs = (developerMasterList || []).map((d: any) => ({
+                                  ...d,
+                                  projects: Array.isArray(d.projects)
+                                    ? d.projects.map((pr: any) =>
+                                        (targetProjId && (pr.id === targetProjId || pr.code === targetProjId || pr.project_id === targetProjId)) ||
+                                        (viewPropertyModal.title && pr.title && pr.title.toLowerCase().trim() === viewPropertyModal.title.toLowerCase().trim())
+                                          ? { ...pr, locality: nextLoc, full_address: nextFull, address: nextFull }
+                                          : pr
+                                      )
+                                    : d.projects
+                                }));
+                                setDeveloperMasterList(updatedDevs);
+                                if (setDevelopers) setDevelopers(updatedDevs);
+                                if (syncAllToMongoDB) {
+                                  syncAllToMongoDB({ developers: updatedDevs, properties: updatedProps });
+                                }
+                              }
+                            } finally {
+                              setIsResolvingModalAddress(false);
+                            }
+                          }}
+                          style={{ background: isResolvingModalAddress ? '#334155' : '#16a34a', color: '#ffffff', border: 'none', padding: '4px 12px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '800', cursor: isResolvingModalAddress ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}
+                          title="Re-fetch exact Locality and Full Address from Google Maps for these GPS coordinates and save"
+                        >
+                          {isResolvingModalAddress ? '⏳ Refreshing...' : '🔄 Refresh Google Address'}
+                        </button>
+                        <a 
+                          href={`https://www.google.com/maps?q=${viewPropertyModal.latitude},${viewPropertyModal.longitude}`} 
+                          target="_blank" 
+                          rel="noopener noreferrer"
+                          style={{ background: '#0284c7', color: '#ffffff', textDecoration: 'none', padding: '4px 12px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '4px' }}
+                        >
+                          🗺️ Open Direct Google Maps View
+                        </a>
+                      </div>
                     ) : null}
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : windowWidth <= 900 ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: '12px', fontSize: '0.85rem' }}>

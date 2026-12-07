@@ -6,15 +6,28 @@ const options = { timestamps: true, strict: false };
 
 // Mongoose Schemas & Models
 export const UserSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
+UserSchema.index({ email: 1 });
 export const PropertySchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
+PropertySchema.index({ property_code: 1 });
+PropertySchema.index({ status: 1 });
 export const CustomerSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
+CustomerSchema.index({ customer_number: 1 });
+CustomerSchema.index({ mobile: 1 });
 export const LeadSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
+LeadSchema.index({ created_at: -1 });
+LeadSchema.index({ customer_number: 1 });
 export const BookingSchema = new mongoose.Schema({ id: { type: String, unique: true, sparse: true } }, options);
+BookingSchema.index({ property_code: 1 });
+BookingSchema.index({ customer_number: 1 });
 export const InvoiceSchema = new mongoose.Schema({ id: { type: String, unique: true, sparse: true } }, options);
+InvoiceSchema.index({ invoice_number: 1 });
+InvoiceSchema.index({ property_code: 1 });
 export const AgreementSchema = new mongoose.Schema({ id: { type: String, unique: true, sparse: true } }, options);
 export const SiteVisitSchema = new mongoose.Schema({ id: { type: String, unique: true, sparse: true } }, options);
+SiteVisitSchema.index({ customer_number: 1 });
 export const BrokerageSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
 export const FollowupSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
+FollowupSchema.index({ customer_number: 1 });
 export const TeamSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
 export const BranchSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
 

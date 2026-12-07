@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { X, Save, Edit } from 'lucide-react';
+import { LocationAutocompleteInput } from './LocationAutocompleteInput';
+import { geocodeAddress } from '../utils/googleMapsLoader';
 
 export const PROPERTY_CATEGORY_OPTIONS = [
   'Flat / Apartment (New / Builder)',
@@ -384,7 +386,7 @@ export const UpdateRequirementNineStepModal: React.FC<UpdateRequirementNineStepM
   const editFilledCount = editAuditChecks.filter(v => Boolean(v && String(v).trim())).length;
   const editCompletenessPct = Math.round((editFilledCount / editAuditChecks.length) * 100);
 
-  const handleSave = (reRankMatches: boolean) => {
+  const handleSave = async (reRankMatches: boolean) => {
     const formatRupeeChunk = (val: any) => {
       const n = Number(val);
       if (!n || Number.isNaN(n)) return '';
@@ -400,6 +402,18 @@ export const UpdateRequirementNineStepModal: React.FC<UpdateRequirementNineStepM
 
     const propertyTypeStr = selectedPropTypes.join(', ') || er.property_type || 'Flat / Apartment (New / Builder)';
     const preferredAreaVal = er.preferredArea || er.locality || '';
+
+    let resolvedPrefLat = er.preferredLat;
+    let resolvedPrefLng = er.preferredLng;
+    if (preferredAreaVal && (!resolvedPrefLat || !resolvedPrefLng)) {
+      try {
+        const geo = await geocodeAddress(preferredAreaVal);
+        if (geo) {
+          resolvedPrefLat = geo.lat;
+          resolvedPrefLng = geo.lng;
+        }
+      } catch {}
+    }
 
     const updatedCustFields = {
       ...er,
@@ -449,6 +463,8 @@ export const UpdateRequirementNineStepModal: React.FC<UpdateRequirementNineStepM
       // Step 5
       preferredArea: preferredAreaVal,
       preferred_location: preferredAreaVal,
+      preferredLat: resolvedPrefLat,
+      preferredLng: resolvedPrefLng,
       secondary_areas: er.secondary_areas,
       secondaryAreas: er.secondary_areas,
       radius_km: Number(er.radius_km) || 2,
@@ -1181,24 +1197,23 @@ export const UpdateRequirementNineStepModal: React.FC<UpdateRequirementNineStepM
               <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
                 <div>
                   <label style={labelStyle}>Primary Preferred Locality *</label>
-                  {renderLocalityInput ? (
-                    renderLocalityInput(er.preferredArea || '', (val: string) => setEr({ ...er, preferredArea: val }))
-                  ) : (
-                    <input
-                      type="text"
-                      value={er.preferredArea || ''}
-                      onChange={e => setEr({ ...er, preferredArea: e.target.value })}
-                      placeholder="e.g. Madhyamgram, Kolkata"
-                      style={inputStyle}
-                    />
-                  )}
+                  <LocationAutocompleteInput
+                    isLight={isLight}
+                    value={er.preferredArea || ''}
+                    onChange={(val: string) => setEr({ ...er, preferredArea: val, preferredLat: undefined, preferredLng: undefined })}
+                    onSelectLocation={(loc) => setEr((prev: any) => ({ ...prev, preferredArea: loc.fullText, preferredLat: loc.lat, preferredLng: loc.lng }))}
+                    placeholder="e.g. Madhyamgram, Kolkata"
+                    required={true}
+                    style={inputStyle}
+                  />
                 </div>
                 <div>
                   <label style={labelStyle}>Secondary Preferred Localities</label>
-                  <input
-                    type="text"
+                  <LocationAutocompleteInput
+                    isLight={isLight}
+                    isMulti={true}
                     value={er.secondary_areas || ''}
-                    onChange={e => setEr({ ...er, secondary_areas: e.target.value })}
+                    onChange={(val: string) => setEr({ ...er, secondary_areas: val })}
                     placeholder="e.g. Barasat, Sodepur"
                     style={inputStyle}
                   />

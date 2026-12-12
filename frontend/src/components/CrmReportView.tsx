@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue, useTransition } from 'react';
 import {
   BarChart2, Calendar, TrendingUp, Building, Users, Compass, FileCheck,
   Filter, Printer, Download, Search, CheckCircle2, ArrowUpRight, Sparkles,
@@ -17,7 +17,15 @@ interface CrmReportViewProps {
   bookings?: any[];
 }
 
-export const CrmReportView: React.FC<CrmReportViewProps> = ({
+export function useCrmReport() {
+  const [showDeveloperIntroductionReportModal, setShowDeveloperIntroductionReportModal] = useState<boolean>(false);
+  return {
+    showDeveloperIntroductionReportModal,
+    setShowDeveloperIntroductionReportModal
+  };
+}
+
+export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
   isLight,
   windowWidth,
   customers = [],
@@ -35,41 +43,47 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
   const [customStartDate, setCustomStartDate] = useState<string>('');
   const [customEndDate, setCustomEndDate] = useState<string>('');
   const [reportSearchQuery, setReportSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(reportSearchQuery);
   const [activeReportSubTab, setActiveReportSubTab] = useState<'summary' | 'daily_projects' | 'daily_visits' | 'daily_leads'>('summary');
+  const [, startTransition] = useTransition();
+  const [visibleProjectsLimit, setVisibleProjectsLimit] = useState<number>(50);
+  const [visibleLeadsLimit, setVisibleLeadsLimit] = useState<number>(50);
 
   // PRESET DATE HANDLER
   const handlePresetChange = (preset: string) => {
-    setDateFilterPreset(preset);
-    const now = new Date();
-    
-    if (preset === 'TODAY') {
-      const dStr = now.toISOString().split('T')[0];
-      setCustomStartDate(dStr);
-      setCustomEndDate(dStr);
-    } else if (preset === 'YESTERDAY') {
-      const y = new Date(now);
-      y.setDate(y.getDate() - 1);
-      const yStr = y.toISOString().split('T')[0];
-      setCustomStartDate(yStr);
-      setCustomEndDate(yStr);
-    } else if (preset === 'LAST_7_DAYS') {
-      const past = new Date(now);
-      past.setDate(past.getDate() - 7);
-      setCustomStartDate(past.toISOString().split('T')[0]);
-      setCustomEndDate(now.toISOString().split('T')[0]);
-    } else if (preset === 'LAST_30_DAYS') {
-      const past = new Date(now);
-      past.setDate(past.getDate() - 30);
-      setCustomStartDate(past.toISOString().split('T')[0]);
-      setCustomEndDate(now.toISOString().split('T')[0]);
-    } else if (preset === 'THIS_MONTH') {
-      const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-      setCustomStartDate(firstDay.toISOString().split('T')[0]);
-      setCustomEndDate(now.toISOString().split('T')[0]);
-    } else if (preset === 'ALL') {
-      setCustomStartDate('');
-      setCustomEndDate('');
-    }
+    startTransition(() => {
+      setDateFilterPreset(preset);
+      const now = new Date();
+      
+      if (preset === 'TODAY') {
+        const dStr = now.toISOString().split('T')[0];
+        setCustomStartDate(dStr);
+        setCustomEndDate(dStr);
+      } else if (preset === 'YESTERDAY') {
+        const y = new Date(now);
+        y.setDate(y.getDate() - 1);
+        const yStr = y.toISOString().split('T')[0];
+        setCustomStartDate(yStr);
+        setCustomEndDate(yStr);
+      } else if (preset === 'LAST_7_DAYS') {
+        const past = new Date(now);
+        past.setDate(past.getDate() - 7);
+        setCustomStartDate(past.toISOString().split('T')[0]);
+        setCustomEndDate(now.toISOString().split('T')[0]);
+      } else if (preset === 'LAST_30_DAYS') {
+        const past = new Date(now);
+        past.setDate(past.getDate() - 30);
+        setCustomStartDate(past.toISOString().split('T')[0]);
+        setCustomEndDate(now.toISOString().split('T')[0]);
+      } else if (preset === 'THIS_MONTH') {
+        const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
+        setCustomStartDate(firstDay.toISOString().split('T')[0]);
+        setCustomEndDate(now.toISOString().split('T')[0]);
+      } else if (preset === 'ALL') {
+        setCustomStartDate('');
+        setCustomEndDate('');
+      }
+    });
   };
 
   // HELPER: PARSE & EXTRACT YYYY-MM-DD FROM VARIOUS DATE FORMATS
@@ -158,8 +172,8 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
       const matchDate = isDateInRange(item.date);
       if (!matchDate) return false;
 
-      if (!reportSearchQuery) return true;
-      const q = reportSearchQuery.toLowerCase();
+      if (!deferredSearchQuery) return true;
+      const q = deferredSearchQuery.toLowerCase();
       return (
         item.title.toLowerCase().includes(q) ||
         item.developer.toLowerCase().includes(q) ||
@@ -167,7 +181,7 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
         item.locality.toLowerCase().includes(q)
       );
     });
-  }, [properties, masterProjects, customStartDate, customEndDate, reportSearchQuery]);
+  }, [properties, masterProjects, customStartDate, customEndDate, deferredSearchQuery]);
 
   // 2. FILTERED DAILY SITE VISITS / PVAs
   const filteredVisitsList = useMemo(() => {
@@ -176,8 +190,8 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
       const matchDate = isDateInRange(vDate);
       if (!matchDate) return false;
 
-      if (!reportSearchQuery) return true;
-      const q = reportSearchQuery.toLowerCase();
+      if (!deferredSearchQuery) return true;
+      const q = deferredSearchQuery.toLowerCase();
       return (
         (v.customerName || '').toLowerCase().includes(q) ||
         (v.customerMobile || '').toLowerCase().includes(q) ||
@@ -187,7 +201,7 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
         (v.projectVisitAgreementId || '').toLowerCase().includes(q)
       );
     });
-  }, [projectVisitAgreements, customStartDate, customEndDate, reportSearchQuery]);
+  }, [projectVisitAgreements, customStartDate, customEndDate, deferredSearchQuery]);
 
   // 3. FILTERED DAILY NEW LEADS
   const filteredLeadsList = useMemo(() => {
@@ -196,8 +210,8 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
       const matchDate = isDateInRange(cDate);
       if (!matchDate) return false;
 
-      if (!reportSearchQuery) return true;
-      const q = reportSearchQuery.toLowerCase();
+      if (!deferredSearchQuery) return true;
+      const q = deferredSearchQuery.toLowerCase();
       return (
         (c.name || '').toLowerCase().includes(q) ||
         (c.mobile || c.phone || '').toLowerCase().includes(q) ||
@@ -207,7 +221,7 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
         (c.status || '').toLowerCase().includes(q)
       );
     });
-  }, [customers, customStartDate, customEndDate, reportSearchQuery]);
+  }, [customers, customStartDate, customEndDate, deferredSearchQuery]);
 
   // SUMMARY COMPUTATIONS
   const totalLeadsCount = customers.length;
@@ -543,7 +557,11 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
         ].map((tab) => (
           <button
             key={tab.id}
-            onClick={() => setActiveReportSubTab(tab.id as any)}
+            onClick={() => startTransition(() => {
+              setActiveReportSubTab(tab.id as any);
+              setVisibleProjectsLimit(50);
+              setVisibleLeadsLimit(50);
+            })}
             style={{
               padding: '10px 18px',
               borderRadius: '8px',
@@ -662,7 +680,7 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
           ) : windowWidth <= 768 ? (
             /* CARD VIEW FOR TABLET & MOBILE */
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {filteredProjectsList.map((p, idx) => (
+              {filteredProjectsList.slice(0, visibleProjectsLimit).map((p, idx) => (
                 <div key={idx} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ fontSize: '0.75rem', color: '#a855f7', fontWeight: '900', fontFamily: 'monospace' }}>
@@ -705,7 +723,7 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredProjectsList.map((p, idx) => (
+                  {filteredProjectsList.slice(0, visibleProjectsLimit).map((p, idx) => (
                     <tr key={idx} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
                       <td style={{ padding: '10px', whiteSpace: 'nowrap', fontWeight: '700', color: isLight ? '#64748b' : '#94a3b8' }}>
                         📅 {p.date}
@@ -735,6 +753,17 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+          {filteredProjectsList.length > visibleProjectsLimit && (
+            <div style={{ display: 'flex', justifyContent: 'center', paddingTop: '8px' }}>
+              <button
+                type="button"
+                onClick={() => startTransition(() => setVisibleProjectsLimit(prev => prev + 50))}
+                style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '8px 18px', borderRadius: '8px', fontWeight: '800', fontSize: '0.8rem', cursor: 'pointer' }}
+              >
+                Load More Projects ({filteredProjectsList.length - visibleProjectsLimit} remaining)
+              </button>
             </div>
           )}
         </div>
@@ -862,7 +891,7 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
           ) : windowWidth <= 768 ? (
             /* CARD VIEW FOR TABLET & MOBILE */
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {filteredLeadsList.map((c, idx) => (
+              {filteredLeadsList.slice(0, visibleLeadsLimit).map((c, idx) => (
                 <div key={idx} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ fontSize: '0.78rem', color: '#38bdf8', fontWeight: '900', fontFamily: 'monospace' }}>
@@ -913,7 +942,7 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredLeadsList.map((c, idx) => (
+                  {filteredLeadsList.slice(0, visibleLeadsLimit).map((c, idx) => (
                     <tr key={idx} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
                       <td style={{ padding: '10px' }}>
                         <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900' }}>{c.id || `LEAD-2026-00${idx + 1}`}</span>
@@ -956,11 +985,109 @@ export const CrmReportView: React.FC<CrmReportViewProps> = ({
               </table>
             </div>
           )}
+          {filteredLeadsList.length > visibleLeadsLimit && (
+            <div style={{ display: 'flex', justifyContent: 'center', paddingTop: '8px' }}>
+              <button
+                type="button"
+                onClick={() => startTransition(() => setVisibleLeadsLimit(prev => prev + 50))}
+                style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '8px 18px', borderRadius: '8px', fontWeight: '800', fontSize: '0.8rem', cursor: 'pointer' }}
+              >
+                Load More Leads ({filteredLeadsList.length - visibleLeadsLimit} remaining)
+              </button>
+            </div>
+          )}
         </div>
       )}
 
     </div>
   );
-};
+});
+
+interface ReportModalsProps {
+  isLight: boolean;
+  windowWidth: number;
+  showDeveloperIntroductionReportModal: boolean;
+  setShowDeveloperIntroductionReportModal: (val: boolean) => void;
+  developers: any[];
+  properties: any[];
+}
+
+export const ReportModals: React.FC<ReportModalsProps> = React.memo(({
+  isLight,
+  windowWidth,
+  showDeveloperIntroductionReportModal,
+  setShowDeveloperIntroductionReportModal,
+  developers,
+  properties
+}) => {
+  if (!showDeveloperIntroductionReportModal) return null;
+
+  const devList = (developers && developers.length > 0)
+    ? developers.map((d: any) => ({
+        dev: d.name || 'Partner Builder',
+        introduced: (properties || []).filter((p: any) => p.developer === d.name).length || 1,
+        verified: 1,
+        booked: 0,
+        pending: 1,
+        alerts: 0
+      }))
+    : [
+        { dev: 'Swaramayi Partner Developer', introduced: (properties || []).length || 1, verified: 1, booked: 0, pending: 1, alerts: 0 }
+      ];
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: isLight ? 'rgba(255, 255, 255, 0.85)' : 'rgba(0, 0, 0, 0.88)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2200, padding: windowWidth <= 640 ? '8px' : '20px' }}>
+      <div className="custom-modal-scrollbar" style={{ background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #0284c7', width: windowWidth <= 640 ? '98vw' : windowWidth <= 1024 ? '95vw' : '900px', maxWidth: '96vw', maxHeight: 'calc(100vh - 32px)', borderRadius: '16px', padding: windowWidth <= 640 ? '14px' : '24px', display: 'flex', flexDirection: 'column', gap: '18px', overflowY: 'auto' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '14px' }}>
+          <div>
+            <h3 style={{ fontSize: '1.25rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>🏢 DEVELOPER CUSTOMER INTRODUCTION REPORT</h3>
+            <p style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>
+              Legal Proof of Company Introduced Buyers & Protection Status per Developer
+            </p>
+          </div>
+          <X size={24} color="#94a3b8" style={{ cursor: 'pointer' }} onClick={() => setShowDeveloperIntroductionReportModal(false)} />
+        </div>
+
+        <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+            <thead>
+              <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
+                <th style={{ padding: '10px' }}>Developer Partner</th>
+                <th style={{ padding: '10px', textAlign: 'center' }}>Total Introduced</th>
+                <th style={{ padding: '10px', textAlign: 'center' }}>Verified Visits</th>
+                <th style={{ padding: '10px', textAlign: 'center' }}>Booked Conversions</th>
+                <th style={{ padding: '10px', textAlign: 'center' }}>Pending / In Pipeline</th>
+                <th style={{ padding: '10px', textAlign: 'center' }}>Direct Purchase Alerts</th>
+              </tr>
+            </thead>
+            <tbody>
+              {devList.map((d: any, idx: number) => (
+                <tr key={idx} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
+                  <td style={{ padding: '10px' }}>
+                    <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.9rem' }}>{d.dev}</strong>
+                  </td>
+                  <td style={{ padding: '10px', textAlign: 'center', color: '#38bdf8', fontWeight: '900' }}>{d.introduced}</td>
+                  <td style={{ padding: '10px', textAlign: 'center', color: '#4ade80', fontWeight: '900' }}>{d.verified}</td>
+                  <td style={{ padding: '10px', textAlign: 'center', color: '#22c55e', fontWeight: '900' }}>{d.booked}</td>
+                  <td style={{ padding: '10px', textAlign: 'center', color: '#fbbf24', fontWeight: '900' }}>{d.pending}</td>
+                  <td style={{ padding: '10px', textAlign: 'center' }}>
+                    <span style={{ background: d.alerts > 0 ? 'rgba(239, 68, 68, 0.2)' : 'rgba(34, 197, 94, 0.15)', color: d.alerts > 0 ? '#ef4444' : '#4ade80', padding: '2px 8px', borderRadius: '10px', fontSize: '0.72rem', fontWeight: '900' }}>
+                      {d.alerts > 0 ? `⚠️ ${d.alerts} ALERT` : '0 Alerts'}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '14px' }}>
+          <button onClick={() => window.print()} style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '6px', fontWeight: '900', fontSize: '0.8rem', cursor: 'pointer' }}>🖨️ EXPORT REPORT</button>
+          <button onClick={() => setShowDeveloperIntroductionReportModal(false)} style={{ background: '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '6px', fontWeight: '800', cursor: 'pointer' }}>Close</button>
+        </div>
+      </div>
+    </div>
+  );
+});
 
 export default CrmReportView;

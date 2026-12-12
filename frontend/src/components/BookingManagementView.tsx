@@ -1,16 +1,33 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { BookmarkCheck, Edit3, CheckCircle2, X } from 'lucide-react';
+
+export const exportBookingCSVData = (
+  bookings: any[],
+  downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => void
+) => {
+  const rows = (bookings || []).map((b: any) => ({
+    'Booking ID': b.booking_code || b.bookingId || b.id || '',
+    'Customer Tracking ID': b.customer_number || b.customerNumber || '',
+    'Customer Name': b.customer_name || b.customerName || '',
+    'Property Code': b.property_code || b.propertyCode || '',
+    'Property Title': b.property_name || b.propertyTitle || '',
+    'Unit / Flat No': b.flat_no || b.unit_number || '',
+    'Agreement Cost (₹)': b.agreement_cost || b.booking_amount || '',
+    'Token / Booking Amount Paid (₹)': b.token_amount || '',
+    'Commission Earned (₹)': b.commission_amount || '',
+    'Booking Status': b.status || 'CONFIRMED',
+    'Booking Date': b.booking_date || b.created_at || '',
+    'Handled By Executive': b.executive_name || ''
+  }));
+  downloadFormattedCSV(rows, 'Booking_Management_Export');
+};
 
 interface BookingManagementViewProps {
   currentRole?: string;
   isLight: boolean;
   windowWidth: number;
-  activeBookingSubTab: string;
-  setActiveBookingSubTab: (tab: any) => void;
   bookings: any[];
   setBookings?: React.Dispatch<React.SetStateAction<any[]>>;
-  setShowNewBookingModal: (val: boolean) => void;
-  setShowAllotmentModal: (val: any) => void;
   invoices?: any[];
   setInvoices?: (invoices: any[]) => void;
   setActiveTab?: (tab: string) => void;
@@ -24,18 +41,16 @@ interface BookingManagementViewProps {
   agreements?: any[];
   recycledItems?: any[];
   generateNextBookingCode?: () => string;
+  numberToWordsIndian?: (num: number) => string;
+  bankDetails?: any[];
 }
 
 export const BookingManagementView: React.FC<BookingManagementViewProps> = ({
   currentRole,
   isLight,
   windowWidth,
-  activeBookingSubTab,
-  setActiveBookingSubTab,
   bookings = [],
   setBookings,
-  setShowNewBookingModal,
-  setShowAllotmentModal,
   invoices = [],
   setInvoices,
   setActiveTab,
@@ -48,8 +63,31 @@ export const BookingManagementView: React.FC<BookingManagementViewProps> = ({
   projectVisitAgreements = [],
   agreements = [],
   recycledItems = [],
-  generateNextBookingCode
+  generateNextBookingCode,
+  numberToWordsIndian = (n: number) => String(n),
+  bankDetails = []
 }) => {
+  const [activeBookingSubTab, setActiveBookingSubTab] = useState<'all_bookings' | 'create_booking' | 'booking_approvals'>('all_bookings');
+  const [showNewBookingModal, setShowNewBookingModal] = useState<boolean>(false);
+  const [isNewBookingModalMinimized, setIsNewBookingModalMinimized] = useState<boolean>(false);
+  useEffect(() => {
+    if (!showNewBookingModal) setIsNewBookingModalMinimized(false);
+  }, [showNewBookingModal]);
+  const [showAllotmentModal, setShowAllotmentModal] = useState<{ open: boolean; booking: any } | null>(null);
+  const [newBookingForm, setNewBookingForm] = useState({
+    customer_name: '',
+    customer_number: '',
+    customer_mobile: '',
+    project_name: '',
+    developer_name: '',
+    property_title: '',
+    tower_unit: '',
+    agreement_value: '',
+    token_amount: '',
+    payment_mode: 'Bank Transfer / NEFT',
+    payment_ref: '',
+    sales_executive: 'Unassigned'
+  });
   const isSuperAdmin = !currentRole || currentRole.toUpperCase().includes('SUPER') || currentRole.toUpperCase().includes('OWNER');
 
   const [showEditBookingModal, setShowEditBookingModal] = useState<any | null>(null);
@@ -721,6 +759,624 @@ export const BookingManagementView: React.FC<BookingManagementViewProps> = ({
           </div>
         </div>
       )}
+
+      {showNewBookingModal && (
+        <>
+          {isNewBookingModalMinimized && (
+            <div
+              style={{
+                position: 'fixed',
+                bottom: '20px',
+                right: '20px',
+                zIndex: 10050,
+                background: isLight ? '#ffffff' : '#0f172a',
+                border: '2px solid #38bdf8',
+                borderRadius: '12px',
+                padding: '10px 14px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '12px',
+                boxShadow: '0 10px 30px rgba(0, 0, 0, 0.45)',
+                maxWidth: '420px'
+              }}
+            >
+              <span style={{ fontSize: '1.2rem' }}>🏢</span>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: '0.74rem', fontWeight: '900', color: '#38bdf8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  REGISTER UNIT BOOKING (MINIMIZED)
+                </div>
+                <div style={{ fontSize: '0.78rem', fontWeight: '700', color: isLight ? '#0f172a' : '#ffffff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {newBookingForm.customer_name || 'New Booking'}{newBookingForm.project_name ? ` · ${newBookingForm.project_name}` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsNewBookingModalMinimized(false)}
+                style={{
+                  background: '#0284c7',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '6px',
+                  padding: '5px 10px',
+                  fontSize: '0.74rem',
+                  fontWeight: '900',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                🔼 Expand
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNewBookingModal(false);
+                  setIsNewBookingModalMinimized(false);
+                }}
+                style={{ background: 'transparent', border: 'none', color: '#94a3b8', fontSize: '1rem', cursor: 'pointer', fontWeight: '900', flexShrink: 0 }}
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.75)', backdropFilter: 'blur(6px)', display: isNewBookingModalMinimized ? 'none' : 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, padding: windowWidth <= 640 ? '8px' : '20px' }}>
+            <div className="custom-modal-scrollbar" style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #38bdf8', borderRadius: '16px', width: windowWidth <= 640 ? '98vw' : windowWidth <= 1024 ? '95vw' : '650px', maxWidth: '96vw', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', padding: windowWidth <= 640 ? '14px' : '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '12px', gap: '12px' }}>
+                <div>
+                  <h3 style={{ fontSize: windowWidth <= 640 ? '1.05rem' : '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    🏢 Register New Property Unit Booking & Lock Token Advance
+                  </h3>
+                  <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8' }}>Generate official booking code, record advance token payment, and lock unit in inventory board.</p>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    title="Minimize container"
+                    onClick={() => setIsNewBookingModalMinimized(true)}
+                    style={{
+                      background: isLight ? '#f1f5f9' : '#0f172a',
+                      border: isLight ? '1px solid #cbd5e1' : '1px solid #475569',
+                      color: isLight ? '#334155' : '#e2e8f0',
+                      borderRadius: '6px',
+                      padding: '5px 10px',
+                      fontSize: '0.75rem',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px'
+                    }}
+                  >
+                    ➖ Minimize
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNewBookingModal(false);
+                      setIsNewBookingModalMinimized(false);
+                    }}
+                    style={{ background: 'transparent', border: 'none', color: isLight ? '#64748b' : '#94a3b8', fontSize: '1.2rem', cursor: 'pointer', fontWeight: '900' }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+
+            <form onSubmit={async (e) => {
+              e.preventDefault();
+              const newBkgCode = generateNextBookingCode ? generateNextBookingCode() : `SRM-BKG-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
+              const tokAmt = Number(newBookingForm.token_amount || 500000);
+              const agrValNum = Number(newBookingForm.agreement_value || 8400000);
+              const brokAmt = Math.round(agrValNum * 0.02);
+
+              const cleanMob = String(newBookingForm.customer_mobile || '').replace(/\D/g, '').slice(-10);
+              const matchedCust = (customers || []).find((c: any) =>
+                (newBookingForm.customer_number && c.customer_number === newBookingForm.customer_number) ||
+                (cleanMob && c.mobile && String(c.mobile).replace(/\D/g, '').slice(-10) === cleanMob) ||
+                (newBookingForm.customer_name && (c.name || c.full_name || '').toLowerCase() === newBookingForm.customer_name.toLowerCase())
+              );
+              const matchedProp = (properties || []).find((p: any) =>
+                (newBookingForm.property_title && (p.title || '').toLowerCase() === newBookingForm.property_title.toLowerCase()) ||
+                (newBookingForm.project_name && (p.title || '').toLowerCase().includes(newBookingForm.project_name.toLowerCase()))
+              );
+              const resolvedCustNum = newBookingForm.customer_number || matchedCust?.customer_number || '';
+              const resolvedPropCode = matchedProp?.property_code || matchedProp?.id || '';
+
+              const newBkgObj = {
+                id: newBkgCode || `BKG-${Date.now()}`,
+                booking_code: newBkgCode,
+                customer_name: newBookingForm.customer_name,
+                customer_number: resolvedCustNum,
+                customer_mobile: newBookingForm.customer_mobile,
+                project_name: newBookingForm.project_name,
+                developer_name: newBookingForm.developer_name || matchedProp?.developer || '',
+                property_title: newBookingForm.property_title || newBookingForm.project_name,
+                property_code: resolvedPropCode,
+                propertyCode: resolvedPropCode,
+                tower_unit: newBookingForm.tower_unit,
+                agreement_value: '₹' + agrValNum.toLocaleString('en-IN'),
+                agreement_value_num: agrValNum,
+                token_amount: tokAmt,
+                payment_mode: newBookingForm.payment_mode,
+                payment_ref: newBookingForm.payment_ref,
+                booking_date: new Date().toISOString().split('T')[0],
+                sales_executive: newBookingForm.sales_executive,
+                brokerage_rate: '2.0%',
+                brokerage_amount: brokAmt,
+                approval_status: 'APPROVED_LOCKED',
+                status: 'CONFIRMED'
+              };
+
+              const updatedBookings = [newBkgObj, ...(bookings || [])];
+              if (setBookings) setBookings(updatedBookings);
+              setShowNewBookingModal(false);
+              if (syncAllToMongoDB) {
+                await syncAllToMongoDB({ bookings: updatedBookings });
+              }
+              alert(`🎉 Property Unit Booking ${newBkgCode} registered & saved to MongoDB successfully!`);
+            }} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              
+              <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Customer Name *</label>
+                  <input type="text" value={newBookingForm.customer_name} onChange={(e) => setNewBookingForm({ ...newBookingForm, customer_name: e.target.value })} style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }} required />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Customer Mobile *</label>
+                  <input type="text" value={newBookingForm.customer_mobile} onChange={(e) => setNewBookingForm({ ...newBookingForm, customer_mobile: e.target.value })} style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }} required />
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Project Name *</label>
+                  <input type="text" value={newBookingForm.project_name} onChange={(e) => setNewBookingForm({ ...newBookingForm, project_name: e.target.value })} style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }} required />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Developer / Builder *</label>
+                  <input type="text" value={newBookingForm.developer_name} onChange={(e) => setNewBookingForm({ ...newBookingForm, developer_name: e.target.value })} style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }} required />
+                </div>
+              </div>
+
+              <div>
+                <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Tower, Floor & Unit Number *</label>
+                <input type="text" value={newBookingForm.tower_unit} onChange={(e) => setNewBookingForm({ ...newBookingForm, tower_unit: e.target.value })} placeholder="e.g. Tower A - Unit A-504 (3BHK)" style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }} required />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Total Agreement Value (₹) *</label>
+                  <input type="number" value={newBookingForm.agreement_value} onChange={(e) => setNewBookingForm({ ...newBookingForm, agreement_value: e.target.value })} placeholder="8400000" style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }} required />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Advance Token Amount Paid (₹) *</label>
+                  <input type="number" value={newBookingForm.token_amount} onChange={(e) => setNewBookingForm({ ...newBookingForm, token_amount: e.target.value })} placeholder="500000" style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }} required />
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Payment Mode *</label>
+                  <select value={newBookingForm.payment_mode} onChange={(e) => setNewBookingForm({ ...newBookingForm, payment_mode: e.target.value })} style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }}>
+                    <option value="Bank Transfer / NEFT">Bank Transfer / NEFT</option>
+                    <option value="Cheque / RTGS">Cheque / RTGS</option>
+                    <option value="UPI / Online Transfer">UPI / Online Transfer</option>
+                    <option value="Credit Card / POS">Credit Card / POS</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Payment Reference / Transaction ID *</label>
+                  <input type="text" value={newBookingForm.payment_ref} onChange={(e) => setNewBookingForm({ ...newBookingForm, payment_ref: e.target.value })} placeholder="NEFT-AXIS-994821" style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.85rem' }} required />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '12px', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '12px' }}>
+                <button type="button" onClick={() => { setShowNewBookingModal(false); setIsNewBookingModalMinimized(false); }} style={{ background: '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '6px', fontWeight: '800', cursor: 'pointer' }}>Cancel</button>
+                <button type="submit" style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '8px 18px', borderRadius: '6px', fontWeight: '900', cursor: 'pointer' }}>✓ Register Booking & Lock Unit</button>
+              </div>
+            </form>
+          </div>
+        </div>
+        </>
+      )}
+
+      {showAllotmentModal && showAllotmentModal.open && showAllotmentModal.booking && (() => {
+        const bkg = showAllotmentModal.booking || {};
+        const parseNum = (val: any, fallback = 0): number => {
+          if (typeof val === 'number') return isNaN(val) ? fallback : val;
+          if (!val) return fallback;
+          const clean = String(val).replace(/[^0-9.]/g, '');
+          const parsed = parseFloat(clean);
+          return isNaN(parsed) ? fallback : parsed;
+        };
+
+        const agreeValNum = parseNum(bkg.agreement_value_num || bkg.agreement_value || bkg.agreementValue, 0);
+        const tokenValNum = parseNum(bkg.token_amount || bkg.tokenAmount, 100000);
+        const balanceValNum = Math.max(0, agreeValNum - tokenValNum);
+        const tokenInWordsStr = numberToWordsIndian(tokenValNum);
+
+        const bkgCode = (() => {
+          const rawCode = bkg.booking_code || bkg.bookingCode;
+          if (!rawCode) {
+            const idx = Array.isArray(bookings)
+              ? bookings.findIndex((item: any) => item && (item.id === bkg.id || item.booking_code === bkg.booking_code || (item.customer_name === bkg.customer_name && item.project_name === bkg.project_name)))
+              : -1;
+            const seq = idx >= 0 ? idx + 1 : 1;
+            return `SRM-BKG-2026-${String(seq).padStart(6, '0')}`;
+          }
+          return rawCode;
+        })();
+        const bkgDate = bkg.booking_date || bkg.created_date || new Date().toISOString().split('T')[0];
+
+        const activeT = {
+          headerBg: '#ffffff',
+          headerBorder: '#ca8a04',
+          logoBg: '#ffffff',
+          logoBorder: '#fde047',
+          accentText: '#ca8a04',
+          cardBg: '#fefce8',
+          cardBorder: '#fde047',
+          cardTitle: '#ca8a04',
+          subHeaderBg: '#fef9c3',
+          subHeaderBorder: '#fde047',
+          subHeaderTitle: '#854d0e',
+          subHeaderLink: '#ca8a04',
+          tableHeader: 'linear-gradient(135deg, #ca8a04 0%, #a16207 100%)',
+          totalBorder: '#ca8a04',
+          footerBg: '#fefce8',
+          footerBorder: '#ca8a04',
+          footerText: '#713f12',
+          legalBg: '#713f12',
+          legalText: '#fef08a',
+          btnBg: 'linear-gradient(135deg, #ca8a04 0%, #a16207 100%)',
+          modalBorder: '#ca8a04'
+        };
+
+        return (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.88)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, padding: '20px' }}>
+          <style>{`
+            @media print {
+              @page {
+                size: A4 portrait;
+                margin: 0mm;
+              }
+              html, body {
+                background: #ffffff !important;
+                color: #0f172a !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                width: 100% !important;
+                height: 100vh !important;
+                max-height: 100vh !important;
+                overflow: hidden !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+                color-adjust: exact !important;
+              }
+              body * {
+                visibility: hidden !important;
+              }
+              .printable-booking-allotment, .printable-booking-allotment * {
+                visibility: visible !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+                color-adjust: exact !important;
+                box-sizing: border-box !important;
+              }
+              .printable-booking-allotment {
+                position: fixed !important;
+                left: 0 !important;
+                top: 0 !important;
+                right: 0 !important;
+                bottom: 0 !important;
+                width: 100% !important;
+                max-width: 100% !important;
+                height: 100% !important;
+                max-height: 100vh !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                border: none !important;
+                box-shadow: none !important;
+                background: #ffffff !important;
+                color: #0f172a !important;
+                page-break-before: avoid !important;
+                page-break-after: avoid !important;
+                page-break-inside: avoid !important;
+                break-before: avoid !important;
+                break-after: avoid !important;
+                break-inside: avoid !important;
+                overflow: hidden !important;
+                border-radius: 0 !important;
+                transform: none !important;
+              }
+              .no-print {
+                display: none !important;
+                height: 0 !important;
+                margin: 0 !important;
+                padding: 0 !important;
+              }
+            }
+          `}</style>
+
+          <div className="printable-booking-allotment" style={{ background: '#ffffff', color: '#0f172a', borderRadius: '20px', width: '100%', maxWidth: '840px', maxHeight: '92vh', overflowY: 'auto', padding: '0', display: 'flex', flexDirection: 'column', border: `2px solid ${activeT.modalBorder}`, boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+            
+            {/* 🌟 CLEAN WHITE & GOLDEN YELLOW HEADER BANNER */}
+            <div style={{ background: activeT.headerBg, padding: '20px 24px', borderBottom: `3px solid ${activeT.headerBorder}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
+              
+              {/* LEFT COLUMN: BADGE, TITLE, ADDRESS, SYSTEM SUB-HEADER */}
+              <div style={{ flex: 1, minWidth: '320px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <span style={{ background: '#0f172a', color: '#ffffff', padding: '3px 10px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: '900', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
+                    OFFICIAL UNIT ALLOTMENT & ADVANCE RECEIPT
+                  </span>
+                  <span style={{ background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', padding: '2px 8px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '800' }}>
+                    STATUS: {bkg.approval_status || 'APPROVED_LOCKED'}
+                  </span>
+                </div>
+
+                {/* LOGO BESIDE COMPANY NAME */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '2px' }}>
+                  <div style={{ background: activeT.logoBg || '#ffffff', border: `2px solid ${activeT.logoBorder || '#fde047'}`, padding: '4px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', width: '46px', height: '46px', boxShadow: '0 2px 8px rgba(0,0,0,0.12)', flexShrink: 0 }}>
+                    <img src="/swaramayi-logo.png" alt="Swaramayi Logo" style={{ width: '36px', height: '36px', objectFit: 'contain' }} onError={(e) => { (e.target as HTMLImageElement).src = '/logo.png'; }} />
+                  </div>
+
+                  <h1 style={{ fontSize: '1.45rem', fontWeight: '900', color: '#0f172a', margin: 0, letterSpacing: '-0.3px', textTransform: 'uppercase' }}>
+                    SWARAMAYI REAL ESTATE MARKETING
+                  </h1>
+                </div>
+
+                <div style={{ fontSize: '0.74rem', color: '#475569', lineHeight: '1.4' }}>
+                  4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, Madhyamgram, Kolkata - 700129 • Phone: +91 89021 30791 • RERA Reg No: WBRERA/A/NOR/2025/000737
+                </div>
+
+                <div style={{ fontSize: '0.73rem', fontWeight: '800', color: activeT.accentText, borderTop: '1px solid #e2e8f0', paddingTop: '4px', marginTop: '2px' }}>
+                  Enterprise Real Estate Operating System • Official Property Allotment & Settlement Record
+                </div>
+              </div>
+
+              {/* RIGHT COLUMN: VIBRANT GREEN BOOKING CODE BADGE & DATE */}
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px' }}>
+                <div style={{ background: '#22c55e', color: '#ffffff', padding: '6px 14px', borderRadius: '8px', fontSize: '0.95rem', fontWeight: '900', fontFamily: 'monospace', letterSpacing: '0.5px', boxShadow: '0 2px 8px rgba(34, 197, 94, 0.35)' }}>
+                  {bkgCode}
+                </div>
+
+                <div style={{ fontSize: '0.74rem', color: '#64748b', fontWeight: '700' }}>
+                  📅 Date: <strong style={{ color: '#0f172a' }}>{bkgDate}</strong>
+                </div>
+              </div>
+
+            </div>
+
+            {/* MODAL MAIN CONTENT CONTAINER */}
+            <div style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              
+              {/* CORPORATE CONTACT & ADDRESS SUB-HEADER BANNER */}
+              <div style={{ background: activeT.subHeaderBg, border: `1px solid ${activeT.subHeaderBorder}`, borderRadius: '10px', padding: '10px 14px', fontSize: '0.73rem', color: activeT.subHeaderTitle, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                <div>
+                  🏛️ <strong>Issuing Enterprise Branch:</strong> <span style={{ fontWeight: '900', color: activeT.cardTitle }}>{bkg.branch_name || 'Kolkata Branch'}</span>
+                  <span style={{ margin: '0 8px', opacity: 0.5 }}>|</span>
+                  🏢 <strong>Registered Corporate Office:</strong> 4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, North 24 Parganas, Madhyamgram, Kolkata - 700129
+                </div>
+                <div style={{ display: 'flex', gap: '10px', fontWeight: '700', color: activeT.subHeaderLink, flexWrap: 'wrap' }}>
+                  <span>🆔 WBRERA: WBRERA/A/NOR/2025/000737</span>
+                  <span>📧 Email: avishek@swaramayi.info</span>
+                  <span>📱 Phone: +91 89021 30791</span>
+                  <span>🌐 Web: https://web.swaramayi.info</span>
+                </div>
+              </div>
+
+              {/* TWO-COLUMN INFORMATIONAL CARDS */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
+                
+                {/* CARD 1: ALLOTTEE & CUSTOMER DETAILS */}
+                <div style={{ background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.78rem' }}>
+                  <div style={{ borderBottom: `1px solid ${activeT.cardBorder}`, paddingBottom: '4px', marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span style={{ fontSize: '0.9rem' }}>👤</span>
+                    <strong style={{ color: activeT.cardTitle, fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>ALLOTTEE & CUSTOMER DETAILS</strong>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Issuing Branch:</span>
+                    <strong style={{ color: activeT.cardTitle }}>{bkg.branch_name || 'Kolkata Branch'}</strong>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Billed / Allotted To:</span>
+                    <strong style={{ color: '#0f172a' }}>{bkg.customer_name}</strong>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Customer ID:</span>
+                    <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>{bkg.customer_number || 'N/A'}</span>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Contact Phone:</span>
+                    <strong>{bkg.customer_mobile || ''}</strong>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Email Address:</span>
+                    <span>{bkg.customer_email || ''}</span>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Sales Executive:</span>
+                    <strong style={{ color: '#0f172a' }}>{bkg.sales_executive || 'Ramesh Pawar'}</strong>
+                  </div>
+
+                  <div style={{ borderTop: `1px solid ${activeT.cardBorder}`, paddingTop: '4px', marginTop: '2px' }}>
+                    <span style={{ color: '#64748b', display: 'block', marginBottom: '1px' }}>Customer Address:</span>
+                    <div style={{ fontWeight: '600', color: '#1e293b' }}>{bkg.customer_address || 'Jessore Road, Barasat, Kolkata, West Bengal - 700124'}</div>
+                  </div>
+                </div>
+
+                {/* CARD 2: ALLOTTED PROPERTY & FINANCIAL DETAILS */}
+                <div style={{ background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.78rem' }}>
+                  <div style={{ borderBottom: `1px solid ${activeT.cardBorder}`, paddingBottom: '4px', marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span style={{ fontSize: '0.9rem' }}>🏠</span>
+                    <strong style={{ color: activeT.cardTitle, fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>ALLOTTED PROPERTY & FINANCIAL DETAILS</strong>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Property Code:</span>
+                    <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>{bkg.property_code || 'N/A'}</span>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Project Title:</span>
+                    <strong style={{ color: '#0f172a' }}>{bkg.project_name || bkg.property_title || ''}</strong>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Developer / Builder:</span>
+                    <strong>{bkg.developer_name || ''}</strong>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Allotted Unit / Tower:</span>
+                    <strong style={{ color: activeT.cardTitle, fontSize: '0.85rem' }}>{bkg.tower_unit || ''}</strong>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Approval & Lock Status:</span>
+                    <span style={{ background: '#22c55e', color: '#ffffff', padding: '1px 6px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '800' }}>✓ {bkg.approval_status || 'APPROVED_LOCKED'}</span>
+                  </div>
+
+                  <div style={{ borderTop: `1px solid ${activeT.cardBorder}`, paddingTop: '4px', marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#64748b' }}>Total Agreement Value:</span>
+                      <strong style={{ color: activeT.cardTitle, fontSize: '0.86rem' }}>₹{agreeValNum.toLocaleString('en-IN')}</strong>
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#64748b' }}>Advance Token Paid:</span>
+                      <strong style={{ color: '#16a34a' }}>₹{tokenValNum.toLocaleString('en-IN')}</strong>
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+
+              {/* PARTICULARS & ADVANCE TOKEN PAYMENT TABLE */}
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', border: `1px solid ${activeT.cardBorder}`, borderRadius: '8px', overflow: 'hidden' }}>
+                <thead>
+                  <tr style={{ background: activeT.tableHeader, color: '#ffffff' }}>
+                    <th style={{ padding: '9px 12px', textAlign: 'left', fontWeight: '800' }}>Description of Allotment Particulars</th>
+                    <th style={{ padding: '9px 12px', textAlign: 'right', fontWeight: '800' }}>Agreement Value (₹)</th>
+                    <th style={{ padding: '9px 12px', textAlign: 'right', fontWeight: '800' }}>Token Amount Paid (₹)</th>
+                    <th style={{ padding: '9px 12px', textAlign: 'right', fontWeight: '800' }}>Payment Mode & TXN Ref</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr style={{ background: '#ffffff' }}>
+                    <td style={{ padding: '10px 12px', borderBottom: `1px solid ${activeT.cardBorder}` }}>
+                      <strong style={{ fontSize: '0.84rem', color: '#0f172a' }}>Advance Booking Token Payment for {bkg.project_name || 'Property'} ({bkg.tower_unit || 'Unit 302'})</strong>
+                      <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '2px' }}>
+                        Official Inventory Unit Lock & Registration Processing Advance
+                      </div>
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'right', borderBottom: `1px solid ${activeT.cardBorder}`, fontWeight: '700' }}>
+                      ₹{agreeValNum.toLocaleString('en-IN')}
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'right', borderBottom: `1px solid ${activeT.cardBorder}`, fontWeight: '900', color: '#16a34a', fontSize: '0.98rem' }}>
+                      ₹{tokenValNum.toLocaleString('en-IN')}
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'right', borderBottom: `1px solid ${activeT.cardBorder}`, color: '#475569', fontSize: '0.78rem' }}>
+                      <div>{bkg.payment_mode || 'UPI / Online Bank Transfer'}</div>
+                      <div style={{ fontFamily: 'monospace', fontWeight: '700', color: '#0284c7' }}>{bkg.payment_ref || 'TXN-SRM-576683'}</div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+
+              {/* TAX BREAKDOWN & AMOUNT IN WORDS SUMMARY */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '14px' }}>
+                
+                <div style={{ flex: 1, background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', fontSize: '0.78rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <span style={{ color: '#64748b', fontWeight: '800' }}>Advance Token Amount Paid (in words):</span>
+                  <strong style={{ color: activeT.cardTitle, fontSize: '0.84rem', fontStyle: 'italic' }}>
+                    {tokenInWordsStr}
+                  </strong>
+                  <div style={{ fontSize: '0.7rem', color: '#64748b', marginTop: '4px', borderTop: `1px dashed ${activeT.cardBorder}`, paddingTop: '4px' }}>
+                    ℹ Unit {bkg.tower_unit || 'Unit 302'} in {bkg.project_name || 'Project'} is LOCKED & RESERVED for {bkg.customer_name}. Balance payable as per developer payment schedule.
+                  </div>
+                </div>
+
+                <div style={{ width: '330px', background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Total Agreement Value:</span>
+                    <strong>₹{agreeValNum.toLocaleString('en-IN')}</strong>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Less Advance Token Paid:</span>
+                    <strong style={{ color: '#16a34a' }}>- ₹{tokenValNum.toLocaleString('en-IN')}</strong>
+                  </div>
+
+                  <div style={{ borderTop: `2px solid ${activeT.totalBorder}`, paddingTop: '6px', marginTop: '2px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontWeight: '900', color: '#0f172a', fontSize: '0.82rem' }}>BALANCE AGREEMENT PAYABLE:</span>
+                    <strong style={{ color: activeT.cardTitle, fontSize: '1.15rem', fontWeight: '900' }}>
+                      ₹{balanceValNum.toLocaleString('en-IN')}
+                    </strong>
+                  </div>
+                </div>
+
+              </div>
+
+              {/* 🛡️ LUXURY FOOTER CARD (BANKING DETAILS & DIGITAL SIGNATURE) */}
+              <div style={{ background: activeT.footerBg, border: `1px solid ${activeT.cardBorder}`, borderTop: `3px solid ${activeT.footerBorder}`, borderRadius: '12px', padding: '14px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                <div>
+                  <span style={{ fontSize: '0.72rem', color: activeT.cardTitle, fontWeight: '900', letterSpacing: '0.5px', textTransform: 'uppercase', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    🏦 OFFICIAL BANK ACCOUNT DETAILS FOR ALLOTMENT SETTLEMENT
+                  </span>
+                  <div style={{ fontWeight: '800', color: activeT.footerText, fontSize: '0.8rem', marginTop: '3px' }}>
+                    {(bankDetails && bankDetails[0]?.bank_name) || 'KOTAK Bank'} • A/C: <span style={{ fontFamily: 'monospace' }}>{(bankDetails && bankDetails[0]?.account_number) || '7950182077'}</span> • IFSC: <span style={{ fontFamily: 'monospace' }}>{(bankDetails && bankDetails[0]?.ifsc_code) || 'KKBK0000323'}</span> • UPI ID: {(bankDetails && bankDetails[0]?.upi_id) || '9432328947@kotak'}
+                  </div>
+                </div>
+
+                <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px' }}>
+                  <span style={{ fontSize: '0.72rem', color: '#16a34a', fontWeight: '900', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <CheckCircle2 size={15} color="#16a34a" /> AUTHORIZED DIGITAL SIGNATURE
+                  </span>
+                  <div style={{ background: '#ffffff', border: `1px solid ${activeT.cardBorder}`, padding: '3px 8px', borderRadius: '6px', fontSize: '0.68rem', color: activeT.footerText, fontFamily: 'monospace', fontWeight: '700' }}>
+                    SHA256-BKG-STAMP-#904128
+                  </div>
+                </div>
+              </div>
+
+              {/* 🔒 BOTTOM SLIM LEGAL BAR */}
+              <div style={{ background: activeT.legalBg, color: activeT.legalText, padding: '8px 14px', borderRadius: '8px', textAlign: 'center', fontSize: '0.7rem', fontWeight: '600' }}>
+                🔒 Official Computer-Generated Property Unit Allotment Letter & Advance Token Receipt • Swaramayi Real Estate Marketing
+              </div>
+
+              {/* ACTION BUTTONS */}
+              <div className="no-print" style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', borderTop: `1px solid ${activeT.cardBorder}`, paddingTop: '14px' }}>
+                <button 
+                  onClick={() => {
+                    const modalEl = document.querySelector('.printable-booking-allotment');
+                    if (modalEl) modalEl.scrollTop = 0;
+                    window.print();
+                  }} 
+                  style={{ background: activeT.btnBg, color: '#ffffff', border: 'none', padding: '10px 24px', borderRadius: '10px', fontWeight: '900', fontSize: '0.9rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)' }}
+                >
+                  🖨️ Print Allotment PDF
+                </button>
+                
+                <button 
+                  onClick={() => setShowAllotmentModal(null)} 
+                  style={{ background: '#334155', color: '#ffffff', border: 'none', padding: '10px 22px', borderRadius: '10px', fontWeight: '800', fontSize: '0.9rem', cursor: 'pointer' }}
+                >
+                  Close
+                </button>
+              </div>
+
+            </div>
+
+          </div>
+        </div>
+        );
+      })()}
     </div>
   );
 };

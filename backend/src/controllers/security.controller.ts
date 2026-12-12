@@ -438,11 +438,26 @@ export async function revokeSession(req: AuthRequest, res: Response) {
 }
 
 export async function getAuditLogs(req: AuthRequest, res: Response) {
-  loadData();
-  const logs = dbStore.data.audit_logs.map(a => {
+  await loadData();
+  const logs = (dbStore.data.audit_logs || []).map((a: any) => {
     const user = dbStore.data.users.find(u => u.id === a.user_id);
+    const act = String(a.action || '').toUpperCase();
+    const resName = String(a.resource || '').toUpperCase();
+    let fallbackCategory = 'SECURITY';
+    if (resName === 'AUTH' || act.includes('LOGIN') || act.includes('LOGOUT') || act.includes('PASSWORD')) {
+      fallbackCategory = 'AUTHENTICATION';
+    } else if (act.includes('USER') || act.includes('EXIT_HANDOVER')) {
+      fallbackCategory = 'USER_MANAGEMENT';
+    } else if (act.includes('PERMISSION') || act.includes('ROLE') || act.includes('APPROVAL')) {
+      fallbackCategory = 'ACCESS_CONTROL';
+    } else if (resName === 'DATABASE' || act.includes('SYNC') || act.includes('QUERY')) {
+      fallbackCategory = 'DATABASE';
+    }
     return {
       ...a,
+      category: a.category || fallbackCategory,
+      status: a.status || (act.includes('FAILED') ? 'FAILED' : 'VERIFIED'),
+      risk_level: a.risk_level || ((act.includes('FAILED') || act.includes('LOCKDOWN') || act.includes('DELETE') || act.includes('REVOKE')) ? 'MEDIUM' : 'LOW'),
       username: user ? user.username : null,
       full_name: user ? user.full_name : null
     };

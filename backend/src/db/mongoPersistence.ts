@@ -77,6 +77,7 @@ export const CounterSchema = new mongoose.Schema({
   _id: { type: String, required: true },
   seq: { type: Number, default: 0 }
 }, { timestamps: true });
+export const AuditLogSchema = new mongoose.Schema({}, options);
 
 export const UserModel = mongoose.models.User || mongoose.model('User', UserSchema);
 export const PropertyModel = mongoose.models.Property || mongoose.model('Property', PropertySchema);
@@ -110,6 +111,7 @@ export const UserSessionModel = mongoose.models.UserSession || mongoose.model('U
 export const VerifiedDevProjectModel = mongoose.models.VerifiedDevProject || mongoose.model('VerifiedDevProject', VerifiedDevProjectSchema, 'verified_dev_projects');
 export const WebsiteFavoriteModel = mongoose.models.WebsiteFavorite || mongoose.model('WebsiteFavorite', WebsiteFavoriteSchema, 'website_favorites');
 export const CounterModel = mongoose.models.Counter || mongoose.model('Counter', CounterSchema, 'counters');
+export const AuditLogModel = mongoose.models.AuditLog || mongoose.model('AuditLog', AuditLogSchema, 'audit_logs');
 
 export type SequenceType =
   | 'customer'
@@ -984,6 +986,9 @@ export async function syncToMongoDB(data: any) {
       }
     }
     if (Array.isArray(data.rating_invites)) await syncCollection(RatingInviteModel, data.rating_invites);
+    if (Array.isArray(data.audit_logs) && data.audit_logs.length > 0) {
+      await syncCollection(AuditLogModel, data.audit_logs);
+    }
     if (Array.isArray(data.files)) {
       if (data.files.length === 0) {
         if (allowDiffDeletes) await FileModel.deleteMany({});
@@ -1053,7 +1058,8 @@ export async function loadDataFromMongoDB() {
       mongoRolePermissions,
       mongoCustomRoles,
       mongoNotifications,
-      mongoVerifiedDevProjects
+      mongoVerifiedDevProjects,
+      mongoAuditLogs
     ] = await Promise.all([
       UserModel.find({}).lean(),
       PropertyModel.find({}).lean(),
@@ -1083,7 +1089,8 @@ export async function loadDataFromMongoDB() {
       RolePermissionModel.find({}).lean(),
       CustomRoleModel.find({}).lean(),
       NotificationModel.find({}).lean(),
-      VerifiedDevProjectModel.find({}).lean()
+      VerifiedDevProjectModel.find({}).lean(),
+      AuditLogModel.find({}).sort({ timestamp: -1 }).limit(500).lean()
     ]);
 
     console.log(`📥 Loaded existing data from MongoDB Atlas: ${mongoUsers.length} users, ${mongoTeams.length} teams, ${mongoBranches.length} branches, ${mongoProperties.length} properties, ${mongoCustomers.length} customers, ${mongoDevelopers.length} developers, ${mongoRatingInvites.length} rating invites`);
@@ -1213,6 +1220,7 @@ export async function loadDataFromMongoDB() {
       developers: mongoDevelopers,
       verified_dev_projects: mongoVerifiedDevProjects,
       rating_invites: mongoRatingInvites,
+      audit_logs: mongoAuditLogs,
       recycled_items: mongoRecycledItems,
       files: mongoFiles,
       agency_bank_details: mongoAgencyBankDetails || [],

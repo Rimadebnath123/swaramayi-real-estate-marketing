@@ -71,7 +71,15 @@ class ErrorBoundary extends Component<Props, State> {
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      <React.Suspense
+        fallback={
+          <div style={{ minHeight: '100vh', background: '#0b0f19', color: '#38bdf8', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'system-ui, sans-serif', fontWeight: 800, fontSize: '0.95rem' }}>
+            Loading Swaramayi CRM...
+          </div>
+        }
+      >
+        <App />
+      </React.Suspense>
     </ErrorBoundary>
   </React.StrictMode>,
 );

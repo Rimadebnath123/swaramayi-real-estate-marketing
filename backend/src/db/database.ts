@@ -599,6 +599,7 @@ export async function loadData() {
         if (Array.isArray(mongoData.developers)) (dbStore.data as any).developers = mongoData.developers as any;
         if (Array.isArray(mongoData.verified_dev_projects)) (dbStore.data as any).verified_dev_projects = mongoData.verified_dev_projects as any;
         if (Array.isArray(mongoData.rating_invites)) (dbStore.data as any).rating_invites = mongoData.rating_invites as any;
+        if (Array.isArray(mongoData.audit_logs)) (dbStore.data as any).audit_logs = mongoData.audit_logs as any;
         if (Array.isArray(mongoData.recycled_items)) (dbStore.data as any).recycled_items = mongoData.recycled_items as any;
         if (Array.isArray(mongoData.agency_bank_details)) {
           (dbStore.data as any).agency_bank_details = mongoData.agency_bank_details as any;
@@ -742,16 +743,39 @@ export function generateID(type: 'SRM-CUS' | 'SRM-PROP' | 'SRM-UNIT' | 'SRM-LEAD
   }
 }
 
+const deriveAuditMeta = (action: string, resource: string) => {
+  const act = String(action || '').toUpperCase();
+  const res = String(resource || '').toUpperCase();
+  let category = 'SECURITY';
+  if (res === 'AUTH' || act.includes('LOGIN') || act.includes('LOGOUT') || act.includes('PASSWORD')) {
+    category = 'AUTHENTICATION';
+  } else if (act.includes('USER') || act.includes('EXIT_HANDOVER')) {
+    category = 'USER_MANAGEMENT';
+  } else if (act.includes('PERMISSION') || act.includes('ROLE') || act.includes('APPROVAL')) {
+    category = 'ACCESS_CONTROL';
+  } else if (res === 'DATABASE' || act.includes('SYNC') || act.includes('QUERY')) {
+    category = 'DATABASE';
+  }
+
+  const risk_level = (act.includes('FAILED') || act.includes('LOCKDOWN') || act.includes('DELETE') || act.includes('REVOKE')) ? 'MEDIUM' : 'LOW';
+  const status = act.includes('FAILED') ? 'FAILED' : 'VERIFIED';
+  return { category, status, risk_level };
+};
+
 export function logAudit(userId: string | null, action: string, resource: string, details: string, ip: string = '127.0.0.1') {
   loadData();
+  const meta = deriveAuditMeta(action, resource);
   dbStore.data.audit_logs.unshift({
-    id: String(Date.now()),
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     user_id: userId || undefined,
     action,
     resource,
+    category: meta.category,
     details,
     ip_address: ip,
+    status: meta.status,
+    risk_level: meta.risk_level,
     timestamp: new Date().toISOString()
-  });
-  saveData();
+  } as any);
+  saveData(['audit_logs']);
 }

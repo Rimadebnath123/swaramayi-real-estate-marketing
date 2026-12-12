@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Plus, UserPlus, Trash2, Search, FileText, Printer, Download, X, Edit, Save, CheckCircle2, Eye } from 'lucide-react';
 import { LocationAutocompleteInput } from './LocationAutocompleteInput';
 import { geocodeAddress } from '../utils/googleMapsLoader';
+import { previewNextCode, reserveNextCodeFromBackend } from '../utils/sequenceService';
 
 interface CustomerManagementViewProps {
   currentRole?: string;
@@ -3475,7 +3476,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                   <p style={{ fontSize: '0.74rem', color: '#475569', margin: '4px 0 0 0', lineHeight: '1.4' }}>
                     4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, Madhyamgram, Kolkata - 700129
                     <br />
-                    <span>Phone: +91 88021 30791</span> • <span>RERA Reg No: WBRERA/A/NOR/2025/000737</span>
+                    <span>Phone: +91 89021 30791</span> • <span>RERA Reg No: WBRERA/A/NOR/2025/000737</span>
                   </p>
                 </div>
 
@@ -4919,4 +4920,668 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
 
     </div>
   );
+};
+
+// ============================================================================
+// CUSTOMER MANAGEMENT HOOK (STATE, HELPERS & HANDLERS)
+// ============================================================================
+export interface UseCustomerManagementDeps {
+  currentRole: string;
+  setActiveTab: React.Dispatch<React.SetStateAction<string>>;
+  getRecycledItems: () => any[];
+  setRecycledItems: React.Dispatch<React.SetStateAction<any[]>>;
+  getMatchingRequestsQueue: () => any[];
+  setMatchingRequestsQueue: React.Dispatch<React.SetStateAction<any[]>>;
+  getIndividualCostSheets: () => any[];
+  setIndividualCostSheets: React.Dispatch<React.SetStateAction<any[]>>;
+  getCostSheetShares: () => any[];
+  getScheduledVisits: () => any[];
+  setScheduledVisits: React.Dispatch<React.SetStateAction<any[]>>;
+  getVisitPlans: () => any[];
+  getBookings: () => any[];
+  getInvoices: () => any[];
+  getLeadsList: () => any[];
+  setLeadsList: React.Dispatch<React.SetStateAction<any[]>>;
+  getActiveEditingLeadId: () => string | null;
+  setActiveEditingLeadId: React.Dispatch<React.SetStateAction<string | null>>;
+  getNewLeadForm: () => any;
+  getLeadIntakeStep: () => number;
+  setLeadIntakeStep: React.Dispatch<React.SetStateAction<number>>;
+  setShowLeadModal: React.Dispatch<React.SetStateAction<boolean>>;
+  setSelectedMatchingId: React.Dispatch<React.SetStateAction<string>>;
+  setMatchingSearchQuery: React.Dispatch<React.SetStateAction<string>>;
+  getLoggedInExecutiveName: () => string;
+  formatBudgetSummaryText: (minVal: any, maxVal: any, minUnit?: string, maxUnit?: string, separator?: string) => string;
+  budgetToRupees: (val: any, unit?: string, fallback?: number) => number;
+  syncAllToMongoDB: (overrideData?: any) => Promise<any>;
+  downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => void;
+  filterBhk?: string;
+}
+
+export const useCustomerManagement = (deps: UseCustomerManagementDeps) => {
+  const {
+    currentRole,
+    setActiveTab,
+    getRecycledItems,
+    setRecycledItems,
+    getMatchingRequestsQueue,
+    setMatchingRequestsQueue,
+    getIndividualCostSheets,
+    setIndividualCostSheets,
+    getCostSheetShares,
+    getScheduledVisits,
+    setScheduledVisits,
+    getVisitPlans,
+    getBookings,
+    getInvoices,
+    getLeadsList,
+    setLeadsList,
+    getActiveEditingLeadId,
+    setActiveEditingLeadId,
+    getNewLeadForm,
+    getLeadIntakeStep,
+    setLeadIntakeStep,
+    setShowLeadModal,
+    setSelectedMatchingId,
+    setMatchingSearchQuery,
+    getLoggedInExecutiveName,
+    formatBudgetSummaryText,
+    budgetToRupees,
+    syncAllToMongoDB,
+    downloadFormattedCSV,
+    filterBhk = 'ALL'
+  } = deps;
+
+  const [activeCustomerSubTab, setActiveCustomerSubTab] = useState<'sales_journey_funnel' | 'cost_sheet_engine' | 'site_visit_engine' | 'smart_matching_engine' | 'customer_master_vault' | 'customer_360_profile' | 'anti_leakage_engine' | 'selected_properties_connections' | 'secure_customer_portal'>('customer_master_vault');
+  const [custSearchQuery, setCustSearchQuery] = useState('');
+  const [filterLocality, setFilterLocality] = useState('ALL');
+  const [filterPriority, setFilterPriority] = useState('ALL');
+  const [custStageFilter, setCustStageFilter] = useState('ALL');
+  const [custSourceFilter, setCustSourceFilter] = useState('ALL');
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState<string[]>([]);
+  const [showCustomerModal, setShowCustomerModal] = useState(false);
+  const [showAddCustomerModal, setShowAddCustomerModal] = useState(false);
+  const [selectedCustomer360, setSelectedCustomer360] = useState<any>(null);
+  const [customers, setCustomers] = useState<any[]>([]);
+  const [rawSelectedCust, setSelectedCust] = useState<any>(null);
+  const selectedCust = rawSelectedCust || customers[0] || null;
+
+  const [newCustomerForm, setNewCustomerForm] = useState<any>({
+    customer_number: '',
+    name: '',
+    mobile: '',
+    alternate_mobile: '',
+    whatsapp: '',
+    email: '',
+    dob: '',
+    address: '',
+    city: '',
+    pincode: '',
+    language: 'English',
+    lead_source: 'Direct',
+    campaign_id: '',
+    utm_source: '',
+    referral_name: '',
+    otp_status: 'VERIFIED',
+    otp_code: '',
+    investment_purpose: 'Self Use',
+    property_type: '',
+    configuration: '3BHK',
+    condition: 'Ready to Move',
+    budget_min: '',
+    budget_max: '',
+    budget_unit: 'Lakhs (L)',
+    budget_min_unit: 'Lakhs (L)',
+    budget_max_unit: 'Lakhs (L)',
+    budget: '',
+    budget_flexibility: 'Normal',
+    preferredArea: '',
+    secondary_areas: '',
+    radius_km: 5,
+    facing: 'East Facing',
+    floor_pref: '',
+    non_preferred_floor: '',
+    carpet_area_min: '',
+    carpet_area_max: '',
+    area_unit: 'Sq.Ft.',
+    parking: 'Required',
+    amenities: '',
+    possession_status: 'Ready to Move',
+    purchase_timeline: 'Immediate (< 30 Days)',
+    loan_required: 'No',
+    loan_amount: '',
+    loan_status: 'N/A',
+    decision_timeline: 'Within 30 Days',
+    brokerage_rate: '2.0%',
+    brokerage_payer: 'CUSTOMER',
+    preferred_projects: '',
+    family_requirements: '',
+    sub_source: '',
+    referral_source: '',
+    assigned_employee_id: '',
+    assigned_employee_name: '',
+    team_leader_id: '',
+    priority: 'HOT',
+    score: 80,
+    completeness_score: 80,
+    notes: ''
+  });
+
+  const generateNextCustomerCode = () => {
+    const allNums: number[] = [];
+
+    const extractNum = (str?: string) => {
+      if (!str || typeof str !== 'string') return;
+      const clean = str.trim();
+      const match = clean.match(/SRM-CUS-(?:20\d{2}-)?(\d+)/i) || clean.match(/^CUS-(\d{1,6})$/i);
+      if (match) {
+        const val = parseInt(match[1], 10);
+        if (!isNaN(val) && val > 0 && val < 10000) {
+          allNums.push(val);
+        }
+      }
+    };
+
+    // 1. Active customers
+    (customers || []).forEach((c: any) => {
+      if (!c) return;
+      extractNum(c.customer_number);
+      extractNum(c.customerNumber);
+      extractNum(c.customerId);
+    });
+
+    // 2. Recycle Bin items (only customer category)
+    (getRecycledItems() || []).forEach((r: any) => {
+      if (!r) return;
+      const cat = (r.category || r.type || '').toString().toLowerCase();
+      if (cat && !cat.includes('customer')) return;
+      extractNum(r.id);
+      extractNum(r.customer_number);
+      extractNum(r.customerNumber);
+      extractNum(r.originalData?.customer_number);
+      extractNum(r.originalData?.customerNumber);
+      extractNum(r.originalData?.customerId);
+    });
+
+    // 3. Matching requests queue
+    (getMatchingRequestsQueue() || []).forEach((q: any) => {
+      if (!q) return;
+      extractNum(q.customerNumber);
+      extractNum(q.customer_number);
+      extractNum(q.customerId);
+    });
+
+    // 4. Cost sheets
+    (getIndividualCostSheets() || []).forEach((cs: any) => {
+      if (!cs) return;
+      extractNum(cs.customerId);
+      extractNum(cs.customerNumber);
+      extractNum(cs.customerSnapshot?.customerId);
+      extractNum(cs.customerSnapshot?.customerNumber);
+    });
+    (getCostSheetShares() || []).forEach((cs: any) => {
+      if (!cs) return;
+      extractNum(cs.customerId);
+      extractNum(cs.customerNumber);
+    });
+
+    // 5. Scheduled visits & Visit plans
+    (getScheduledVisits() || []).forEach((v: any) => {
+      if (!v) return;
+      extractNum(v.customerNumber);
+      extractNum(v.customerId);
+    });
+    (getVisitPlans() || []).forEach((v: any) => {
+      if (!v) return;
+      extractNum(v.customerNumber);
+      extractNum(v.customerId);
+    });
+
+    // 6. Bookings & Invoices
+    (getBookings() || []).forEach((b: any) => {
+      if (!b) return;
+      extractNum(b.customer_number);
+      extractNum(b.customerId);
+    });
+    (getInvoices() || []).forEach((inv: any) => {
+      if (!inv) return;
+      extractNum(inv.customer_number);
+      extractNum(inv.customerId);
+    });
+
+    // 7. Read-only sequence preview backed by MongoDB counter snapshot (no localStorage)
+    const currentMax = allNums.length > 0 ? Math.max(...allNums) : 0;
+    return previewNextCode('customer', currentMax);
+  };
+
+  const handleOpenAddCustomerModal = () => {
+    setActiveEditingLeadId(null);
+    const nextCode = generateNextCustomerCode();
+    setNewCustomerForm({
+      customer_number: nextCode,
+      name: '',
+      phone: '',
+      mobile: '',
+      whatsapp: '',
+      email: '',
+      city: 'Kolkata',
+      locality: '',
+      address: '',
+      pincode: '',
+      language: 'Bengali',
+      lead_source: 'Meta Ads',
+      sub_source: '',
+      campaign_id: '',
+      project_posting_id: '',
+      utm_source: '',
+      searched_property_code: '',
+      referral_name: '',
+      referral_source: '',
+      investment_purpose: 'BUY / OUTRIGHT PURCHASE',
+      property_type: '',
+      configuration: '2BHK',
+      preferredArea: '',
+      secondary_areas: '',
+      radius_km: 2,
+      floor_pref: '',
+      non_preferred_floor: '',
+      budget_min: '',
+      budget_max: '',
+      budget_unit: 'Lakhs (L)',
+      budget_min_unit: 'Lakhs (L)',
+      budget_max_unit: 'Lakhs (L)',
+      budget_flexibility: 'Strict Fixed (0% Stretch)',
+      carpet_area_min: '',
+      carpet_area_max: '',
+      area_unit: 'Sq.Ft.',
+      possession_status: 'Ready to Move',
+      purchase_timeline: 'Immediate (< 30 Days)',
+      facing: 'East Facing',
+      parking: 'Covered Slot',
+      amenities: '',
+      loan_required: 'Yes',
+      loan_amount: '',
+      loan_status: 'Pre-Approved',
+      decision_timeline: 'Immediate (< 30 Days)',
+      brokerage_rate: '2.0%',
+      brokerage_payer: 'CUSTOMER',
+      preferred_projects: '',
+      family_requirements: '',
+      assigned_employee_id: getLoggedInExecutiveName(),
+      assigned_employee_name: getLoggedInExecutiveName(),
+      team_leader_id: 'USR-06',
+      priority: 'HOT',
+      score: 85,
+      notes: ''
+    });
+    setShowAddCustomerModal(true);
+  };
+
+  const exportCustomerCSV = () => {
+    const rows = (customers || []).map((c: any) => ({
+      'Customer Tracking ID': c.customer_number || c.customer_id || c.id || '',
+      'Full Name': c.name || c.full_name || '',
+      'Mobile Number': c.mobile || c.phone || '',
+      'WhatsApp Number': c.whatsapp || c.mobile || '',
+      'Email Address': (c.email && c.email !== 'N/A') ? c.email : '',
+      'City': c.city || 'Kolkata',
+      'Locality / Address': c.locality || c.address || '',
+      'Pincode': c.pincode || '',
+      'Lead Source': c.lead_source || c.source || '',
+      'Investment Purpose': c.investment_purpose || 'BUY / OUTRIGHT PURCHASE',
+      'Property Type': c.property_type || '',
+      'Configuration (BHK)': c.configuration || c.bhk || '',
+      'Preferred Locality': c.preferredArea || c.locality || '',
+      'Target Budget': c.budget || '',
+      'Agreed Brokerage Rate': c.brokerage_rate || '2.0%',
+      'Brokerage Payer': c.brokerage_payer || 'CUSTOMER',
+      'Priority': c.priority || 'HOT',
+      'Score': c.score || c.completeness_score || 85,
+      'Assigned Executive': c.assigned_employee_name || c.assigned_employee_id || '',
+      'Notes / Consultation Remarks': c.notes || c.remarks || '',
+      'Created At': c.created_at || c.createdAt || ''
+    }));
+    downloadFormattedCSV(rows, 'Customer_Management_Export');
+  };
+
+  const handleDeleteCustomer = (id: string, customerNumber: string) => {
+    const cust = customers.find(c => 
+      (id && (c.id === id || c._id === id)) || 
+      (customerNumber && (c.customer_number === customerNumber || c.customerNumber === customerNumber))
+    );
+    const delItem = cust || { id, customer_number: customerNumber };
+    const custNum = customerNumber || delItem.customer_number || delItem.customerNumber || delItem.id || id;
+    const custName = delItem.name || delItem.full_name || 'Customer';
+
+    if (window.confirm(`Are you sure you want to move Customer Master Record ${custNum} (${custName}) to Recycle Bin?`)) {
+      const newItem = {
+        id: custNum,
+        title: `Customer - ${custName} (${custNum})`,
+        category: 'Customer' as const,
+        deletedBy: `${currentRole === 'SUPER_ADMIN' ? 'Avishek Das (SUPER_ADMIN)' : currentRole}`,
+        deletedAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
+        originalLocation: 'Customer Management Vault',
+        details: `Mobile: ${delItem.mobile || delItem.phone || 'N/A'}, Locality: ${delItem.locality || 'N/A'}, Budget: ${delItem.budget || 'N/A'}, Stage: ${delItem.stage || 'N/A'}`,
+        originalData: delItem
+      };
+
+      const updatedRecycled = [newItem, ...(getRecycledItems() || []).filter(r => r.id !== newItem.id)];
+      setRecycledItems(updatedRecycled);
+
+      const targetCustNum = String(custNum).trim().toLowerCase();
+      const targetId = String(id || delItem.id || delItem._id || '').trim().toLowerCase();
+
+      const nextCusts = customers.filter(c => {
+        const cNum = String(c.customer_number || c.customerNumber || '').trim().toLowerCase();
+        const cId = String(c.id || c._id || '').trim().toLowerCase();
+        if (targetCustNum && cNum && cNum === targetCustNum) return false;
+        if (targetId && cId && cId === targetId) return false;
+        return true;
+      });
+
+      setCustomers(nextCusts);
+
+      // Clean up matching requests for this customer without touching raw leads
+      const nextMatches = (getMatchingRequestsQueue() || []).filter(r => {
+        const rNum = String(r.customerNumber || r.customer_number || r.customerId || '').trim().toLowerCase();
+        const rId = String(r.id || r.requestId || '').trim().toLowerCase();
+        if (targetCustNum && rNum && rNum === targetCustNum) return false;
+        if (targetId && rId && rId === targetId) return false;
+        return true;
+      });
+      setMatchingRequestsQueue(nextMatches);
+
+      // Clean up cost sheets for this customer
+      const nextCostSheets = (getIndividualCostSheets() || []).filter((cs: any) => {
+        const snap = cs.customerSnapshot || {};
+        const csNum = String(cs.customerNumber || cs.customerId || snap.customerNumber || snap.customerId || '').trim().toLowerCase();
+        const csId = String(cs.id || cs.costSheetId || '').trim().toLowerCase();
+        if (targetCustNum && csNum && (csNum === targetCustNum || csNum.includes(targetCustNum))) return false;
+        if (targetId && csId && csId === targetId) return false;
+        return true;
+      });
+      setIndividualCostSheets(nextCostSheets);
+
+      // Clean up scheduled visits for this customer
+      const nextVisits = (getScheduledVisits() || []).filter((v: any) => {
+        const vNum = String(v.customerNumber || v.customer_number || v.customerId || '').trim().toLowerCase();
+        const vId = String(v.id || v.visitId || '').trim().toLowerCase();
+        if (targetCustNum && vNum && (vNum === targetCustNum || vNum.includes(targetCustNum))) return false;
+        if (targetId && vId && vId === targetId) return false;
+        return true;
+      });
+      setScheduledVisits(nextVisits);
+
+      // Atomic sync of both customers, matching_requests, cost_sheets, site_visits, and recycled_items to MongoDB Atlas
+      syncAllToMongoDB({ 
+        customers: nextCusts, 
+        matching_requests: nextMatches, 
+        cost_sheets: nextCostSheets,
+        site_visits: nextVisits,
+        recycled_items: updatedRecycled 
+      });
+      alert(`🗑️ Customer ${custNum} moved to Recycle Bin!`);
+    }
+  };
+
+  const handleCreateCustomerSubmit = async (e?: React.FormEvent) => {
+    if (e && e.preventDefault) e.preventDefault();
+    if (getLeadIntakeStep() < 9) {
+      setLeadIntakeStep(prev => Math.min(9, prev + 1));
+      return;
+    }
+    const previewCusCode = generateNextCustomerCode();
+    const cleanMobileCheck = (newCustomerForm.mobile || newCustomerForm.phone || '').replace(/\D/g, '');
+    const existingCustMatch = (customers || []).find((c: any) =>
+      (newCustomerForm.customer_number && c.customer_number === newCustomerForm.customer_number) ||
+      (cleanMobileCheck && cleanMobileCheck.length >= 7 && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobileCheck)
+    );
+    const existingLeadMatch = getActiveEditingLeadId()
+      ? (getLeadsList() || []).find((l: any) => l.id === getActiveEditingLeadId() || l.lead_number === getActiveEditingLeadId())
+      : undefined;
+    let newCustNumber = existingCustMatch?.customer_number || existingLeadMatch?.customer_number || newCustomerForm.customer_number;
+    if (!newCustNumber || (!existingCustMatch && !existingLeadMatch && newCustNumber === previewCusCode)) {
+      newCustNumber = await reserveNextCodeFromBackend('customer');
+    }
+    const custName = newCustomerForm.name || 'New Customer Master';
+    let resolvedCustLat = (newCustomerForm as any).preferredLat;
+    let resolvedCustLng = (newCustomerForm as any).preferredLng;
+    const prefAreaStr = newCustomerForm.preferredArea || newCustomerForm.locality || '';
+    if (prefAreaStr && (!resolvedCustLat || !resolvedCustLng)) {
+      try {
+        const geo = await geocodeAddress(prefAreaStr);
+        if (geo) {
+          resolvedCustLat = geo.lat;
+          resolvedCustLng = geo.lng;
+        }
+      } catch {}
+    }
+
+    const newC = {
+      id: `CUS-${Date.now()}`,
+      customer_number: newCustNumber,
+      name: custName,
+      full_name: custName,
+      phone: newCustomerForm.mobile || newCustomerForm.phone || '',
+      mobile: newCustomerForm.mobile || newCustomerForm.phone || '',
+      whatsapp: newCustomerForm.whatsapp || newCustomerForm.mobile || '',
+      email: (newCustomerForm.email || '').trim(),
+      city: newCustomerForm.city || 'Kolkata',
+      locality: newCustomerForm.locality || newCustomerForm.preferredArea || 'Kolkata',
+      address: newCustomerForm.address || newCustomerForm.locality || 'Kolkata',
+      pincode: newCustomerForm.pincode || '700001',
+      source: newCustomerForm.lead_source || 'Direct Intake',
+      lead_source: newCustomerForm.lead_source || 'Direct Intake',
+      lead_date: newCustomerForm.lead_date || getNewLeadForm()?.lead_date || new Date().toISOString().split('T')[0],
+      investment_purpose: newCustomerForm.investment_purpose || 'BUY / OUTRIGHT PURCHASE',
+      property_type: newCustomerForm.property_type || 'Flat / Apartment',
+      configuration: newCustomerForm.configuration || '2BHK',
+      bhk: newCustomerForm.configuration || '2BHK',
+      preferredArea: newCustomerForm.preferredArea || 'Kolkata',
+      preferredLat: resolvedCustLat,
+      preferredLng: resolvedCustLng,
+      secondary_areas: newCustomerForm.secondary_areas || '',
+      secondaryAreas: newCustomerForm.secondary_areas || '',
+      budget: newCustomerForm.budget || formatBudgetSummaryText(newCustomerForm.budget_min || '40', newCustomerForm.budget_max || '80', newCustomerForm.budget_min_unit || newCustomerForm.budget_unit || 'Lakhs (L)', newCustomerForm.budget_max_unit || newCustomerForm.budget_unit || 'Lakhs (L)', '-'),
+      budget_min: newCustomerForm.budget_min || '40',
+      budget_max: newCustomerForm.budget_max || '80',
+      budget_unit: newCustomerForm.budget_unit || 'Lakhs (L)',
+      budget_min_unit: newCustomerForm.budget_min_unit || newCustomerForm.budget_unit || 'Lakhs (L)',
+      budget_max_unit: newCustomerForm.budget_max_unit || newCustomerForm.budget_unit || 'Lakhs (L)',
+      budget_flexibility: newCustomerForm.budget_flexibility || 'Strict Fixed (0% Stretch)',
+      carpet_area_min: newCustomerForm.carpet_area_min || '',
+      carpet_area_max: newCustomerForm.carpet_area_max || '',
+      super_builtup_area_min: newCustomerForm.carpet_area_min || '',
+      super_builtup_area_max: newCustomerForm.carpet_area_max || '',
+      area_unit: newCustomerForm.area_unit || 'Sq.Ft.',
+      parking: newCustomerForm.parking || 'Required',
+      parking_type: newCustomerForm.parking_type || newCustomerForm.parking || 'Required',
+      avoided_floors: Array.isArray(newCustomerForm.avoided_floors) ? newCustomerForm.avoided_floors.join(', ') : (newCustomerForm.avoided_floors || newCustomerForm.non_preferred_floor || ''),
+      non_preferred_floor: Array.isArray(newCustomerForm.avoided_floors) ? newCustomerForm.avoided_floors.join(', ') : (newCustomerForm.avoided_floors || newCustomerForm.non_preferred_floor || ''),
+      preferred_floors: Array.isArray(newCustomerForm.preferred_floors) ? newCustomerForm.preferred_floors.join(', ') : (newCustomerForm.preferred_floors || ''),
+      possession_status: newCustomerForm.possession_status || newCustomerForm.property_condition || 'Ready to Move',
+      facing: newCustomerForm.facing || '',
+      priority: (newCustomerForm.priority || 'HOT') as any,
+      score: newCustomerForm.priority === 'HOT' ? 88 : 72,
+      assigned_employee_id: newCustomerForm.assigned_employee_id || getLoggedInExecutiveName(),
+      assigned_employee_name: newCustomerForm.assigned_employee_name || newCustomerForm.assigned_employee_id || getLoggedInExecutiveName(),
+      notes: newCustomerForm.notes || '',
+      created_at: newCustomerForm.lead_date || new Date().toLocaleString(),
+      updated_at: new Date().toLocaleString()
+    };
+
+    setCustomers(prev => {
+      const cleanMobile = (newCustomerForm.mobile || '').replace(/\D/g, '');
+      const exists = (prev || []).some(c => (c.customer_number && c.customer_number === newCustNumber) || (cleanMobile && cleanMobile.length >= 7 && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile));
+      let updated: any[];
+      if (exists) {
+        updated = (prev || []).map(c => ((c.customer_number === newCustNumber || (cleanMobile && cleanMobile.length >= 7 && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile)) ? { ...c, ...newC } : c));
+      } else {
+        updated = [newC, ...(prev || [])];
+      }
+      syncAllToMongoDB({ customers: updated });
+      return updated;
+    });
+
+    // Generate unique sequential Matching ID atomically from MongoDB
+    const matchingId = await reserveNextCodeFromBackend('matching');
+
+    const newMatchingRecord = {
+      id: matchingId,
+      requestId: matchingId,
+      matchingId: matchingId,
+      customerName: custName,
+      customerNumber: newCustNumber,
+      mobile: newCustomerForm.mobile || newCustomerForm.phone || '',
+      email: newCustomerForm.email || '',
+      configuration: newCustomerForm.configuration || '2BHK',
+      bhk: newCustomerForm.configuration || '2BHK',
+      property_type: newCustomerForm.property_type || 'Flat / Apartment',
+      preferredArea: newCustomerForm.preferredArea || newCustomerForm.locality || 'Kolkata',
+      preferredLat: resolvedCustLat,
+      preferredLng: resolvedCustLng,
+      secondary_areas: newCustomerForm.secondary_areas || '',
+      secondaryAreas: newCustomerForm.secondary_areas || '',
+      budget: newCustomerForm.budget || formatBudgetSummaryText(newCustomerForm.budget_min || '40', newCustomerForm.budget_max || '80', newCustomerForm.budget_min_unit || newCustomerForm.budget_unit || 'Lakhs (L)', newCustomerForm.budget_max_unit || newCustomerForm.budget_unit || 'Lakhs (L)', '-'),
+      budget_min: budgetToRupees(newCustomerForm.budget_min, newCustomerForm.budget_min_unit || newCustomerForm.budget_unit, 4000000),
+      budget_max: budgetToRupees(newCustomerForm.budget_max, newCustomerForm.budget_max_unit || newCustomerForm.budget_unit, 8000000),
+      budget_unit: newCustomerForm.budget_unit || 'Lakhs (L)',
+      budget_min_unit: newCustomerForm.budget_min_unit || newCustomerForm.budget_unit || 'Lakhs (L)',
+      budget_max_unit: newCustomerForm.budget_max_unit || newCustomerForm.budget_unit || 'Lakhs (L)',
+      budget_flexibility: newCustomerForm.budget_flexibility || 'Strict Fixed (0% Stretch)',
+      carpet_area_min: newCustomerForm.carpet_area_min || '',
+      carpet_area_max: newCustomerForm.carpet_area_max || '',
+      super_builtup_area_min: newCustomerForm.carpet_area_min || '',
+      super_builtup_area_max: newCustomerForm.carpet_area_max || '',
+      area_unit: newCustomerForm.area_unit || 'Sq.Ft.',
+      parking: newCustomerForm.parking || 'Required',
+      parking_type: newCustomerForm.parking_type || newCustomerForm.parking || 'Required',
+      avoided_floors: Array.isArray(newCustomerForm.avoided_floors) ? newCustomerForm.avoided_floors.join(', ') : (newCustomerForm.avoided_floors || newCustomerForm.non_preferred_floor || ''),
+      non_preferred_floor: Array.isArray(newCustomerForm.avoided_floors) ? newCustomerForm.avoided_floors.join(', ') : (newCustomerForm.avoided_floors || newCustomerForm.non_preferred_floor || ''),
+      preferred_floors: Array.isArray(newCustomerForm.preferred_floors) ? newCustomerForm.preferred_floors.join(', ') : (newCustomerForm.preferred_floors || ''),
+      possessionStatus: newCustomerForm.possession_status || newCustomerForm.property_condition || 'Ready to Move',
+      facing: newCustomerForm.facing || '',
+      status: 'PENDING',
+      priority: newCustomerForm.priority || 'HOT',
+      score: newCustomerForm.priority === 'HOT' ? 88 : 72,
+      assignedExecutive: newCustomerForm.assigned_employee_id || newCustomerForm.assigned_employee_name || getLoggedInExecutiveName(),
+      assigned_employee_id: newCustomerForm.assigned_employee_id || getLoggedInExecutiveName(),
+      assigned_employee_name: newCustomerForm.assigned_employee_name || newCustomerForm.assigned_employee_id || getLoggedInExecutiveName(),
+      requestDate: newCustomerForm.lead_date ? new Date(newCustomerForm.lead_date).toISOString() : new Date().toISOString(),
+      lead_date: newCustomerForm.lead_date || getNewLeadForm()?.lead_date || new Date().toISOString().split('T')[0],
+      createdAt: new Date().toLocaleString(),
+      source: newCustomerForm.lead_source || 'Direct Intake',
+      notes: newCustomerForm.notes || '',
+      remarks: newCustomerForm.notes || ''
+    };
+
+    setMatchingRequestsQueue((prev: any[]) => {
+      const cleanMobile = (newCustomerForm.mobile || '').replace(/\D/g, '');
+      const filtered = (prev || []).filter((r: any) => 
+        (r.customerNumber || '').toLowerCase() !== newCustNumber.toLowerCase() &&
+        (r.requestId || '').toLowerCase() !== matchingId.toLowerCase() &&
+        !(cleanMobile && cleanMobile.length >= 7 && r.mobile && r.mobile.replace(/\D/g, '') === cleanMobile)
+      );
+      const updatedQueue = [newMatchingRecord, ...filtered];
+      syncAllToMongoDB({ matching_requests: updatedQueue });
+      return updatedQueue;
+    });
+
+    // Once 9 steps are completed, keep the lead in Central Lead Vault & MongoDB with MATCHING_PENDING status (never auto-delete)
+    setLeadsList((prevLeads: any[]) => {
+      const cleanMobile = (newCustomerForm.mobile || newCustomerForm.phone || '').replace(/\D/g, '');
+      const graduatedLeads: any[] = [];
+      const updatedLeads = (prevLeads || []).map((l: any) => {
+        if (!l) return l;
+        let isMatch = false;
+        if (getActiveEditingLeadId() && (l.id === getActiveEditingLeadId() || l.lead_number === getActiveEditingLeadId())) isMatch = true;
+        if (newCustNumber && (l.customer_number === newCustNumber || l.customer_id === newCustNumber)) isMatch = true;
+        const lMob = (l.mobile || l.phone || '').toString().replace(/\D/g, '');
+        if (cleanMobile && cleanMobile.length >= 7 && lMob && (lMob.endsWith(cleanMobile) || cleanMobile.endsWith(lMob))) isMatch = true;
+        if (isMatch) {
+          const updatedLead = {
+            ...l,
+            customer_number: newCustNumber || l.customer_number,
+            lead_status: 'MATCHING_PENDING',
+            status: 'MATCHING_PENDING',
+            is_pending_call: false,
+            last_completed_step: 9,
+            matching_id: matchingId,
+            next_action: 'Property Matching',
+            updated_at: new Date().toISOString()
+          };
+          graduatedLeads.push(updatedLead);
+          return updatedLead;
+        }
+        return l;
+      });
+      if (graduatedLeads.length > 0) {
+        syncAllToMongoDB({ leads: graduatedLeads });
+      }
+      return updatedLeads;
+    });
+
+    setShowAddCustomerModal(false);
+    setShowCustomerModal(false);
+    setShowLeadModal(false);
+
+    // Immediately handoff and navigate to Matching Management
+    setActiveTab('matching_management');
+    setSelectedMatchingId(matchingId);
+    setMatchingSearchQuery(custName);
+
+    alert(`🎯 MATCHING REQUEST GENERATED & HANDED OFF!\n\n• Matching ID: ${matchingId}\n• Customer: ${custName} (${newCustNumber})\n• Status: PENDING MATCHING\n\nRedirecting to Matching Management!`);
+  };
+
+  const filteredCustomersForMatching = useMemo(() => {
+    const query = custSearchQuery.trim().toLowerCase();
+    return (customers || []).filter(c => {
+      const matchesQuery = !query ||
+        (c.customer_number || '').toLowerCase().includes(query) ||
+        (c.id || '').toLowerCase().includes(query) ||
+        (c.name || '').toLowerCase().includes(query) ||
+        (c.mobile || '').includes(query);
+
+      const matchesLocality = filterLocality === 'ALL' || (c.preferredArea || '').toLowerCase().includes(filterLocality.toLowerCase());
+      const matchesBhk = filterBhk === 'ALL' || (c.configuration || '').toLowerCase().includes(filterBhk.toLowerCase());
+      const matchesPriority = filterPriority === 'ALL' || c.priority === filterPriority;
+
+      return matchesQuery && matchesLocality && matchesBhk && matchesPriority;
+    });
+  }, [customers, custSearchQuery, filterLocality, filterBhk, filterPriority]);
+
+  return {
+    activeCustomerSubTab,
+    setActiveCustomerSubTab,
+    custSearchQuery,
+    setCustSearchQuery,
+    filterLocality,
+    setFilterLocality,
+    filterPriority,
+    setFilterPriority,
+    custStageFilter,
+    setCustStageFilter,
+    custSourceFilter,
+    setCustSourceFilter,
+    selectedCustomerIds,
+    setSelectedCustomerIds,
+    showCustomerModal,
+    setShowCustomerModal,
+    showAddCustomerModal,
+    setShowAddCustomerModal,
+    selectedCustomer360,
+    setSelectedCustomer360,
+    customers,
+    setCustomers,
+    selectedCust,
+    setSelectedCust,
+    newCustomerForm,
+    setNewCustomerForm,
+    generateNextCustomerCode,
+    handleOpenAddCustomerModal,
+    exportCustomerCSV,
+    handleDeleteCustomer,
+    handleCreateCustomerSubmit,
+    filteredCustomersForMatching
+  };
 };

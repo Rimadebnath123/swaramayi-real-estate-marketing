@@ -20,6 +20,20 @@ export default defineConfig({
       'react-dom': path.resolve(__dirname, './node_modules/react-dom')
     }
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('xlsx')) return 'vendor-xlsx';
+            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('react-dom') || /[\\/]react[\\/]/.test(id)) return 'vendor-react';
+            return 'vendor';
+          }
+        }
+      }
+    }
+  },
   server: {
     port: 3000,
     host: true

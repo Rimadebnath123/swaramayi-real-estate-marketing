@@ -213,10 +213,6 @@ export const fetchPlaceSuggestions = async (
     }
   };
 
-  if (includeLocal) {
-    matchLocalHubs(trimmed).forEach(addSuggestion);
-  }
-
   // 1. Try Google Places API (New AutocompleteSuggestion first, then legacy AutocompleteService)
   if (normalized.length >= 2) {
     try {
@@ -284,11 +280,16 @@ export const fetchPlaceSuggestions = async (
         });
       }
     } catch {
-      // Google Places unavailable or billing not enabled; fall through to Nominatim
+      // Google Places unavailable or billing not enabled; fall through to local hubs & Nominatim
     }
   }
 
-  // 2. Fallback / Augment with India & West Bengal biased Nominatim
+  // 2. Augment/Fallback with local WB hubs after Google results
+  if (includeLocal && combined.size < limit) {
+    matchLocalHubs(trimmed).forEach(addSuggestion);
+  }
+
+  // 3. Fallback / Augment with India & West Bengal biased Nominatim
   if (normalized.length >= 3 && combined.size < limit) {
     let osmResults = await queryNominatimSearch(normalized, limit, true);
     if (osmResults.length < 3) {

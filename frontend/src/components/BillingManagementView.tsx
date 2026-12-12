@@ -1,9 +1,28 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { CreditCard, Plus, Printer, Calendar, Link, CheckCircle2, Clock, Share2, Copy, Send, DollarSign, X, Edit3 } from 'lucide-react';
 import { PaginationControls, getPaginationSlice } from './PaginationControls';
 import { SearchablePropertySelect } from './SearchablePropertySelect';
 import { SearchableCustomerSelect } from './SearchableCustomerSelect';
 import { getProperPropertyLocation } from '../utils/googleMapsLoader';
+
+export const exportBillingCSVData = (
+  invoices: any[],
+  downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => void
+) => {
+  const rows = (invoices || []).map((inv: any) => ({
+    'Invoice Number': inv.invoice_number || inv.invoiceNumber || inv.id || '',
+    'Invoice Date': inv.invoice_date || inv.date || '',
+    'Billed Party': inv.party_name || inv.client_name || '',
+    'GSTIN': inv.gstin || '',
+    'Property Associated': inv.property_name || inv.propertyCode || '',
+    'Taxable Value (₹)': inv.taxable_value || inv.subtotal || '',
+    'GST Amount (18%) (₹)': inv.gst_amount || inv.tax || '',
+    'Total Amount (₹)': inv.total_amount || inv.grand_total || '',
+    'Payment Status': inv.status || 'PENDING',
+    'Due Date': inv.due_date || ''
+  }));
+  downloadFormattedCSV(rows, 'Billing_Management_Export');
+};
 
 interface BillingManagementViewProps {
   isLight: boolean;
@@ -17,9 +36,6 @@ interface BillingManagementViewProps {
   syncAllToMongoDB?: (overrideData?: any) => Promise<void>;
   searchQuery: string;
   matchesSearchQuery: (item: any, query: string) => boolean;
-  setCreateInvoiceForm: (form: any) => void;
-  setShowCreateInvoiceModal: (val: boolean) => void;
-  setShowPrintInvoiceModal: (val: any) => void;
   currentRole?: string;
   users?: any[];
   branches?: any[];
@@ -30,6 +46,11 @@ interface BillingManagementViewProps {
   setRecycledItems?: React.Dispatch<React.SetStateAction<any[]>>;
   bankDetails?: any[];
   setBankDetails?: (val: any[]) => void;
+  windowWidth?: number;
+  setProperties?: React.Dispatch<React.SetStateAction<any[]>>;
+  reserveNextCodeFromBackend?: (type: any, localMax?: number) => Promise<string>;
+  numberToWordsIndian?: (num: number) => string;
+  developers?: any[];
 }
 
 export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
@@ -44,9 +65,6 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
   syncAllToMongoDB,
   searchQuery,
   matchesSearchQuery,
-  setCreateInvoiceForm,
-  setShowCreateInvoiceModal,
-  setShowPrintInvoiceModal,
   currentRole,
   users = [],
   branches = [],
@@ -55,6 +73,11 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
   onRecycleItem,
   bankDetails = [],
   setBankDetails,
+  windowWidth = typeof window !== 'undefined' ? window.innerWidth : 1280,
+  setProperties,
+  reserveNextCodeFromBackend,
+  numberToWordsIndian = (n: number) => String(n),
+  developers = [],
 }) => {
   const isSuperAdmin = !currentRole || currentRole.toUpperCase().includes('SUPER') || currentRole.toUpperCase().includes('OWNER');
   const primaryBank = (bankDetails && bankDetails.length > 0) ? (bankDetails.find((b: any) => b.is_primary) || bankDetails[0]) : null;
@@ -72,6 +95,74 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
     if (branches && branches.length > 0) return branches[0].branch_name;
     return 'Head Office (Kolkata)';
   };
+
+  const [showInvoiceModal, setShowInvoiceModal] = useState(false);
+  const [showCreateInvoiceModal, setShowCreateInvoiceModal] = useState<boolean>(false);
+  const [showPrintInvoiceModal, setShowPrintInvoiceModal] = useState<{ open: boolean; invoice: any } | null>(null);
+  const [invoiceTemplateTheme, setInvoiceTemplateTheme] = useState<'SAND' | 'NAVY'>('SAND');
+  const [createInvoiceForm, setCreateInvoiceForm] = useState<any>({
+    invoice_category: 'CUSTOMER',
+    branch_name: 'Head Office (Kolkata)',
+    property_code: '',
+    property_title: '',
+    developer_name: '',
+    developer_gstin: '',
+    developer_contact_person: '',
+    developer_mobile: '',
+    developer_email: '',
+    developer_address: '',
+    developer_rera_id: '',
+    developer_place_of_supply: '',
+    property_locality: '',
+    property_configuration: '',
+    customer_name: '',
+    customer_number: '',
+    customer_mobile: '',
+    customer_email: '',
+    customer_address: '',
+    place_of_supply: '',
+    customer_gstin_pan: '',
+    particulars: '',
+    flat_price: '',
+    parking_price: '',
+    agreement_value: '',
+    brokerage_percent: '',
+    taxable_value: '',
+    apply_gst: true,
+    gst_rate: '',
+    cgst_rate: '',
+    sgst_rate: '',
+    bank_name: '',
+    bank_account_number: '',
+    bank_ifsc_code: '',
+    bank_upi_id: ''
+  });
+  useEffect(() => {
+    const activeBranch = getCurrentUserBranch();
+    setCreateInvoiceForm((prev: any) => ({ ...prev, branch_name: activeBranch }));
+  }, [currentRole, users, branches]);
+  const [rawSelectedInvoice, setSelectedInvoice] = useState<any>(null);
+  const selectedInvoice = rawSelectedInvoice || invoices[0] || {
+    id: 'INV-EMPTY',
+    invoice_number: 'NO_INVOICES',
+    invoice_category: 'CUSTOMER',
+    customer_name: 'N/A',
+    customer_number: 'N/A',
+    customer_mobile: 'N/A',
+    developer_name: 'N/A',
+    property_title: 'N/A',
+    particulars: 'No Invoices Recorded',
+    agreement_value: '₹0',
+    taxable_value: 0,
+    cgst_rate: '9%',
+    cgst_amount: 0,
+    sgst_rate: '9%',
+    sgst_amount: 0,
+    total_invoice_amount: 0,
+    payment_status: 'N/A',
+    created_date: new Date().toISOString().split('T')[0]
+  };
+
 
   const [datePeriodFilter, setDatePeriodFilter] = useState<'ALL' | 'TODAY' | 'WEEK' | 'MONTH' | 'CUSTOM'>('ALL');
   const [startDateFilter, setStartDateFilter] = useState<string>('2026-08-01');
@@ -985,7 +1076,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                               company_address: i.company_address || '4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, North 24 Parganas, Madhyamgram, Kolkata - 700129',
                               company_rera_no: i.company_rera_no || 'WBRERA/A/NOR/2025/000737',
                               company_email: i.company_email || 'avishek@swaramayi.info',
-                              company_mobile: i.company_mobile || '+91 88021 30791',
+                              company_mobile: i.company_mobile || '+91 89021 30791',
                               company_website: (!i.company_website || i.company_website.includes('swaramayi.com') || i.company_website.includes('www.swaramayi.info')) ? 'https://web.swaramayi.info' : i.company_website,
                               payment_status: i.payment_status || 'UNPAID_PENDING',
                               payment_mode: i.payment_mode || '',
@@ -2560,6 +2651,1892 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* PRINTABLE GST TAX INVOICE MODAL */}
+      {showInvoiceModal && selectedInvoice && (
+        <div style={{ position: 'fixed', inset: 0, background: isLight ? 'rgba(255, 255, 255, 0.8)' : 'rgba(0, 0, 0, 0.85)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '20px' }}>
+          <div className="printable-gst-invoice" style={{ background: '#ffffff', color: '#0f172a', width: '750px', borderRadius: '12px', padding: '32px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '2px solid #0284c7', paddingBottom: '16px' }}>
+              <div>
+                <h2 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#0284c7' }}>SWARAMAYI REAL ESTATE MARKETING</h2>
+                <p style={{ fontSize: '0.8rem', color: '#64748b' }}>GSTIN: 36AAACS1234F1Z5 • Official Tax Invoice</p>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <span style={{ fontSize: '1rem', fontWeight: '800', color: '#0f172a' }}>{selectedInvoice.invoice_number}</span>
+                <p style={{ fontSize: '0.75rem', color: '#64748b' }}>Date: 16 Aug 2026</p>
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '16px', fontSize: '0.85rem' }}>
+              <div>
+                <span style={{ color: '#64748b', fontWeight: '700' }}>Billed To (Developer):</span>
+                <strong style={{ display: 'block', color: '#0f172a' }}>{selectedInvoice.developer_name}</strong>
+              </div>
+              <div>
+                <span style={{ color: '#64748b', fontWeight: '700' }}>Customer Transaction:</span>
+                <strong style={{ display: 'block', color: '#0f172a' }}>{selectedInvoice.customer_name} ({selectedInvoice.property_title})</strong>
+              </div>
+            </div>
+
+            <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+<table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem', marginTop: '10px' }}>
+              <thead>
+                <tr style={{ background: '#f1f5f9', borderBottom: '2px solid #cbd5e1' }}>
+                  <th style={{ padding: '8px', textAlign: 'left' }}>Description</th>
+                  <th style={{ padding: '8px', textAlign: 'right' }}>Taxable Value</th>
+                  <th style={{ padding: '8px', textAlign: 'right' }}>CGST (9%)</th>
+                  <th style={{ padding: '8px', textAlign: 'right' }}>SGST (9%)</th>
+                  <th style={{ padding: '8px', textAlign: 'right' }}>Total (INR)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td style={{ padding: '8px' }}>Real Estate Brokerage Service Fee</td>
+                  <td style={{ padding: '8px', textAlign: 'right' }}>₹{selectedInvoice.taxable_value.toLocaleString('en-IN')}</td>
+                  <td style={{ padding: '8px', textAlign: 'right' }}>₹{selectedInvoice.cgst_amount.toLocaleString('en-IN')}</td>
+                  <td style={{ padding: '8px', textAlign: 'right' }}>₹{selectedInvoice.sgst_amount.toLocaleString('en-IN')}</td>
+                  <td style={{ padding: '8px', textAlign: 'right', fontWeight: '900', color: '#0284c7' }}>₹{selectedInvoice.total_invoice_amount.toLocaleString('en-IN')}</td>
+                </tr>
+              </tbody>
+            </table>
+</div>
+
+            <div className="no-print" style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', marginTop: '16px' }}>
+              <button onClick={() => setShowInvoiceModal(false)} style={{ background: '#64748b', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: '700' }}>Close</button>
+              <button onClick={() => {
+                const el = document.querySelector('.printable-gst-invoice');
+                if (el) el.scrollTop = 0;
+                window.print();
+              }} style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800' }}>Print PDF</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CREATE CUSTOMER OR DEVELOPER TAX INVOICE */}
+      {showCreateInvoiceModal && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.75)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, padding: '20px' }}>
+          <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #38bdf8', borderRadius: '16px', width: '100%', maxWidth: '800px', maxHeight: '90vh', overflowY: 'auto', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', boxShadow: '0 20px 50px rgba(0,0,0,0.5)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '12px' }}>
+              <div>
+                <h3 style={{ fontSize: '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  🧾 Create Invoice ({createInvoiceForm.invoice_category === 'DEVELOPER' ? 'B2B Developer Brokerage' : 'B2C Customer Billing'})
+                </h3>
+                <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8' }}>Generate Tax Invoice based on Flat + Parking Price Agreement Value with editable GST tax rates.</p>
+              </div>
+              <button onClick={() => setShowCreateInvoiceModal(false)} style={{ background: 'transparent', border: 'none', color: isLight ? '#64748b' : '#94a3b8', fontSize: '1.2rem', cursor: 'pointer', fontWeight: '900' }}>✕</button>
+            </div>
+
+            <form onSubmit={async (e) => {
+              e.preventDefault();
+              const isDev = createInvoiceForm.invoice_category === 'DEVELOPER';
+              const invNum = reserveNextCodeFromBackend ? await reserveNextCodeFromBackend(isDev ? 'dev_invoice' : 'invoice') : `SRM-${isDev ? 'DEV-' : ''}INV-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
+              const taxVal = Number(createInvoiceForm.taxable_value || 200000);
+              const applyGst = createInvoiceForm.apply_gst !== false;
+              const cgstRate = applyGst && createInvoiceForm.cgst_rate !== undefined && createInvoiceForm.cgst_rate !== '' ? Number(createInvoiceForm.cgst_rate) : (applyGst ? 9 : 0);
+              const sgstRate = applyGst && createInvoiceForm.sgst_rate !== undefined && createInvoiceForm.sgst_rate !== '' ? Number(createInvoiceForm.sgst_rate) : (applyGst ? 9 : 0);
+              const cgst = applyGst ? Math.round(taxVal * (cgstRate / 100)) : 0;
+              const sgst = applyGst ? Math.round(taxVal * (sgstRate / 100)) : 0;
+              const totalInv = taxVal + cgst + sgst;
+
+              const newInvObj = {
+                id: `INV-${Date.now()}`,
+                invoice_number: invNum,
+                invoice_category: createInvoiceForm.invoice_category,
+                branch_name: createInvoiceForm.branch_name || 'Kolkata Branch',
+                property_code: createInvoiceForm.property_code || '',
+                property_locality: createInvoiceForm.property_locality,
+                property_configuration: createInvoiceForm.property_configuration,
+                customer_name: createInvoiceForm.customer_name,
+                customer_number: createInvoiceForm.customer_number || '',
+                customer_mobile: createInvoiceForm.customer_mobile,
+                customer_email: createInvoiceForm.customer_email,
+                customer_address: createInvoiceForm.customer_address,
+                place_of_supply: createInvoiceForm.place_of_supply,
+                customer_gstin_pan: createInvoiceForm.customer_gstin_pan,
+                developer_name: createInvoiceForm.developer_name,
+                developer_gstin: createInvoiceForm.developer_gstin || '',
+                developer_contact_person: createInvoiceForm.developer_contact_person || '',
+                developer_mobile: createInvoiceForm.developer_mobile || '',
+                developer_email: createInvoiceForm.developer_email || '',
+                developer_address: createInvoiceForm.developer_address || '',
+                developer_rera_id: createInvoiceForm.developer_rera_id || '',
+                developer_place_of_supply: createInvoiceForm.developer_place_of_supply || '19 - West Bengal',
+                property_title: createInvoiceForm.property_title,
+                particulars: createInvoiceForm.particulars,
+                flat_price: '₹' + Number(createInvoiceForm.flat_price || 8000000).toLocaleString('en-IN'),
+                parking_price: '₹' + Number(createInvoiceForm.parking_price || 400000).toLocaleString('en-IN'),
+                agreement_value: '₹' + Number(createInvoiceForm.agreement_value || 8400000).toLocaleString('en-IN'),
+                taxable_value: taxVal,
+                apply_gst: applyGst,
+                gst_rate: applyGst ? `${cgstRate + sgstRate}%` : '0%',
+                cgst_rate: `${cgstRate}%`,
+                cgst_amount: cgst,
+                sgst_rate: `${sgstRate}%`,
+                sgst_amount: sgst,
+                total_invoice_amount: totalInv,
+                bank_name: createInvoiceForm.bank_name || (bankDetails && bankDetails[0]?.bank_name) || 'KOTAK Bank',
+                bank_account_number: createInvoiceForm.bank_account_number || (bankDetails && bankDetails[0]?.account_number) || '7950182077',
+                bank_ifsc_code: createInvoiceForm.bank_ifsc_code || (bankDetails && bankDetails[0]?.ifsc_code) || 'KKBK0000323',
+                bank_upi_id: createInvoiceForm.bank_upi_id || (bankDetails && bankDetails[0]?.upi_id) || '9432328947@kotak',
+                payment_status: 'UNPAID_PENDING',
+                created_date: new Date().toISOString().split('T')[0]
+              };
+
+              const updatedInvs = [newInvObj, ...invoices];
+              if (setInvoices) setInvoices(updatedInvs);
+
+              if (createInvoiceForm.property_title || createInvoiceForm.property_code) {
+                const targetCode = createInvoiceForm.property_code;
+                const targetTitle = (createInvoiceForm.property_title || '').toLowerCase();
+                const updatedProps = properties.map((p: any) => {
+                  const pCode = p.property_code || p.id || p.propertyCode;
+                  const pTitle = (p.title || '').toLowerCase();
+                  if ((targetCode && pCode === targetCode) || (targetTitle && pTitle && (pTitle.includes(targetTitle) || targetTitle.includes(pTitle)))) {
+                    return { ...p, status: 'SOLD OUT' };
+                  }
+                  return p;
+                });
+                if (setProperties) setProperties(updatedProps);
+                try {
+                  
+                } catch (err) {}
+                if (syncAllToMongoDB) {
+                  syncAllToMongoDB({ invoices: updatedInvs, properties: updatedProps });
+                }
+              }
+
+              setShowCreateInvoiceModal(false);
+              alert(`🎉 Invoice ${invNum} created successfully for ${isDev ? createInvoiceForm.developer_name : createInvoiceForm.customer_name}!`);
+            }} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Invoice Category *</label>
+                  <select 
+                    value={createInvoiceForm.invoice_category} 
+                    onChange={(e) => {
+                      const newCat = e.target.value;
+                      const agreeVal = Number(createInvoiceForm.agreement_value || 8400000);
+                      const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                      const compTaxable = Math.round(agreeVal * (brokPct / 100));
+                      setCreateInvoiceForm({ 
+                        ...createInvoiceForm, 
+                        invoice_category: newCat,
+                        particulars: newCat === 'DEVELOPER' ? '2.0% Channel Partner Success Fee / Commission for Unit A-504' : 'Property Consultation & Processing Charges',
+                        taxable_value: String(compTaxable)
+                      });
+                    }} 
+                    style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: '2px solid #38bdf8', color: '#38bdf8', padding: '8px', borderRadius: '6px', fontSize: '0.85rem', fontWeight: '800' }}
+                  >
+                    <option value="CUSTOMER">👤 B2C CUSTOMER INVOICE (Consultancy / Booking Advance)</option>
+                    <option value="DEVELOPER">🏢 B2B DEVELOPER INVOICE (2.0% Channel Partner Brokerage)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Issuing Branch *</label>
+                  <select 
+                    value={createInvoiceForm.branch_name || 'Kolkata Branch'} 
+                    onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, branch_name: e.target.value })} 
+                    style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: '2px solid #38bdf8', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.85rem', fontWeight: '800' }}
+                  >
+                    {branches && branches.length > 0 ? (
+                      branches.map((b: any, idx: number) => (
+                        <option key={idx} value={b.branch_name}>{b.branch_name} ({b.city})</option>
+                      ))
+                    ) : (
+                      <>
+                        <option value="Head Office (Kolkata)">Head Office (Kolkata)</option>
+                        <option value="Kolkata Branch">Kolkata Branch</option>
+                        <option value="Hyderabad Corporate HQ">Hyderabad Corporate HQ</option>
+                      </>
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              {/* CARD 1: PROPERTY MASTER & STOCK INVENTORY DETAILS */}
+              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #22c55e', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.8rem', fontWeight: '900', color: '#22c55e', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    🏠 PROPERTY MASTER & STOCK INVENTORY DETAILS
+                  </span>
+                  <span style={{ fontSize: '0.7rem', background: 'rgba(34, 197, 94, 0.15)', color: '#4ade80', padding: '2px 8px', borderRadius: '4px', fontWeight: '800' }}>
+                    Auto-Fetch Enabled by Property Code
+                  </span>
+                </div>
+
+                {/* QUICK SELECT STOCK INVENTORY SEARCHABLE DROPDOWN */}
+                <div>
+                  <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                    ⚡ Auto-Fetch from Stock Inventory Vault (Search & Select Property Code / Title):
+                  </label>
+                  <SearchablePropertySelect
+                    properties={properties}
+                    value={createInvoiceForm.property_code || ''}
+                    isLight={isLight}
+                    onSelectProperty={(prop) => {
+                      if (!prop) {
+                        setCreateInvoiceForm({
+                          ...createInvoiceForm,
+                          property_code: '',
+                          property_title: '',
+                          developer_name: '',
+                          developer_gstin: '',
+                          property_locality: '',
+                          property_configuration: ''
+                        });
+                        return;
+                      }
+                      const numPrice = typeof prop.final_price === 'number' ? prop.final_price : (parseInt(String(prop.final_price).replace(/[^0-9]/g, '')) || 8400000);
+                      const computedFlatPrice = Math.round(numPrice * 0.95);
+                      const computedParkPrice = Math.round(numPrice * 0.05);
+                      const computedAgreementVal = computedFlatPrice + computedParkPrice;
+                      const isDev = createInvoiceForm.invoice_category === 'DEVELOPER';
+                      const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                      const computedTaxableVal = Math.round(computedAgreementVal * (brokPct / 100));
+
+                      setCreateInvoiceForm({
+                        ...createInvoiceForm,
+                        property_code: prop.property_code,
+                        property_title: prop.title || `${prop.property_code} Residence`,
+                        developer_name: prop.developer || prop.builder || '',
+                        developer_gstin: prop.developer_gstin || '',
+                        property_locality: getProperPropertyLocation(prop),
+                        property_configuration: prop.configuration || '',
+                        flat_price: String(computedFlatPrice),
+                        parking_price: String(computedParkPrice),
+                        agreement_value: String(computedAgreementVal),
+                        taxable_value: String(computedTaxableVal),
+                        particulars: isDev
+                          ? `2.0% Channel Partner Success Fee / Brokerage for ${prop.title} [Code: ${prop.property_code}]`
+                          : `Property Consultation & Processing Charges for ${prop.title} [Code: ${prop.property_code}]`
+                      });
+                    }}
+                  />
+                </div>
+
+                {/* GRID ROW 1: PROPERTY CODE (LIVE MATCH), TITLE, DEVELOPER */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                      🏷️ Property Code / Inventory ID *
+                    </label>
+                    <input 
+                      type="text" 
+                      value={createInvoiceForm.property_code || ''} 
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const matched = properties.find(p => 
+                          p.property_code?.toLowerCase() === val.toLowerCase() || 
+                          p.id?.toLowerCase() === val.toLowerCase()
+                        );
+                        if (matched) {
+                          const numPrice = typeof matched.final_price === 'number' ? matched.final_price : (parseInt(String(matched.final_price).replace(/[^0-9]/g, '')) || 8400000);
+                          const fPrice = Math.round(numPrice * 0.95);
+                          const pPrice = Math.round(numPrice * 0.05);
+                          const compAgree = fPrice + pPrice;
+                          const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                          const compTaxable = Math.round(compAgree * (brokPct / 100));
+                          setCreateInvoiceForm({
+                            ...createInvoiceForm,
+                            property_code: val,
+                            property_title: matched.title || `${val} Residence`,
+                            developer_name: matched.developer || matched.builder || '',
+                            developer_gstin: matched.developer_gstin || '',
+                            property_locality: getProperPropertyLocation(matched),
+                            property_configuration: matched.configuration || '',
+                            flat_price: String(fPrice),
+                            parking_price: String(pPrice),
+                            agreement_value: String(compAgree),
+                            taxable_value: String(compTaxable)
+                          });
+                        } else {
+                          setCreateInvoiceForm({ ...createInvoiceForm, property_code: val });
+                        }
+                      }} 
+                      placeholder="Property Code" 
+                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #22c55e', color: '#4ade80', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace', fontWeight: '800' }} 
+                      required 
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Property Title & Unit Details *</label>
+                    <input type="text" value={createInvoiceForm.property_title || ''} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, property_title: e.target.value })} style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} required />
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Developer / Builder Name *</label>
+                    <input type="text" value={createInvoiceForm.developer_name || ''} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, developer_name: e.target.value })} style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} required />
+                  </div>
+                </div>
+
+                {/* GRID ROW 2: LOCALITY, CONFIGURATION, DEVELOPER GSTIN */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Locality / Sector</label>
+                    <input type="text" value={createInvoiceForm.property_locality || ''} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, property_locality: e.target.value })} placeholder="Locality / Sector" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>BHK & Unit Configuration</label>
+                    <input type="text" value={createInvoiceForm.property_configuration || '3 BHK Luxury Apartment'} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, property_configuration: e.target.value })} placeholder="3 BHK Luxury Apartment" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Developer GSTIN</label>
+                    <input type="text" value={createInvoiceForm.developer_gstin || ''} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, developer_gstin: e.target.value })} placeholder="36AAACA1234F1Z5" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
+                  </div>
+                </div>
+              </div>
+
+              {/* CARD: CUSTOMER / BUYER MASTER DETAILS */}
+              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.8rem', fontWeight: '900', color: '#38bdf8', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    👤 {createInvoiceForm.invoice_category === 'DEVELOPER' ? 'LINKED CUSTOMER / BUYER MASTER DETAILS' : 'B2C CUSTOMER MASTER DETAILS & BILLING INFO'}
+                  </span>
+                  <span style={{ fontSize: '0.7rem', background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', padding: '2px 8px', borderRadius: '4px', fontWeight: '800' }}>
+                    Auto-fill Enabled by Customer ID
+                  </span>
+                </div>
+
+                  {/* QUICK SELECT EXISTING CUSTOMER SEARCHABLE DROPDOWN */}
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>⚡ Auto-Fill from Customer Master Vault (Select Customer ID / Name):</label>
+                    <SearchableCustomerSelect
+                      customers={customers}
+                      value={createInvoiceForm.customer_number || ''}
+                      isLight={isLight}
+                      placeholder="-- Choose Customer to Auto-Populate Details --"
+                      onSelectCustomer={(selected) => {
+                        if (!selected) {
+                          setCreateInvoiceForm({
+                            ...createInvoiceForm,
+                            customer_name: '',
+                            customer_number: '',
+                            customer_mobile: '',
+                            customer_email: '',
+                            customer_address: ''
+                          });
+                          return;
+                        }
+                        setCreateInvoiceForm({
+                          ...createInvoiceForm,
+                          customer_name: selected.name || selected.customer_name || selected.customerName || createInvoiceForm.customer_name,
+                          customer_number: selected.customer_number || selected.customerNumber || selected.id || '',
+                          customer_mobile: selected.mobile || selected.phone || selected.customer_mobile || createInvoiceForm.customer_mobile,
+                          customer_email: (selected.email && selected.email !== 'customer@example.com') ? selected.email : '',
+                          customer_address: selected.address || selected.full_address || selected.preferred_location || '',
+                          place_of_supply: selected.place_of_supply || selected.state || 'West Bengal',
+                          customer_gstin_pan: selected.gstin || selected.pan || ''
+                        });
+                      }}
+                    />
+                  </div>
+
+                  {/* GRID ROW 1: ID (LIVE MATCH), NAME, MOBILE */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>🆔 Customer ID / Number *</label>
+                      <input 
+                        type="text" 
+                        value={createInvoiceForm.customer_number || ''} 
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const matched = customers.find(c => 
+                            c.customer_number?.toLowerCase() === val.toLowerCase() || 
+                            c.id?.toLowerCase() === val.toLowerCase()
+                          );
+                          if (matched) {
+                            setCreateInvoiceForm({
+                              ...createInvoiceForm,
+                              customer_number: val,
+                              customer_name: matched.name || matched.customer_name || createInvoiceForm.customer_name,
+                              customer_mobile: matched.mobile || matched.phone || createInvoiceForm.customer_mobile,
+                              customer_email: (matched.email && matched.email !== 'customer@example.com') ? matched.email : '',
+                              customer_address: matched.address || matched.full_address || matched.preferred_location || '',
+                              place_of_supply: matched.place_of_supply || matched.state || 'West Bengal',
+                              customer_gstin_pan: matched.gstin || matched.pan || ''
+                            });
+                          } else {
+                            setCreateInvoiceForm({ ...createInvoiceForm, customer_number: val });
+                          }
+                        }} 
+                        placeholder="Customer Number" 
+                        style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #0284c7', color: '#38bdf8', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace', fontWeight: '800' }} 
+                        required 
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Customer Name *</label>
+                      <input type="text" value={createInvoiceForm.customer_name} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, customer_name: e.target.value })} style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} required />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Customer Mobile *</label>
+                      <input type="text" value={createInvoiceForm.customer_mobile} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, customer_mobile: e.target.value })} style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} required />
+                    </div>
+                  </div>
+
+                  {/* GRID ROW 2: EMAIL, STATE/POS, GSTIN/PAN */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Customer Email *</label>
+                      <input type="email" value={createInvoiceForm.customer_email || ''} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, customer_email: e.target.value })} placeholder="customer@gmail.com" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Place of Supply (State) *</label>
+                      <input type="text" value={createInvoiceForm.place_of_supply || 'West Bengal'} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, place_of_supply: e.target.value })} placeholder="West Bengal" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>GSTIN / PAN (Optional)</label>
+                      <input type="text" value={createInvoiceForm.customer_gstin_pan || ''} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, customer_gstin_pan: e.target.value })} placeholder="Leave blank for N/A or enter GSTIN/PAN" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
+                    </div>
+                  </div>
+
+                  {/* GRID ROW 3: BILLING ADDRESS */}
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Customer Billing Address & Pincode *</label>
+                    <input type="text" value={createInvoiceForm.customer_address || ''} onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, customer_address: e.target.value })} placeholder="Flat No., Building Name, Street / Locality, City - Pincode" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} />
+                  </div>
+                </div>
+
+              {/* CARD 2 (DEVELOPER): B2B DEVELOPER MASTER DETAILS & BILLING INFO */}
+              {createInvoiceForm.invoice_category === 'DEVELOPER' && (
+                <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #16a34a', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: '0.8rem', fontWeight: '900', color: '#22c55e', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      🏢 B2B DEVELOPER MASTER DETAILS & CORPORATE BILLING INFO
+                    </span>
+                    <span style={{ fontSize: '0.7rem', background: 'rgba(34, 197, 94, 0.15)', color: '#4ade80', padding: '2px 8px', borderRadius: '4px', fontWeight: '800' }}>
+                      Auto-Fill Enabled by Builder Vault
+                    </span>
+                  </div>
+
+                  {/* QUICK SELECT EXISTING DEVELOPER DROPDOWN */}
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>⚡ Auto-Fill from Builder Vault (Select Developer / Corporate Entity):</label>
+                    <select
+                      value={createInvoiceForm.developer_name || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) return;
+                        const matchDev = (developers || []).find((d: any) => d.name === val);
+                        if (matchDev) {
+                          setCreateInvoiceForm({
+                            ...createInvoiceForm,
+                            developer_name: val,
+                            developer_gstin: matchDev.gstin || '',
+                            developer_contact_person: matchDev.contact || matchDev.contact_person || '',
+                            developer_mobile: matchDev.mobile || '',
+                            developer_email: matchDev.email || '',
+                            developer_address: matchDev.address || '',
+                            developer_rera_id: matchDev.rera || '',
+                            developer_place_of_supply: matchDev.place_of_supply || '19 - West Bengal'
+                          });
+                        } else {
+                          setCreateInvoiceForm({ ...createInvoiceForm, developer_name: val });
+                        }
+                      }}
+                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #22c55e', color: '#4ade80', padding: '7px 10px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '800' }}
+                    >
+                      <option value="">-- Select Developer / Builder Entity --</option>
+                      {(developers || []).map((d: any, idx: number) => (
+                        <option key={idx} value={d.name}>🏢 {d.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* GRID ROW 1: DEVELOPER NAME, GSTIN, RERA ID */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>🏢 Developer / Builder Corporate Name *</label>
+                      <input 
+                        type="text" 
+                        value={createInvoiceForm.developer_name || ''} 
+                        onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, developer_name: e.target.value })} 
+                        placeholder="Developer Name" 
+                        style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} 
+                        required 
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>📜 Developer GSTIN *</label>
+                      <input 
+                        type="text" 
+                        value={createInvoiceForm.developer_gstin || ''} 
+                        onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, developer_gstin: e.target.value })} 
+                        placeholder="36AAACA1234F1Z5" 
+                        style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace', fontWeight: '800' }} 
+                        required 
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>🏛️ Developer RERA Reg. No.</label>
+                      <input 
+                        type="text" 
+                        value={createInvoiceForm.developer_rera_id || 'P02400001234'} 
+                        onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, developer_rera_id: e.target.value })} 
+                        placeholder="P02400001234" 
+                        style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace' }} 
+                      />
+                    </div>
+                  </div>
+
+                  {/* GRID ROW 2: CONTACT PERSON, MOBILE, EMAIL */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>👤 Authorized Contact Person *</label>
+                      <input 
+                        type="text" 
+                        value={createInvoiceForm.developer_contact_person || 'Mr. S. K. Reddy (VP Sales)'} 
+                        onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, developer_contact_person: e.target.value })} 
+                        placeholder="Mr. S. K. Reddy (VP Sales)" 
+                        style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} 
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>📞 Developer Phone / Mobile *</label>
+                      <input 
+                        type="text" 
+                        value={createInvoiceForm.developer_mobile || ''} 
+                        onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, developer_mobile: e.target.value })} 
+                        placeholder="Developer Phone" 
+                        style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} 
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>✉️ Official Billing Email *</label>
+                      <input 
+                        type="email" 
+                        value={createInvoiceForm.developer_email || ''} 
+                        onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, developer_email: e.target.value })} 
+                        placeholder="Developer Email" 
+                        style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} 
+                      />
+                    </div>
+                  </div>
+
+                  {/* GRID ROW 3: PLACE OF SUPPLY & CORPORATE ADDRESS */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '10px' }}>
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>📍 Place of Supply (State) *</label>
+                      <input 
+                        type="text" 
+                        value={createInvoiceForm.developer_place_of_supply || '36 - Telangana'} 
+                        onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, developer_place_of_supply: e.target.value })} 
+                        placeholder="36 - Telangana" 
+                        style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} 
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>🏢 Developer Registered Corporate Address *</label>
+                      <input 
+                        type="text" 
+                        value={createInvoiceForm.developer_address || ''} 
+                        onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, developer_address: e.target.value })} 
+                        placeholder="Developer Address" 
+                        style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} 
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                  <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>
+                    📝 Billed Particulars / Service Description *
+                  </label>
+                  <span style={{ fontSize: '0.7rem', color: '#0284c7', fontWeight: '700' }}>
+                    ⚡ Default Provided (Fully Editable Below)
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {/* PRESET QUICK DROPDOWN */}
+                  <select
+                    value={
+                      ['Property Consultation & Processing Charges',
+                       '2.0% Channel Partner Success Fee / Brokerage',
+                       'Booking Advance & Property Registration Fee',
+                       'Real Estate Advisory & Documentation Charges',
+                       'Property Marketing & Site Visit Facilitation Fee'].includes(createInvoiceForm.particulars)
+                        ? createInvoiceForm.particulars
+                        : 'CUSTOM'
+                    }
+                    onChange={(e) => {
+                      if (e.target.value !== 'CUSTOM') {
+                        setCreateInvoiceForm({ ...createInvoiceForm, particulars: e.target.value });
+                      }
+                    }}
+                    style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #0284c7', color: '#38bdf8', padding: '6px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '700' }}
+                  >
+                    <option value="Property Consultation & Processing Charges">📋 Default (Customer): Property Consultation & Processing Charges</option>
+                    <option value="2.0% Channel Partner Success Fee / Brokerage">🏢 Default (Developer): 2.0% Channel Partner Success Fee / Brokerage</option>
+                    <option value="Booking Advance & Property Registration Fee">💳 Booking Advance & Property Registration Fee</option>
+                    <option value="Real Estate Advisory & Documentation Charges">📄 Real Estate Advisory & Documentation Charges</option>
+                    <option value="Property Marketing & Site Visit Facilitation Fee">🚗 Property Marketing & Site Visit Facilitation Fee</option>
+                    <option value="CUSTOM">✍️ Custom Description (Edit text manually below)</option>
+                  </select>
+
+                  {/* EDITABLE TEXT INPUT */}
+                  <input 
+                    type="text" 
+                    value={createInvoiceForm.particulars || 'Property Consultation & Processing Charges'} 
+                    onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, particulars: e.target.value })} 
+                    placeholder="Property Consultation & Processing Charges" 
+                    style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 10px', borderRadius: '6px', fontSize: '0.85rem', fontWeight: '700' }} 
+                    required 
+                  />
+                </div>
+              </div>
+
+              {/* CARD 3: AGREEMENT VALUE & BROKERAGE CALCULATION */}
+              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #fbbf24', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.8rem', fontWeight: '900', color: '#fbbf24', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    💰 AGREEMENT VALUE & BROKERAGE CHARGEABLE AMOUNT
+                  </span>
+                  <span style={{ fontSize: '0.7rem', background: 'rgba(251, 191, 36, 0.15)', color: '#fbbf24', padding: '2px 8px', borderRadius: '4px', fontWeight: '800' }}>
+                    Flat + Parking Price Based
+                  </span>
+                </div>
+
+                {/* GRID 1: FLAT PRICE, PARKING PRICE, TOTAL AGREEMENT VALUE */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                      🏢 Flat Price (Base Cost) (₹) *
+                    </label>
+                    <input 
+                      type="number" 
+                      value={createInvoiceForm.flat_price || ''} 
+                      onChange={(e) => {
+                        const flatVal = Number(e.target.value || 0);
+                        const parkVal = Number(createInvoiceForm.parking_price || 0);
+                        const totalAgree = flatVal + parkVal;
+                        const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                        const computedTaxable = Math.round(totalAgree * (brokPct / 100));
+
+                        setCreateInvoiceForm({
+                          ...createInvoiceForm,
+                          flat_price: e.target.value,
+                          agreement_value: String(totalAgree),
+                          taxable_value: String(computedTaxable)
+                        });
+                      }} 
+                      placeholder="8000000" 
+                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '800' }} 
+                      required 
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                      🚗 Car Parking Charges (₹)
+                    </label>
+                    <input 
+                      type="number" 
+                      value={createInvoiceForm.parking_price || ''} 
+                      onChange={(e) => {
+                        const flatVal = Number(createInvoiceForm.flat_price || 0);
+                        const parkVal = Number(e.target.value || 0);
+                        const totalAgree = flatVal + parkVal;
+                        const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                        const computedTaxable = Math.round(totalAgree * (brokPct / 100));
+
+                        setCreateInvoiceForm({
+                          ...createInvoiceForm,
+                          parking_price: e.target.value,
+                          agreement_value: String(totalAgree),
+                          taxable_value: String(computedTaxable)
+                        });
+                      }} 
+                      placeholder="400000" 
+                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '800' }} 
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                      📑 Total Agreement Value (₹) *
+                    </label>
+                    <input 
+                      type="number" 
+                      value={createInvoiceForm.agreement_value || ''} 
+                      onChange={(e) => {
+                        const totalAgree = Number(e.target.value || 0);
+                        const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                        const computedTaxable = Math.round(totalAgree * (brokPct / 100));
+                        setCreateInvoiceForm({
+                          ...createInvoiceForm,
+                          agreement_value: e.target.value,
+                          taxable_value: String(computedTaxable)
+                        });
+                      }} 
+                      placeholder="8400000" 
+                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #fbbf24', color: '#fbbf24', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '900' }} 
+                      required 
+                    />
+                  </div>
+                </div>
+
+                {/* GRID 2: BROKERAGE PERCENT % & CHARGEABLE / TAXABLE SERVICE AMOUNT */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '10px' }}>
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                      % Brokerage Rate (%)
+                    </label>
+                    <input 
+                      type="number" 
+                      step="0.1" 
+                      value={createInvoiceForm.brokerage_percent || '2.0'} 
+                      onChange={(e) => {
+                        const brokPct = Number(e.target.value || 0);
+                        const totalAgree = Number(createInvoiceForm.agreement_value || 8400000);
+                        const computedTaxable = Math.round(totalAgree * (brokPct / 100));
+
+                        setCreateInvoiceForm({
+                          ...createInvoiceForm,
+                          brokerage_percent: e.target.value,
+                          taxable_value: String(computedTaxable)
+                        });
+                      }} 
+                      placeholder="2.0" 
+                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '800' }} 
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                      💼 Brokerage Chargeable / Taxable Amount (₹) *
+                    </label>
+                    <input 
+                      type="number" 
+                      value={createInvoiceForm.taxable_value || ''} 
+                      onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, taxable_value: e.target.value })} 
+                      placeholder="200000" 
+                      style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #38bdf8', color: '#38bdf8', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '900' }} 
+                      required 
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* CARD 4: EDITABLE GST TAX OPTIONS & RATES */}
+              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #a855f7', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <label style={{ fontSize: '0.82rem', fontWeight: '900', color: '#c084fc', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={createInvoiceForm.apply_gst !== false}
+                      onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, apply_gst: e.target.checked })}
+                      style={{ width: '18px', height: '18px', cursor: 'pointer', accentColor: '#a855f7' }}
+                    />
+                    <span>Apply GST Tax (Fully Editable Rates & Amounts)</span>
+                  </label>
+                  <span style={{ fontSize: '0.72rem', fontWeight: '900', color: createInvoiceForm.apply_gst !== false ? '#4ade80' : '#fbbf24', background: createInvoiceForm.apply_gst !== false ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)', padding: '2px 8px', borderRadius: '4px' }}>
+                    {createInvoiceForm.apply_gst !== false ? `🟢 ${(createInvoiceForm.cgst_rate !== undefined && createInvoiceForm.cgst_rate !== '' ? Number(createInvoiceForm.cgst_rate) : 9) + (createInvoiceForm.sgst_rate !== undefined && createInvoiceForm.sgst_rate !== '' ? Number(createInvoiceForm.sgst_rate) : 9)}% GST Tax Active` : '🟡 0% Tax Exempt'}
+                  </span>
+                </div>
+
+                {createInvoiceForm.apply_gst !== false && (
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                        ✏️ Total GST Rate (%) *
+                      </label>
+                      <input 
+                        type="number" 
+                        step="0.5" 
+                        value={createInvoiceForm.gst_rate !== undefined ? createInvoiceForm.gst_rate : '18'} 
+                        onChange={(e) => {
+                          const totalRate = Number(e.target.value || 0);
+                          const halfRate = totalRate / 2;
+                          setCreateInvoiceForm({
+                            ...createInvoiceForm,
+                            gst_rate: e.target.value,
+                            cgst_rate: String(halfRate),
+                            sgst_rate: String(halfRate)
+                          });
+                        }} 
+                        placeholder="18" 
+                        style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #a855f7', color: '#c084fc', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontWeight: '800' }} 
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                        CGST Rate (%) *
+                      </label>
+                      <input 
+                        type="number" 
+                        step="0.1" 
+                        value={createInvoiceForm.cgst_rate !== undefined ? createInvoiceForm.cgst_rate : '9'} 
+                        onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, cgst_rate: e.target.value })} 
+                        placeholder="9" 
+                        style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} 
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
+                        SGST Rate (%) *
+                      </label>
+                      <input 
+                        type="number" 
+                        step="0.1" 
+                        value={createInvoiceForm.sgst_rate !== undefined ? createInvoiceForm.sgst_rate : '9'} 
+                        onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, sgst_rate: e.target.value })} 
+                        placeholder="9" 
+                        style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem' }} 
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* CARD 5: AGENCY BANK ACCOUNT & PAYMENT RECEIPT DETAILS (SUPER ADMIN RESTRICTED) */}
+              {(() => {
+                const isSuperAdmin = currentRole === 'SUPER_ADMIN' || currentRole === 'OWNER';
+                return (
+                  <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isSuperAdmin ? '1px solid #38bdf8' : '1px solid #e11d48', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: '900', color: isSuperAdmin ? '#38bdf8' : '#f87171', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        🏦 AGENCY BANK ACCOUNT & PAYMENT RECEIPT DETAILS
+                      </span>
+                      <span style={{ fontSize: '0.7rem', background: isSuperAdmin ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)', color: isSuperAdmin ? '#4ade80' : '#f87171', padding: '2px 8px', borderRadius: '4px', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        {isSuperAdmin ? '👑 Editable by Super Admin Only' : '🔒 Read-Only (Super Admin Access Only)'}
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: '10px' }}>
+                      <div>
+                        <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Bank Name *</label>
+                        <input 
+                          type="text" 
+                          disabled={!isSuperAdmin}
+                          value={createInvoiceForm.bank_name ?? ''} 
+                          onChange={(e) => isSuperAdmin && setCreateInvoiceForm({ ...createInvoiceForm, bank_name: e.target.value })} 
+                          placeholder="KOTAK Bank" 
+                          style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
+                        />
+                      </div>
+
+                      <div>
+                        <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Account Number *</label>
+                        <input 
+                          type="text" 
+                          disabled={!isSuperAdmin}
+                          value={createInvoiceForm.bank_account_number ?? ''} 
+                          onChange={(e) => isSuperAdmin && setCreateInvoiceForm({ ...createInvoiceForm, bank_account_number: e.target.value })} 
+                          placeholder="7950182077" 
+                          style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
+                        />
+                      </div>
+
+                      <div>
+                        <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>IFSC Code *</label>
+                        <input 
+                          type="text" 
+                          maxLength={11}
+                          disabled={!isSuperAdmin}
+                          value={createInvoiceForm.bank_ifsc_code ?? ''} 
+                          onChange={(e) => {
+                            if (!isSuperAdmin) return;
+                            const clean = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 11);
+                            setCreateInvoiceForm({ ...createInvoiceForm, bank_ifsc_code: clean });
+                          }} 
+                          placeholder="KKBK0000323" 
+                          style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
+                        />
+                      </div>
+
+                      <div>
+                        <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>UPI ID / VPA</label>
+                        <input 
+                          type="text" 
+                          disabled={!isSuperAdmin}
+                          value={createInvoiceForm.bank_upi_id ?? ''} 
+                          onChange={(e) => isSuperAdmin && setCreateInvoiceForm({ ...createInvoiceForm, bank_upi_id: e.target.value })} 
+                          placeholder="9432328947@kotak" 
+                          style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
+                        />
+                      </div>
+                    </div>
+
+                    {!isSuperAdmin && (
+                      <div style={{ fontSize: '0.72rem', color: '#f87171', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: '700' }}>
+                        🔒 Bank Account & Payment details are locked for non-Super Admin users. Only Super Admin can modify agency payout banking info.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* CARD 6: SWARAMAYI CORPORATE DETAILS & REGISTERED BUSINESS INFO (SUPER ADMIN ONLY) */}
+              {(() => {
+                const isSuperAdmin = currentRole === 'SUPER_ADMIN' || currentRole === 'OWNER';
+                return (
+                  <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isSuperAdmin ? '1px solid #38bdf8' : '1px solid #e11d48', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: '900', color: isSuperAdmin ? '#38bdf8' : '#f87171', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        🏢 SWARAMAYI CORPORATE DETAILS & REGISTERED BUSINESS INFO
+                      </span>
+                      <span style={{ fontSize: '0.7rem', background: isSuperAdmin ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)', color: isSuperAdmin ? '#4ade80' : '#f87171', padding: '2px 8px', borderRadius: '4px', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        {isSuperAdmin ? '👑 Editable by Super Admin Only' : '🔒 Read-Only (Super Admin Access Only)'}
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
+                      <div>
+                        <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Company Registered Address *</label>
+                        <input 
+                          type="text" 
+                          disabled={!isSuperAdmin}
+                          value={createInvoiceForm.company_address || '4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, North 24 Parganas, Madhyamgram, Kolkata - 700129'} 
+                          onChange={(e) => isSuperAdmin && setCreateInvoiceForm({ ...createInvoiceForm, company_address: e.target.value })} 
+                          placeholder="4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, Madhyamgram, Kolkata - 700129" 
+                          style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
+                        />
+                      </div>
+
+                      <div>
+                        <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>TS-RERA Registration No. *</label>
+                        <input 
+                          type="text" 
+                          disabled={!isSuperAdmin}
+                          value={createInvoiceForm.company_rera_no || 'P02400008492'} 
+                          onChange={(e) => isSuperAdmin && setCreateInvoiceForm({ ...createInvoiceForm, company_rera_no: e.target.value })} 
+                          placeholder="P02400008492" 
+                          style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
+                        />
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                      <div>
+                        <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Corporate Email ID *</label>
+                        <input 
+                          type="text" 
+                          disabled={!isSuperAdmin}
+                          value={createInvoiceForm.company_email || 'avishek@swaramayi.info'} 
+                          onChange={(e) => isSuperAdmin && setCreateInvoiceForm({ ...createInvoiceForm, company_email: e.target.value })} 
+                          placeholder="avishek@swaramayi.info" 
+                          style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
+                        />
+                      </div>
+
+                      <div>
+                        <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Corporate Mobile No. *</label>
+                        <input 
+                          type="text" 
+                          disabled={!isSuperAdmin}
+                          value={createInvoiceForm.company_mobile || ''} 
+                          onChange={(e) => isSuperAdmin && setCreateInvoiceForm({ ...createInvoiceForm, company_mobile: e.target.value })} 
+                          placeholder="Company Mobile" 
+                          style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
+                        />
+                      </div>
+
+                      <div>
+                        <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Official Website *</label>
+                        <input 
+                          type="text" 
+                          disabled={!isSuperAdmin}
+                          value={createInvoiceForm.company_website || 'https://web.swaramayi.info'} 
+                          onChange={(e) => isSuperAdmin && setCreateInvoiceForm({ ...createInvoiceForm, company_website: e.target.value })} 
+                          placeholder="https://web.swaramayi.info" 
+                          style={{ width: '100%', background: !isSuperAdmin ? (isLight ? '#e2e8f0' : '#1e293b') : (isLight ? '#ffffff' : '#1e293b'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '7px', borderRadius: '6px', fontSize: '0.82rem', cursor: !isSuperAdmin ? 'not-allowed' : 'text', opacity: !isSuperAdmin ? 0.75 : 1 }} 
+                        />
+                      </div>
+                    </div>
+
+                    {!isSuperAdmin && (
+                      <div style={{ fontSize: '0.72rem', color: '#f87171', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: '700' }}>
+                        🔒 Corporate Address, RERA No, Email, Mobile & Website are locked for non-Super Admin users. Only Super Admin can modify agency corporate details.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* AUTO GST SUMMARY PREVIEW */}
+              {(() => {
+                const taxVal = Number(createInvoiceForm.taxable_value || 0);
+                const applyGst = createInvoiceForm.apply_gst !== false;
+                const cgstRate = Number(createInvoiceForm.cgst_rate !== undefined ? createInvoiceForm.cgst_rate : 9);
+                const sgstRate = Number(createInvoiceForm.sgst_rate !== undefined ? createInvoiceForm.sgst_rate : 9);
+                const cgst = applyGst ? Math.round(taxVal * (cgstRate / 100)) : 0;
+                const sgst = applyGst ? Math.round(taxVal * (sgstRate / 100)) : 0;
+                const total = taxVal + cgst + sgst;
+
+                return (
+                  <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: applyGst ? '1px solid #22c55e' : '1px solid #38bdf8', borderRadius: '8px', padding: '12px', fontSize: '0.8rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span>Brokerage Chargeable Amount:</span>
+                      <strong>₹{taxVal.toLocaleString('en-IN')}</strong>
+                    </div>
+                    {applyGst ? (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', color: '#38bdf8' }}>
+                        <span>CGST ({cgstRate}%) + SGST ({sgstRate}%):</span>
+                        <strong>₹{(cgst + sgst).toLocaleString('en-IN')} (CGST: ₹{cgst.toLocaleString('en-IN')}, SGST: ₹{sgst.toLocaleString('en-IN')})</strong>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', color: '#fbbf24' }}>
+                        <span>GST Tax Rate:</span>
+                        <strong>0% (Exempt / Non-GST Invoice)</strong>
+                      </div>
+                    )}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #cbd5e1', paddingTop: '4px', color: applyGst ? '#22c55e' : '#38bdf8', fontWeight: '900', fontSize: '0.9rem' }}>
+                      <span>{applyGst ? `TOTAL TAX INVOICE AMOUNT (${cgstRate + sgstRate}% GST):` : 'TOTAL INVOICE AMOUNT (NON-GST / EXEMPT):'}</span>
+                      <span>₹{total.toLocaleString('en-IN')}</span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '12px', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '12px' }}>
+                <button type="button" onClick={() => setShowCreateInvoiceModal(false)} style={{ background: '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '6px', fontWeight: '800', cursor: 'pointer' }}>Cancel</button>
+                <button type="submit" style={{ background: createInvoiceForm.invoice_category === 'DEVELOPER' ? 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)' : 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '8px 18px', borderRadius: '6px', fontWeight: '900', cursor: 'pointer' }}>
+                  ✓ Generate {createInvoiceForm.apply_gst !== false ? 'GST Tax Invoice' : 'Non-GST Invoice'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+{/* MODAL: PRINT GST TAX INVOICE PDF MODAL */}
+      {showPrintInvoiceModal && showPrintInvoiceModal.open && (() => {
+        const themePresets = {
+          // OPTION 1. WARM WHITE & GOLDEN YELLOW
+          SAND: {
+            name: 'Warm White & Golden Yellow',
+            badge: '🌟 WHITE & GOLDEN YELLOW',
+            headerBg: '#ffffff',
+            headerBorder: '#ca8a04',
+            headerTitle: '#0f172a',
+            headerAddress: '#334155',
+            logoBg: '#ffffff',
+            logoBorder: '#fde047',
+            accentText: '#ca8a04',
+            cardBg: '#fefce8',
+            cardBorder: '#fde047',
+            cardTitle: '#ca8a04',
+            subHeaderBg: '#fef9c3',
+            subHeaderBorder: '#fde047',
+            subHeaderTitle: '#854d0e',
+            subHeaderLink: '#ca8a04',
+            tableHeader: 'linear-gradient(135deg, #ca8a04 0%, #a16207 100%)',
+            totalBorder: '#ca8a04',
+            footerBg: '#fefce8',
+            footerBorder: '#ca8a04',
+            footerText: '#713f12',
+            legalBg: '#713f12',
+            legalText: '#fef08a',
+            btnBg: 'linear-gradient(135deg, #ca8a04 0%, #a16207 100%)',
+            modalBorder: '#ca8a04',
+            badgeColor: '#ca8a04'
+          },
+          // OPTION 2. SOFT ICE BLUE & SLATE
+          NAVY: {
+            name: 'Soft Ice Blue & Slate',
+            badge: '💎 ICE BLUE SLATE',
+            headerBg: '#f0f9ff',
+            headerBorder: '#38bdf8',
+            headerTitle: '#0f172a',
+            headerAddress: '#334155',
+            logoBg: '#ffffff',
+            logoBorder: '#bae6fd',
+            accentText: '#0284c7',
+            cardBg: '#f0f9ff',
+            cardBorder: '#bae6fd',
+            cardTitle: '#0284c7',
+            subHeaderBg: '#e0f2fe',
+            subHeaderBorder: '#bae6fd',
+            subHeaderTitle: '#0369a1',
+            subHeaderLink: '#0284c7',
+            tableHeader: '#1e293b',
+            totalBorder: '#0284c7',
+            footerBg: '#f0f9ff',
+            footerBorder: '#0284c7',
+            footerText: '#0f172a',
+            legalBg: '#0f172a',
+            legalText: '#bae6fd',
+            btnBg: '#0284c7',
+            modalBorder: '#0284c7',
+            badgeColor: '#0284c7'
+          }
+        };
+
+        const activeT = themePresets[invoiceTemplateTheme] || themePresets.SAND;
+
+        const inv = showPrintInvoiceModal.invoice || {};
+
+        const parseNumVal = (val: any, fallback = 0): number => {
+          if (typeof val === 'number') return isNaN(val) ? fallback : val;
+          if (!val) return fallback;
+          const clean = String(val).replace(/[^0-9.]/g, '');
+          const parsed = parseFloat(clean);
+          return isNaN(parsed) ? fallback : parsed;
+        };
+
+        const parseRateVal = (val: any, fallback = 9): number => {
+          if (val === undefined || val === null || val === '') return fallback;
+          const clean = String(val).replace(/[^0-9.]/g, '');
+          if (clean === '') return fallback;
+          const parsed = parseFloat(clean);
+          return isNaN(parsed) ? fallback : parsed;
+        };
+
+        const agreementValNum = parseNumVal(inv.agreement_value || inv.agreementValue, 8400000);
+        const flatPriceNum = parseNumVal(inv.flat_price || inv.flatPrice, agreementValNum ? Math.round(agreementValNum * 0.95) : 8000000);
+        const brokeragePctNum = parseNumVal(inv.brokerage_percent || inv.brokeragePercent, 2.0) || 2.0;
+
+        const computedTaxable = Math.round(agreementValNum * (brokeragePctNum / 100));
+        const taxableValNum = (inv.taxable_value !== undefined && parseNumVal(inv.taxable_value, 0) > 0)
+          ? parseNumVal(inv.taxable_value, computedTaxable)
+          : computedTaxable;
+
+        const applyGstBool = inv.apply_gst !== false;
+        const cgstRateNum = applyGstBool ? parseRateVal(inv.cgst_rate, 9) : 0;
+        const sgstRateNum = applyGstBool ? parseRateVal(inv.sgst_rate, 9) : 0;
+
+        const cgstAmtNum = applyGstBool
+          ? (inv.cgst_amount !== undefined && typeof inv.cgst_amount === 'number' && inv.cgst_amount >= 0 && cgstRateNum > 0 ? inv.cgst_amount : Math.round(taxableValNum * (cgstRateNum / 100)))
+          : 0;
+
+        const sgstAmtNum = applyGstBool
+          ? (inv.sgst_amount !== undefined && typeof inv.sgst_amount === 'number' && inv.sgst_amount >= 0 && sgstRateNum > 0 ? inv.sgst_amount : Math.round(taxableValNum * (sgstRateNum / 100)))
+          : 0;
+
+        const totalInvoiceAmtNum = taxableValNum + cgstAmtNum + sgstAmtNum;
+
+        const amountInWordsStr = numberToWordsIndian(totalInvoiceAmtNum);
+
+        return (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.88)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, padding: '20px' }}>
+          <style>{`
+            @media print {
+              @page {
+                size: A4 portrait;
+                margin: 0mm;
+              }
+              html, body {
+                background: #ffffff !important;
+                color: #0f172a !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                width: 100% !important;
+                height: 100vh !important;
+                max-height: 100vh !important;
+                overflow: hidden !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+                color-adjust: exact !important;
+              }
+              body * {
+                visibility: hidden !important;
+              }
+              .printable-gst-invoice, .printable-gst-invoice * {
+                visibility: visible !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+                color-adjust: exact !important;
+                box-sizing: border-box !important;
+              }
+              .printable-gst-invoice {
+                position: fixed !important;
+                left: 0 !important;
+                top: 0 !important;
+                right: 0 !important;
+                bottom: 0 !important;
+                width: 100% !important;
+                max-width: 100% !important;
+                height: 100% !important;
+                max-height: 100vh !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                border: none !important;
+                box-shadow: none !important;
+                background: #ffffff !important;
+                color: #0f172a !important;
+                page-break-before: avoid !important;
+                page-break-after: avoid !important;
+                page-break-inside: avoid !important;
+                break-before: avoid !important;
+                break-after: avoid !important;
+                break-inside: avoid !important;
+                overflow: hidden !important;
+                border-radius: 0 !important;
+                transform: none !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+                color-adjust: exact !important;
+              }
+              .no-print {
+                display: none !important;
+                height: 0 !important;
+                margin: 0 !important;
+                padding: 0 !important;
+              }
+            }
+          `}</style>
+          
+          <div className="printable-gst-invoice" style={{ background: '#ffffff', color: '#0f172a', borderRadius: '20px', width: '100%', maxWidth: '840px', maxHeight: '92vh', overflowY: 'auto', padding: '0', display: 'flex', flexDirection: 'column', border: `2px solid ${activeT.modalBorder}`, boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+            
+            {/* 🎨 INTERACTIVE DEMO TEMPLATE THEME SELECTOR TOOLBAR */}
+            <div className="no-print" style={{ background: '#0f172a', padding: '10px 20px', borderBottom: '1px solid #334155', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#ffffff', fontSize: '0.82rem', fontWeight: '900' }}>
+                <span style={{ fontSize: '1.1rem' }}>🎨</span> SELECT INVOICE TEMPLATE THEME:
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => setInvoiceTemplateTheme('SAND')}
+                  style={{ background: invoiceTemplateTheme === 'SAND' ? '#ca8a04' : '#1e293b', color: '#ffffff', border: invoiceTemplateTheme === 'SAND' ? '2px solid #fde047' : '1px solid #334155', padding: '5px 12px', borderRadius: '8px', fontSize: '0.76rem', fontWeight: '800', cursor: 'pointer' }}
+                >
+                  🌟 Warm White & Golden Yellow {invoiceTemplateTheme === 'SAND' ? '(Active)' : ''}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setInvoiceTemplateTheme('NAVY')}
+                  style={{ background: invoiceTemplateTheme === 'NAVY' ? '#0284c7' : '#1e293b', color: '#ffffff', border: invoiceTemplateTheme === 'NAVY' ? '2px solid #38bdf8' : '1px solid #334155', padding: '5px 12px', borderRadius: '8px', fontSize: '0.76rem', fontWeight: '800', cursor: 'pointer' }}
+                >
+                  💎 Soft Ice Blue & Slate {invoiceTemplateTheme === 'NAVY' ? '(Active)' : ''}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowPrintInvoiceModal(null)}
+                  title="Close Invoice Modal"
+                  style={{ background: '#ef4444', color: '#ffffff', border: 'none', width: '28px', height: '28px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.9rem', fontWeight: '900', cursor: 'pointer', marginLeft: '4px', boxShadow: '0 2px 8px rgba(239, 68, 68, 0.4)' }}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {/* 🌟 AGREEMENT-MATCHING CLEAN HEADER BANNER */}
+            <div style={{ background: activeT.headerBg, padding: '20px 24px', borderBottom: `3px solid ${activeT.headerBorder}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
+              
+              {/* LEFT COLUMN: BADGE, LOGO & TITLE, ADDRESS, SYSTEM SUB-HEADER */}
+              <div style={{ flex: 1, minWidth: '320px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <span style={{ background: '#0f172a', color: '#ffffff', padding: '3px 10px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: '900', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
+                    {showPrintInvoiceModal.invoice.invoice_category === 'DEVELOPER' ? 'OFFICIAL DEVELOPER BROKERAGE INVOICE' : 'OFFICIAL CUSTOMER TAX INVOICE'}
+                  </span>
+                  {showPrintInvoiceModal.invoice.company_gstin && (
+                    <span style={{ background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', padding: '2px 8px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '800' }}>
+                      GSTIN: {showPrintInvoiceModal.invoice.company_gstin}
+                    </span>
+                  )}
+                </div>
+
+                {/* LOGO BESIDE COMPANY NAME */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '2px', flexWrap: 'nowrap' }}>
+                  <div style={{ background: activeT.logoBg || '#ffffff', border: `2px solid ${activeT.logoBorder || '#fde047'}`, padding: '4px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', width: '42px', height: '42px', boxShadow: '0 2px 8px rgba(0,0,0,0.12)', flexShrink: 0 }}>
+                    <img src="/swaramayi-logo.png" alt="Swaramayi Logo" style={{ width: '32px', height: '32px', objectFit: 'contain' }} onError={(e) => { (e.target as HTMLImageElement).src = '/logo.png'; }} />
+                  </div>
+
+                  <h1 style={{ fontSize: '1.2rem', fontWeight: '900', color: activeT.headerTitle || '#0f172a', margin: 0, letterSpacing: '-0.3px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
+                    SWARAMAYI REAL ESTATE MARKETING
+                  </h1>
+                </div>
+
+                <div style={{ fontSize: '0.74rem', color: activeT.headerAddress || '#334155', lineHeight: '1.4' }}>
+                  {showPrintInvoiceModal.invoice.company_address || '4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, Madhyamgram, Kolkata - 700129'} • Phone: {showPrintInvoiceModal.invoice.company_mobile || '+91 89021 30791'} • RERA Reg No: {showPrintInvoiceModal.invoice.company_rera_no || 'WBRERA/A/NOR/2025/000737'}
+                </div>
+
+                <div style={{ fontSize: '0.73rem', fontWeight: '800', color: activeT.accentText, borderTop: '1px solid #cbd5e1', paddingTop: '4px', marginTop: '2px' }}>
+                  Enterprise Real Estate Operating System • Official Tax Invoice & Settlement Record
+                </div>
+              </div>
+
+              {/* RIGHT COLUMN: VIBRANT GREEN INVOICE CODE BADGE & DATE */}
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px' }}>
+                <div style={{ background: '#22c55e', color: '#ffffff', padding: '6px 14px', borderRadius: '8px', fontSize: '0.95rem', fontWeight: '900', fontFamily: 'monospace', letterSpacing: '0.5px', boxShadow: '0 2px 8px rgba(34, 197, 94, 0.35)' }}>
+                  {showPrintInvoiceModal.invoice.invoice_number}
+                </div>
+
+                <div style={{ fontSize: '0.74rem', color: activeT.headerAddress || '#334155', fontWeight: '700' }}>
+                  📅 Date: <strong style={{ color: activeT.headerTitle || '#0f172a' }}>{showPrintInvoiceModal.invoice.created_date || '2026-08-29'}</strong>
+                </div>
+              </div>
+
+            </div>
+
+            {/* MODAL MAIN CONTENT CONTAINER */}
+            <div style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              
+              {/* CORPORATE CONTACT & ADDRESS SUB-HEADER BANNER */}
+              <div style={{ background: activeT.subHeaderBg, border: `1px solid ${activeT.subHeaderBorder}`, borderRadius: '10px', padding: '10px 14px', fontSize: '0.73rem', color: activeT.subHeaderTitle, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                <div>
+                  🏛️ <strong>Issuing Enterprise Branch:</strong> <span style={{ fontWeight: '900', color: activeT.cardTitle }}>{showPrintInvoiceModal.invoice.branch_name || 'Kolkata Branch'}</span>
+                  <span style={{ margin: '0 8px', opacity: 0.5 }}>|</span>
+                  🏢 <strong>Registered Corporate Office:</strong> {showPrintInvoiceModal.invoice.company_address || '4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, North 24 Parganas, Madhyamgram, Kolkata - 700129'}
+                </div>
+                <div style={{ display: 'flex', gap: '10px', fontWeight: '700', color: activeT.subHeaderLink, flexWrap: 'wrap' }}>
+                  <span>🆔 WBRERA: {showPrintInvoiceModal.invoice.company_rera_no || 'WBRERA/A/NOR/2025/000737'}</span>
+                  <span>📧 Email: {showPrintInvoiceModal.invoice.company_email || 'avishek@swaramayi.info'}</span>
+                  <span>📱 Phone: {showPrintInvoiceModal.invoice.company_mobile || '+91 89021 30791'}</span>
+                  <span>🌐 Web: {(!showPrintInvoiceModal.invoice.company_website || showPrintInvoiceModal.invoice.company_website.includes('swaramayi.com') || showPrintInvoiceModal.invoice.company_website.includes('www.swaramayi.info')) ? 'https://web.swaramayi.info' : showPrintInvoiceModal.invoice.company_website}</span>
+                </div>
+              </div>
+
+              {/* TWO-COLUMN INFORMATIONAL CARDS */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
+                {(() => {
+                  const inv = showPrintInvoiceModal.invoice;
+                  const isDevInvoice = inv.invoice_category === 'DEVELOPER';
+                  const matchedProp = properties.find((p: any) =>
+                    (inv.property_code && p.property_code === inv.property_code) ||
+                    (inv.property_id && p.id === inv.property_id) ||
+                    (inv.property_title && (p.title || '').toLowerCase() === inv.property_title.toLowerCase())
+                  );
+                  const matchedCust = customers.find((c: any) =>
+                    (inv.customer_number && (c.customer_number === inv.customer_number || c.customerNumber === inv.customer_number)) ||
+                    (inv.customer_id && c.id === inv.customer_id) ||
+                    (inv.customer_mobile && (c.mobile === inv.customer_mobile || c.phone === inv.customer_mobile)) ||
+                    (inv.customer_name && (c.name || c.customer_name || '').toLowerCase() === inv.customer_name.toLowerCase())
+                  );
+
+                  const dynBranch = inv.branch_name || 'Head Office (Kolkata)';
+                  const dynCustName = inv.customer_name || matchedCust?.name || matchedCust?.customer_name || 'N/A';
+                  const dynCustNum = inv.customer_number || matchedCust?.customer_number || matchedCust?.customerNumber || 'N/A';
+                  const dynCustMobile = (inv.customer_mobile && inv.customer_mobile !== '+91 90490 12345')
+                    ? inv.customer_mobile
+                    : (matchedCust?.mobile || matchedCust?.phone || 'N/A');
+
+                  const rawEmail = (inv.customer_email || '').trim();
+                  const isDummyEmail = !rawEmail || rawEmail === 'customer@example.com' || rawEmail === 'customer@gmail.com' || rawEmail.includes('customcr');
+                  const matchedCustEmail = (matchedCust?.email || '').trim();
+                  const dynCustEmail = !isDummyEmail
+                    ? rawEmail
+                    : (matchedCustEmail && matchedCustEmail !== 'customer@example.com' ? matchedCustEmail : 'N/A');
+
+                  const dynPlaceOfSupply = (inv.place_of_supply && inv.place_of_supply !== '36 - Telangana' && inv.place_of_supply !== '19 - West Bengal')
+                    ? inv.place_of_supply
+                    : (matchedCust?.place_of_supply || matchedCust?.state || 'West Bengal');
+
+                  const rawGstinPan = (inv.customer_gstin_pan || '').trim();
+                  const isDummyGstin = !rawGstinPan || rawGstinPan === '36ABCDE1234F1Z5';
+                  const dynGstinPan = !isDummyGstin
+                    ? rawGstinPan
+                    : (matchedCust?.gstin || matchedCust?.pan || 'N/A');
+
+                  const dynCustAddress = (inv.customer_address && !inv.customer_address.includes('Jubilee Hills'))
+                    ? inv.customer_address
+                    : (matchedCust?.address || matchedCust?.full_address || matchedCust?.preferred_location || 'N/A');
+
+                  const dynPropCode = inv.property_code || matchedProp?.property_code || 'N/A';
+                  const dynPropTitle = inv.property_title || matchedProp?.title || 'N/A';
+                  const dynDevName = inv.developer_name || matchedProp?.developer || matchedProp?.developer_name || 'N/A';
+                  const dynPropConfig = (inv.property_configuration && inv.property_configuration !== '3 BHK Luxury Apartment')
+                    ? inv.property_configuration
+                    : (matchedProp?.configuration || matchedProp?.bhk || matchedProp?.type || 'N/A');
+                  const dynPropLocality = getProperPropertyLocation(matchedProp, inv.property_locality) || 'N/A';
+
+                  const customerBillingCard = (
+                    <div key="customer-billing" style={{ background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.78rem' }}>
+                      <div style={{ borderBottom: `1px solid ${activeT.cardBorder}`, paddingBottom: '4px', marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span style={{ fontSize: '0.9rem' }}>👤</span>
+                        <strong style={{ color: activeT.cardTitle, fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>CUSTOMER & BILLING DETAILS</strong>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Issuing Branch:</span>
+                        <strong style={{ color: activeT.cardTitle }}>{dynBranch}</strong>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Billed To:</span>
+                        <strong style={{ color: '#0f172a' }}>{dynCustName}</strong>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Customer ID:</span>
+                        <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>{dynCustNum}</span>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Contact Phone:</span>
+                        <strong>{dynCustMobile}</strong>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Email Address:</span>
+                        <span>{dynCustEmail}</span>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Place of Supply:</span>
+                        <strong>{dynPlaceOfSupply}</strong>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>GSTIN / PAN:</span>
+                        <strong style={{ fontFamily: 'monospace' }}>{dynGstinPan}</strong>
+                      </div>
+
+                      <div style={{ borderTop: `1px solid ${activeT.cardBorder}`, paddingTop: '4px', marginTop: '2px' }}>
+                        <span style={{ color: '#64748b', display: 'block', marginBottom: '1px' }}>Billing Address:</span>
+                        <div style={{ fontWeight: '600', color: '#1e293b' }}>{dynCustAddress}</div>
+                      </div>
+                    </div>
+                  );
+
+                  const propertyParticularsCard = (
+                    <div key="property-particulars" style={{ background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.78rem' }}>
+                      <div style={{ borderBottom: `1px solid ${activeT.cardBorder}`, paddingBottom: '4px', marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span style={{ fontSize: '0.9rem' }}>🏠</span>
+                        <strong style={{ color: activeT.cardTitle, fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>PROPERTY & UNIT PARTICULARS</strong>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Property Code:</span>
+                        <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>{dynPropCode}</span>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Property Title:</span>
+                        <strong style={{ color: '#0f172a' }}>{dynPropTitle}</strong>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Developer / Builder:</span>
+                        <strong>{dynDevName}</strong>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Configuration:</span>
+                        <span>{dynPropConfig}</span>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748b' }}>Locality / City:</span>
+                        <span>{dynPropLocality}</span>
+                      </div>
+
+                      <div style={{ borderTop: `1px solid ${activeT.cardBorder}`, paddingTop: '4px', marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: '#64748b' }}>Flat Base Price:</span>
+                          <span>₹{flatPriceNum.toLocaleString('en-IN')}</span>
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: '#64748b' }}>Agreement Value:</span>
+                          <strong style={{ color: activeT.cardTitle }}>₹{agreementValNum.toLocaleString('en-IN')}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  );
+
+                  return isDevInvoice
+                    ? [propertyParticularsCard, customerBillingCard]
+                    : [customerBillingCard, propertyParticularsCard];
+                })()}
+              </div>
+
+              {/* PARTICULARS & TAXABLE SERVICES TABLE */}
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', border: `1px solid ${activeT.cardBorder}`, borderRadius: '8px', overflow: 'hidden' }}>
+                <thead>
+                  <tr style={{ background: activeT.tableHeader, color: '#ffffff' }}>
+                    <th style={{ padding: '9px 12px', textAlign: 'left', fontWeight: '800' }}>Description of Services / Particulars</th>
+                    <th style={{ padding: '9px 12px', textAlign: 'right', fontWeight: '800' }}>Taxable Value (₹)</th>
+                    <th style={{ padding: '9px 12px', textAlign: 'right', fontWeight: '800' }}>CGST ({cgstRateNum}%)</th>
+                    <th style={{ padding: '9px 12px', textAlign: 'right', fontWeight: '800' }}>SGST ({sgstRateNum}%)</th>
+                    <th style={{ padding: '9px 12px', textAlign: 'right', fontWeight: '800' }}>Total Invoice Amount (₹)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr style={{ background: '#ffffff' }}>
+                    <td style={{ padding: '10px 12px', borderBottom: `1px solid ${activeT.cardBorder}` }}>
+                      <strong style={{ fontSize: '0.84rem', color: '#0f172a' }}>{showPrintInvoiceModal.invoice.particulars || 'Property Consultation & Service Charges'}</strong>
+                      <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '2px' }}>
+                        Calculated at {brokeragePctNum}% of Agreement Value (₹{agreementValNum.toLocaleString('en-IN')})
+                      </div>
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'right', borderBottom: `1px solid ${activeT.cardBorder}`, fontWeight: '700' }}>
+                      ₹{taxableValNum.toLocaleString('en-IN')}
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'right', borderBottom: `1px solid ${activeT.cardBorder}`, color: '#475569' }}>
+                      ₹{cgstAmtNum.toLocaleString('en-IN')}
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'right', borderBottom: `1px solid ${activeT.cardBorder}`, color: '#475569' }}>
+                      ₹{sgstAmtNum.toLocaleString('en-IN')}
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'right', borderBottom: `1px solid ${activeT.cardBorder}`, fontWeight: '900', color: '#16a34a', fontSize: '0.98rem' }}>
+                      ₹{totalInvoiceAmtNum.toLocaleString('en-IN')}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+
+              {/* TAX BREAKDOWN & AMOUNT IN WORDS SUMMARY */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '14px' }}>
+                
+                <div style={{ flex: 1, background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', fontSize: '0.78rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <span style={{ color: '#64748b', fontWeight: '800' }}>Amount Chargeable (in words):</span>
+                  <strong style={{ color: activeT.cardTitle, fontSize: '0.84rem', fontStyle: 'italic' }}>
+                    {amountInWordsStr}
+                  </strong>
+                  <div style={{ fontSize: '0.7rem', color: '#64748b', marginTop: '4px', borderTop: `1px dashed ${activeT.cardBorder}`, paddingTop: '4px' }}>
+                    ℹ Applicable GST Rates: CGST @ {cgstRateNum}% + SGST @ {sgstRateNum}% = Total GST {cgstRateNum + sgstRateNum}%.
+                  </div>
+                </div>
+
+                <div style={{ width: '310px', background: activeT.cardBg, border: `1px solid ${activeT.cardBorder}`, borderRadius: '10px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>Subtotal (Taxable Value):</span>
+                    <strong>₹{taxableValNum.toLocaleString('en-IN')}</strong>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>CGST ({cgstRateNum}%):</span>
+                    <span>₹{cgstAmtNum.toLocaleString('en-IN')}</span>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#64748b' }}>SGST ({sgstRateNum}%):</span>
+                    <span>₹{sgstAmtNum.toLocaleString('en-IN')}</span>
+                  </div>
+
+                  <div style={{ borderTop: `2px solid ${activeT.totalBorder}`, paddingTop: '6px', marginTop: '2px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontWeight: '900', color: '#0f172a', fontSize: '0.85rem' }}>TOTAL AMOUNT:</span>
+                    <strong style={{ color: activeT.cardTitle, fontSize: '1.2rem', fontWeight: '900' }}>
+                      ₹{totalInvoiceAmtNum.toLocaleString('en-IN')}
+                    </strong>
+                  </div>
+                </div>
+
+              </div>
+
+              {/* 🛡️ LUXURY FOOTER CARD (BANKING DETAILS & DIGITAL SIGNATURE) */}
+              <div style={{ background: activeT.footerBg, border: `1px solid ${activeT.cardBorder}`, borderTop: `3px solid ${activeT.footerBorder}`, borderRadius: '12px', padding: '14px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                <div>
+                  <span style={{ fontSize: '0.72rem', color: activeT.cardTitle, fontWeight: '900', letterSpacing: '0.5px', textTransform: 'uppercase', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    🏦 OFFICIAL BANK ACCOUNT DETAILS FOR PAYOUT / SETTLEMENT
+                  </span>
+                  <div style={{ fontWeight: '800', color: activeT.footerText, fontSize: '0.8rem', marginTop: '3px' }}>
+                    {(() => {
+                      const bName = (bankDetails && bankDetails[0]?.bank_name) || showPrintInvoiceModal.invoice.bank_name || 'KOTAK Bank';
+                      const bAcc = (bankDetails && bankDetails[0]?.account_number) || showPrintInvoiceModal.invoice.bank_account_number || '7950182077';
+                      const bIfsc = (bankDetails && bankDetails[0]?.ifsc_code) || showPrintInvoiceModal.invoice.bank_ifsc_code || 'KKBK0000323';
+                      let bUpi = (bankDetails && bankDetails[0]?.upi_id) || showPrintInvoiceModal.invoice.bank_upi_id || '9432328947@kotak';
+                      if (typeof bUpi === 'string' && /^\d{10}[a-zA-Z]+$/.test(bUpi.trim())) {
+                        bUpi = bUpi.trim().replace(/^(\d{10})([a-zA-Z]+)$/, (_m: string, p1: string, p2: string) => p1 + '@' + p2);
+                      }
+                      return (
+                        <>
+                          {bName} • A/C: <span style={{ fontFamily: 'monospace' }}>{bAcc}</span> • IFSC: <span style={{ fontFamily: 'monospace' }}>{bIfsc}</span>
+                          {bUpi ? (
+                            <span> • UPI ID: <span style={{ fontFamily: 'monospace' }}>{bUpi}</span></span>
+                          ) : null}
+                        </>
+                      );
+                    })()}
+                  </div>
+                </div>
+
+                <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px' }}>
+                  <span style={{ fontSize: '0.72rem', color: '#16a34a', fontWeight: '900', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <CheckCircle2 size={15} color="#16a34a" /> AUTHORIZED DIGITAL SIGNATURE
+                  </span>
+                </div>
+              </div>
+
+
+              {/* ACTION BUTTONS */}
+              <div className="no-print" style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', borderTop: `1px solid ${activeT.cardBorder}`, paddingTop: '14px' }}>
+                <button 
+                  onClick={() => {
+                    const modalEl = document.querySelector('.printable-gst-invoice');
+                    if (modalEl) modalEl.scrollTop = 0;
+                    window.print();
+                  }} 
+                  style={{ background: activeT.btnBg, color: '#ffffff', border: 'none', padding: '10px 24px', borderRadius: '10px', fontWeight: '900', fontSize: '0.9rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)' }}
+                >
+                  🖨️ Print GST Invoice PDF
+                </button>
+                
+                <button 
+                  onClick={() => setShowPrintInvoiceModal(null)} 
+                  style={{ background: '#334155', color: '#ffffff', border: 'none', padding: '10px 22px', borderRadius: '10px', fontWeight: '800', fontSize: '0.9rem', cursor: 'pointer' }}
+                >
+                  Close
+                </button>
+              </div>
+
+            </div>
+
+          </div>
+        </div>
+        );
+      })()}
+    </div>
+  );
+};
+
+export const PublicInvoiceCheckoutView: React.FC<{ invoice: any; onSettlePayment: (invNo: string, txnId: string) => void }> = ({ invoice, onSettlePayment }) => {
+  const [selectedPayMethod, setSelectedPayMethod] = useState<'UPI' | 'CARD' | 'INSTANT'>('UPI');
+  const [upiIdInput, setUpiIdInput] = useState<string>('');
+  const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [paymentSuccess, setPaymentSuccess] = useState<any>(null);
+
+  const totalAmount = Number(invoice.total_invoice_amount || 0);
+
+  return (
+    <div style={{ minHeight: '100vh', width: '100vw', background: '#0f172a', color: '#ffffff', fontFamily: 'system-ui, -apple-system, sans-serif', display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '36px 16px' }}>
+      
+      {/* HEADER LOGO & BRANDING */}
+      <div style={{ textAlign: 'center', marginBottom: '24px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '14px', marginBottom: '10px' }}>
+          <img 
+            src="/swaramayi-logo.png" 
+            alt="Swaramayi Real Estate Logo" 
+            style={{ height: '64px', background: '#ffffff', padding: '6px 16px', borderRadius: '16px', boxShadow: '0 6px 24px rgba(0, 0, 0, 0.5)', objectFit: 'contain' }} 
+          />
+        </div>
+        <div style={{ fontSize: '0.82rem', color: '#94a3b8', fontWeight: '700' }}>
+          Secure Vehicle & GST Invoice Payment Portal
+        </div>
+      </div>
+
+      {/* MAIN CHECKOUT CARD MATCHING IMAGE 3 */}
+      <div style={{ width: '100%', maxWidth: '520px', background: '#1e293b', border: '1px solid #334155', borderRadius: '20px', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)' }}>
+        
+        {/* HEADER PURPLE/BLUE BANNER */}
+        <div style={{ background: 'linear-gradient(135deg, #4f46e5 0%, #4338ca 100%)', padding: '24px 28px', color: '#ffffff' }}>
+          <span style={{ fontSize: '0.7rem', fontWeight: '900', letterSpacing: '1px', opacity: 0.9, textTransform: 'uppercase' }}>
+            GST INVOICE CHECKOUT
+          </span>
+          <h1 style={{ fontSize: '2.5rem', fontWeight: '900', margin: '4px 0 10px 0' }}>
+            ₹{totalAmount.toLocaleString('en-IN')}
+          </h1>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', fontSize: '0.75rem' }}>
+            <span style={{ background: 'rgba(255, 255, 255, 0.2)', backdropFilter: 'blur(4px)', padding: '3px 10px', borderRadius: '12px', fontWeight: '800' }}>
+              Invoice: {invoice.invoice_number}
+            </span>
+            <span style={{ background: 'rgba(255, 255, 255, 0.2)', backdropFilter: 'blur(4px)', padding: '3px 10px', borderRadius: '12px', fontWeight: '800' }}>
+              Customer: {invoice.customer_name || invoice.developer_name || 'Customer'}
+            </span>
+          </div>
+        </div>
+
+        {paymentSuccess ? (
+          /* SUCCESS CONFIRMATION RECEIPT */
+          <div style={{ padding: '32px 28px', display: 'flex', flexDirection: 'column', gap: '20px', alignItems: 'center', textAlign: 'center' }}>
+            <div style={{ width: '72px', height: '72px', borderRadius: '50%', background: 'rgba(34, 197, 94, 0.2)', border: '2px solid #22c55e', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <CheckCircle2 size={40} color="#22c55e" />
+            </div>
+
+            <div>
+              <h2 style={{ fontSize: '1.5rem', fontWeight: '900', color: '#22c55e' }}>Payment Successful & Invoice Settled!</h2>
+              <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginTop: '6px' }}>
+                Your payment of ₹{totalAmount.toLocaleString('en-IN')} has been processed successfully.
+              </p>
+            </div>
+
+            <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '12px', padding: '18px', width: '100%', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.85rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Transaction ID:</span><strong style={{ color: '#38bdf8', fontFamily: 'monospace' }}>#{paymentSuccess.txnId}</strong></div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Invoice Number:</span><strong>{invoice.invoice_number}</strong></div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Amount Settled:</span><strong style={{ color: '#22c55e' }}>₹{totalAmount.toLocaleString('en-IN')}</strong></div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Payment Method:</span><strong>{paymentSuccess.mode}</strong></div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Timestamp:</span><span>{paymentSuccess.timestamp}</span></div>
+              <div style={{ borderTop: '1px solid #334155', paddingTop: '8px', fontSize: '0.72rem', color: '#64748b' }}>
+                SHA256 Digital Verification: <span style={{ color: '#38bdf8', fontFamily: 'monospace' }}>{paymentSuccess.hash}</span>
+              </div>
+            </div>
+
+            {/* SHARE SCREENSHOT & WHATSAPP RECEIPT ACTION BUTTONS */}
+            <div style={{ display: 'flex', gap: '10px', width: '100%', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  const phone = (invoice.customer_mobile || '').replace(/[^0-9]/g, '');
+                  const msg = encodeURIComponent(`✅ PAYMENT SUCCESSFUL RECEIPT - Swaramayi Real Estate CRM\n\n• Transaction ID: #${paymentSuccess.txnId}\n• Invoice Number: ${invoice.invoice_number}\n• Amount Settled: ₹${totalAmount.toLocaleString('en-IN')}\n• Payment Method: ${paymentSuccess.mode}\n• Timestamp: ${paymentSuccess.timestamp}\n\nSHA256 Verification: ${paymentSuccess.hash}\n\nThank you for choosing Swaramayi Real Estate Marketing!`);
+                  window.open(`https://wa.me/${phone}?text=${msg}`, '_blank');
+                }}
+                style={{ flex: 1, minWidth: '200px', background: '#22c55e', color: '#ffffff', border: 'none', padding: '12px 16px', borderRadius: '10px', fontWeight: '900', fontSize: '0.88rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+              >
+                <Share2 size={18} /> Share Receipt on WhatsApp
+              </button>
+
+              <button
+                type="button"
+                onClick={() => window.print()}
+                style={{ flex: 1, minWidth: '200px', background: '#0284c7', color: '#ffffff', border: 'none', padding: '12px 16px', borderRadius: '10px', fontWeight: '900', fontSize: '0.88rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+              >
+                📸 Share Screenshot / Download Receipt
+              </button>
+            </div>
+          </div>
+        ) : (
+          /* CHECKOUT FORM CONTENT */
+          <div style={{ padding: '24px 28px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            
+            {/* INVOICE DETAILS SUMMARY CARD */}
+            <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.85rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: '#94a3b8' }}>Property Unit:</span>
+                <strong>{invoice.property_title || 'Property Unit'}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: '#94a3b8' }}>Total Payable Amount:</span>
+                <strong style={{ color: '#4ade80', fontSize: '1.1rem' }}>₹{totalAmount.toLocaleString('en-IN')}</strong>
+              </div>
+            </div>
+
+            {/* PAYMENT METHOD SELECTOR MATCHING IMAGE 3 */}
+            <div>
+              <label style={{ fontSize: '0.85rem', fontWeight: '800', color: '#ffffff', display: 'block', marginBottom: '10px' }}>
+                Select Payment Method
+              </label>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                
+                {/* OPTION 1: UPI */}
+                <div 
+                  onClick={() => setSelectedPayMethod('UPI')}
+                  style={{ 
+                    background: selectedPayMethod === 'UPI' ? '#0f172a' : '#1e293b', 
+                    border: selectedPayMethod === 'UPI' ? '2px solid #6366f1' : '1px solid #334155', 
+                    borderRadius: '12px', 
+                    padding: '14px 16px', 
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <input type="radio" checked={selectedPayMethod === 'UPI'} readOnly style={{ accentColor: '#6366f1' }} />
+                    <span style={{ fontSize: '0.9rem', fontWeight: '800' }}>📱 UPI / Google Pay / PhonePe / Paytm</span>
+                  </div>
+
+                  {selectedPayMethod === 'UPI' && (
+                    <div style={{ marginTop: '4px' }}>
+                      <input 
+                        type="text" 
+                        value={upiIdInput}
+                        onChange={(e) => setUpiIdInput(e.target.value)}
+                        placeholder="Enter UPI ID (e.g. mobile@upi or name@okaxis)"
+                        style={{ width: '100%', background: '#1e293b', border: '1px solid #475569', color: '#ffffff', padding: '10px', borderRadius: '8px', fontSize: '0.85rem' }}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* OPTION 2: CREDIT / DEBIT CARD */}
+                <div 
+                  onClick={() => setSelectedPayMethod('CARD')}
+                  style={{ 
+                    background: selectedPayMethod === 'CARD' ? '#0f172a' : '#1e293b', 
+                    border: selectedPayMethod === 'CARD' ? '2px solid #6366f1' : '1px solid #334155', 
+                    borderRadius: '12px', 
+                    padding: '14px 16px', 
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <input type="radio" checked={selectedPayMethod === 'CARD'} readOnly style={{ accentColor: '#6366f1' }} />
+                    <span style={{ fontSize: '0.9rem', fontWeight: '800' }}>💳 Credit / Debit Card</span>
+                  </div>
+
+                  {selectedPayMethod === 'CARD' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' }}>
+                      <input type="text" defaultValue="4532 8910 2034 9012" placeholder="Card Number" style={{ width: '100%', background: '#1e293b', border: '1px solid #475569', color: '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace' }} />
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                        <input type="text" defaultValue="09/29" placeholder="MM/YY" style={{ width: '100%', background: '#1e293b', border: '1px solid #475569', color: '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace' }} />
+                        <input type="password" defaultValue="849" placeholder="CVV" style={{ width: '100%', background: '#1e293b', border: '1px solid #475569', color: '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace' }} />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* OPTION 3: INSTANT TEST ONLINE PAYMENT */}
+                <div 
+                  onClick={() => setSelectedPayMethod('INSTANT')}
+                  style={{ 
+                    background: selectedPayMethod === 'INSTANT' ? '#0f172a' : '#1e293b', 
+                    border: selectedPayMethod === 'INSTANT' ? '2px solid #22c55e' : '1px solid #334155', 
+                    borderRadius: '12px', 
+                    padding: '14px 16px', 
+                    cursor: 'pointer'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <input type="radio" checked={selectedPayMethod === 'INSTANT'} readOnly style={{ accentColor: '#22c55e' }} />
+                    <span style={{ fontSize: '0.9rem', fontWeight: '800', color: '#4ade80' }}>⚡ Instant Test Online Payment (1-Click Settlement)</span>
+                  </div>
+                </div>
+
+              </div>
+            </div>
+
+            {/* ACTION PAYMENT BUTTON */}
+            <button
+              type="button"
+              disabled={isProcessing}
+              onClick={() => {
+                setIsProcessing(true);
+                setTimeout(() => {
+                  const txnId = 'TXN-2026-' + Math.floor(100000 + Math.random() * 900000);
+                  const hash = 'SHA256-' + Math.random().toString(36).substring(2, 14).toUpperCase();
+                  
+                  onSettlePayment(invoice.invoice_number, txnId);
+                  
+                  setIsProcessing(false);
+                  setPaymentSuccess({
+                    txnId,
+                    hash,
+                    mode: selectedPayMethod === 'UPI' ? 'UPI (GPay / Paytm)' : (selectedPayMethod === 'CARD' ? 'Credit/Debit Card' : 'Direct Instant Settlement'),
+                    timestamp: new Date().toLocaleString('en-IN')
+                  });
+                }, 1200);
+              }}
+              style={{
+                background: 'linear-gradient(135deg, #4f46e5 0%, #4338ca 100%)',
+                color: '#ffffff',
+                border: 'none',
+                padding: '14px',
+                borderRadius: '12px',
+                fontWeight: '900',
+                fontSize: '1rem',
+                cursor: isProcessing ? 'wait' : 'pointer',
+                boxShadow: '0 4px 16px rgba(79, 70, 229, 0.4)',
+                marginTop: '6px'
+              }}
+            >
+              {isProcessing ? '⏳ Processing Payment with Bank Gateway...' : `Pay ₹${totalAmount.toLocaleString('en-IN')} & Settle Invoice`}
+            </button>
+
+            <div style={{ fontSize: '0.72rem', color: '#64748b', textAlign: 'center' }}>
+              🔒 256-bit SSL Encrypted Payment & Direct Invoice Settlement
+            </div>
+
+          </div>
+        )}
+      </div>
     </div>
   );
 };

@@ -8,6 +8,27 @@ import { getCustomerUsedPropertyCodes } from './MatchingManagementView';
 import { LocationAutocompleteInput } from './LocationAutocompleteInput';
 import { reserveNextCodeFromBackend } from '../utils/sequenceService';
 
+export const exportSourcingCSVData = (
+  sourcingRequests: any[],
+  downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => void
+) => {
+  const rows = (sourcingRequests || []).map((s: any) => ({
+    'Sourcing Request ID': s.sourcingId || s.id || s.requestId || '',
+    'Linked Matching ID': s.matchingId || '',
+    'Customer Tracking ID': s.customerNumber || s.customerId || '',
+    'Customer Name': s.customerName || s.client_name || '',
+    'Customer Mobile': s.mobile || s.phone || '',
+    'Required BHK': s.configuration || s.bhk || '',
+    'Target Locality': s.preferredArea || s.locality || '',
+    'Budget Range': s.budget || '',
+    'Sourcing Status': s.status || 'OPEN',
+    'Assigned Sourcing Manager': s.assignedManager || s.assignedExecutive || '',
+    'Sourcing Notes / Remarks': s.notes || s.remarks || '',
+    'Created Date': s.createdAt || s.created_at || ''
+  }));
+  downloadFormattedCSV(rows, 'Property_Sourcing_Export');
+};
+
 interface PropertySourcingRequestsViewProps {
   isLight: boolean;
   windowWidth: number;

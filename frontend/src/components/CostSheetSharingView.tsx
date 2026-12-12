@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useState, useMemo } from 'react';
 import { Share2, Plus, Trash2, Printer, Search, Eye, Clock, Calendar, CheckCircle2, MessageSquare, AlertCircle, X, LayoutGrid, List } from 'lucide-react';
 import { getCustomerUsedPropertyCodes } from './MatchingManagementView';
+import { computeTotalBaseWithOtherCharges } from './ProjectManagementView';
+import { previewNextCode } from '../utils/sequenceService';
 
 interface CostSheetSharingViewProps {
   currentRole?: string;
@@ -394,9 +396,43 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
   });
 
   const localCostSheetFollowups = React.useMemo(() => {
-    return (followups || []).filter((f: any) =>
-      f && (f.followup_category === 'COST_SHEET' || (!f.followup_category && String(f.id || '').startsWith('FOL-CS-')))
-    );
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+    const getDateBucket = (dateStr: string) => {
+      if (!dateStr) return 3;
+      if (dateStr === todayStr) return 0; // Current date on top
+      if (dateStr < todayStr) return 1;   // Overdue next
+      return 2;                           // Upcoming in ascending order
+    };
+
+    return (followups || [])
+      .filter((f: any) =>
+        f && (f.followup_category === 'COST_SHEET' || (!f.followup_category && String(f.id || '').startsWith('FOL-CS-')))
+      )
+      .slice()
+      .sort((a: any, b: any) => {
+        const aDone = String(a?.status || '').toUpperCase() === 'COMPLETED' ? 1 : 0;
+        const bDone = String(b?.status || '').toUpperCase() === 'COMPLETED' ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone;
+
+        const dateA = String(a?.followupDate || '').trim().slice(0, 10);
+        const dateB = String(b?.followupDate || '').trim().slice(0, 10);
+        const bucketA = getDateBucket(dateA);
+        const bucketB = getDateBucket(dateB);
+        if (bucketA !== bucketB) return bucketA - bucketB;
+
+        if (dateA !== dateB) {
+          // Overdue: most recent missed date first; Upcoming: soonest date first
+          return bucketA === 1 ? dateB.localeCompare(dateA) : dateA.localeCompare(dateB);
+        }
+
+        const timeA = String(a?.followupTime || '').trim();
+        const timeB = String(b?.followupTime || '').trim();
+        if (timeA !== timeB) return timeA.localeCompare(timeB);
+
+        return String(b?.createdAt || '').localeCompare(String(a?.createdAt || ''));
+      });
   }, [followups]);
 
   const saveCostSheetFollowups = (newList: any[], overrideAllFollowups?: any[], extraSyncPayload?: Record<string, any>) => {
@@ -701,16 +737,10 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
       if (pName.length > 2) visitCustNames.add(pName);
     });
 
-    (individualCostSheets || []).forEach((c: any) => {
-      if (!c || c.status !== 'CONVERTED_TO_VISIT') return;
-      const { custNo, mob, name } = getCustIdentity(c);
-      if (custNo) visitCustNos.add(custNo);
-      if (mob.length >= 7) visitCustMobs.add(mob);
-      if (name.length > 2) visitCustNames.add(name);
-    });
-
     const isCustomerBookedOrInVisit = (c: any) => {
-      if (c.status === 'CONVERTED_TO_VISIT') return true;
+      const { custNo: _cNo, mob: _cMob, name: _cName } = getCustIdentity(c);
+      const hasActiveVisit = (_cNo && visitCustNos.has(_cNo)) || (_cMob.length >= 7 && visitCustMobs.has(_cMob)) || (_cName.length > 2 && visitCustNames.has(_cName));
+      if (c.status === 'CONVERTED_TO_VISIT') return hasActiveVisit;
       const { custNo, mob, name } = getCustIdentity(c);
       if (custNo && visitCustNos.has(custNo)) return true;
       if (mob.length >= 7 && visitCustMobs.has(mob)) return true;
@@ -747,6 +777,21 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
     // Default 'ALL': Display active pending cost sheets, auto-shifting converted & followup ones
     return pendingCostSheets;
   }, [individualCostSheets, individualCostSheetsStatusFilter, pendingCostSheets]);
+
+  // Unique active customer count in displayedCostSheets
+  const activeCustomerCount = React.useMemo(() => {
+    const keys = new Set<string>();
+    displayedCostSheets.forEach((item: any) => {
+      const itemCustId = item.customerId || item.customerSnapshot?.customerNumber || item.customerSnapshot?.customerId || '';
+      const itemCustMob = item.customerSnapshot?.mobile || item.mobile || '';
+      const cleanMob = itemCustMob ? itemCustMob.replace(/\D/g, '') : '';
+      const name = item.customerSnapshot?.customerName || item.customerName || '';
+      const matchId = item.matchId || item.matchingId || '';
+      const customerKey = itemCustId || (cleanMob.length >= 7 ? cleanMob : '') || matchId || name || item.costSheetId;
+      if (customerKey) keys.add(customerKey);
+    });
+    return keys.size;
+  }, [displayedCostSheets]);
 
   // Customer Filter State ('ALL' or a customer identifier key)
   const [selectedCustomerFilter, setSelectedCustomerFilter] = React.useState<string>('ALL');
@@ -957,7 +1002,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
           onClick={() => setLocalCostSheetSubTab('active_cost_sheets')} 
           style={{ flex: isMobile ? '1 1 calc(50% - 4px)' : 'none', padding: isMobile ? '8px 10px' : '8px 18px', borderRadius: '8px', fontSize: isMobile ? '0.78rem' : '0.85rem', fontWeight: '800', cursor: 'pointer', background: localCostSheetSubTab === 'active_cost_sheets' ? '#0284c7' : (isLight ? '#f1f5f9' : '#1e293b'), color: localCostSheetSubTab === 'active_cost_sheets' ? '#ffffff' : (isLight ? '#475569' : '#94a3b8'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', whiteSpace: 'nowrap' }}
         >
-          📄 Active Cost Sheets ({displayedCostSheets.length})
+          👥 Active Customer ({activeCustomerCount})
         </button>
         <button 
           onClick={() => setLocalCostSheetSubTab('need_to_followup')} 
@@ -3089,5 +3134,2820 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
       )}
 
     </div>
+  );
+};
+
+// ============================================================================
+// COST SHEET FORMATTERS, HOOK & MODALS
+// ============================================================================
+const parsePct = (val: any, def: number): number => {
+  if (val === undefined || val === null || val === '') return def;
+  const n = parseFloat(String(val).replace(/[^\d.]/g, ''));
+  return isNaN(n) ? def : n;
+};
+  // Helper: Parse Indian Currency String to Integer Rupees
+export const parsePriceToNumeric = (priceStr: any): number => {
+    if (typeof priceStr === 'number') return isNaN(priceStr) ? 0 : priceStr;
+    if (!priceStr) return 0;
+    const str = String(priceStr).toLowerCase().replace(/,/g, '').trim();
+    if (str === 'n/a' || str === 'nil' || str === 'none' || str === '0' || str === '') return 0;
+    if (str.includes('crore')) {
+      const match = str.match(/[\d.]+/);
+      return match ? Math.round(parseFloat(match[0]) * 10000000) : 0;
+    }
+    if (str.includes('lakh')) {
+      const match = str.match(/[\d.]+/);
+      return match ? Math.round(parseFloat(match[0]) * 100000) : 0;
+    }
+    const cleanNum = str.replace(/[^\d.]/g, '');
+    return cleanNum ? Math.round(parseFloat(cleanNum)) : 0;
+  };
+
+  // Helper: Parse Carpet Area String to Integer Sq.Ft.
+export const parseSqftToNumeric = (sqftStr: any): number => {
+    if (typeof sqftStr === 'number') return sqftStr;
+    if (!sqftStr) return 1200;
+    const cleanNum = String(sqftStr).replace(/,/g, '').replace(/[^\d.]/g, '');
+    return cleanNum ? Math.round(parseFloat(cleanNum)) : 1200;
+  };
+
+  // Helper: Format Integer Rupees to Indian Standard Currency String
+export const formatIndianRupees = (val: number): string => {
+    if (isNaN(val) || val === null || val === undefined) return 'N/A';
+    return '₹' + Math.round(val).toLocaleString('en-IN');
+  };
+
+
+export interface UseCostSheetManagementDeps {
+  getProperties: () => any[];
+  getCustomers: () => any[];
+  setCustomers: React.Dispatch<React.SetStateAction<any[]>>;
+  getSelectedCust: () => any;
+  getUsers: () => any[];
+  getRecycledItems: () => any[];
+  getMatchingRequestsQueue: () => any[];
+  setMatchingRequestsQueue: React.Dispatch<React.SetStateAction<any[]>>;
+  getSelectedMatchingId: () => string;
+  resolveCurrentMatchingReq: (targetMatchingId?: string) => any;
+  calculatePropertyMatchScore: (customer: any, property: any) => any;
+  getSelectedPropertyIds: () => string[];
+  setSelectedPropertyIds: React.Dispatch<React.SetStateAction<string[]>>;
+  getScheduledVisits: () => any[];
+  getVisitPlans: () => any[];
+  generateNextCustomerCode: () => string;
+  getLoggedInExecutiveName: () => string;
+  syncAllToMongoDB: (overrideData?: any) => Promise<any>;
+  downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => void;
+  setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
+  setActiveTab: React.Dispatch<React.SetStateAction<string>>;
+}
+
+export const useCostSheetManagement = (deps: UseCostSheetManagementDeps) => {
+  const {
+    getProperties,
+    getCustomers,
+    setCustomers,
+    getSelectedCust,
+    getUsers,
+    getRecycledItems,
+    getMatchingRequestsQueue,
+    setMatchingRequestsQueue,
+    getSelectedMatchingId,
+    resolveCurrentMatchingReq,
+    calculatePropertyMatchScore,
+    getSelectedPropertyIds,
+    setSelectedPropertyIds,
+    getScheduledVisits,
+    getVisitPlans,
+    generateNextCustomerCode,
+    getLoggedInExecutiveName,
+    syncAllToMongoDB,
+    downloadFormattedCSV,
+    setSearchQuery,
+    setActiveTab
+  } = deps;
+
+  const [activeCostSheetShareSubTab, setActiveCostSheetShareSubTab] = useState<string>('individual_cost_sheets');
+  const [showCreateShareModal, setShowCreateShareModal] = useState(false);
+  const [costSheetShares, setCostSheetShares] = useState<any[]>([]);
+  const [individualCostSheets, setIndividualCostSheets] = useState<any[]>([]);
+  const [individualCostSheetsSearch, setIndividualCostSheetsSearch] = useState<string>('');
+  const [individualCostSheetsStatusFilter, setIndividualCostSheetsStatusFilter] = useState<string>('ALL');
+
+  const [showSingleCostSheetConfirmModal, setShowSingleCostSheetConfirmModal] = useState<{ open: boolean; property: any; matchingReq: any; calculated: any; nextId: string } | null>(null);
+  const [showDuplicateCostSheetModal, setShowDuplicateCostSheetModal] = useState<{ open: boolean; existingSheet: any; property: any } | null>(null);
+  const [showBulkCostSheetConfirmModal, setShowBulkCostSheetConfirmModal] = useState<{ open: boolean; properties: any[]; matchingReq: any } | null>(null);
+  const [showBulkCostSheetSuccessModal, setShowBulkCostSheetSuccessModal] = useState<{ open: boolean; createdSheets: any[] } | null>(null);
+  const [showViewIndividualCostSheetModal, setShowViewIndividualCostSheetModal] = useState<{ open: boolean; costSheet: any } | null>(null);
+  const [showRevisionModal, setShowRevisionModal] = useState<{
+    open: boolean;
+    costSheet: any;
+    customerName?: string;
+    customerMobile?: string;
+    customerEmail?: string;
+    revBasePrice: number;
+    revFloorRise: number;
+    revPlc: number;
+    revParking: number;
+    revClub: number;
+    revMaintenance: number;
+    revInfraLegal: number;
+    revBrokeragePct?: number;
+    revBrokerage?: number;
+    revDiscount: number;
+    revGstPct: number;
+    revStampDutyPct: number;
+    revRegPct: number;
+    revUnitNotes: string;
+    status?: string;
+    reason: string;
+  } | null>(null);
+
+  // DYNAMIC COST CALCULATION ENGINE
+  // DYNAMIC COST CALCULATION ENGINE
+  const calculateIndividualCostSheet = (prop: any, matchingReq?: any, customer?: any) => {
+    const rawPrice = prop.final_price || prop.base_price;
+    const basePriceNum = rawPrice ? parsePriceToNumeric(rawPrice) : 0;
+    const superAreaNum = parseSqftToNumeric(prop.super_builtup_area || prop.superBuiltupArea || prop.carpet_area || 1250);
+    
+    // Calculate Asking Rate per Sq.Ft dynamically from Base Asking Price and Super Built-Up Area
+    let ratePerSqftNum = (superAreaNum > 0 && basePriceNum > 0) ? Math.round(basePriceNum / superAreaNum) : 0;
+    
+    // Fallback to explicit rate if base price or super area is missing
+    if (ratePerSqftNum <= 0) {
+      const explicitRateRaw = prop.price_sqft || prop.price_per_sqft || prop.rate_per_sqft || prop.rate_per_sq_ft || prop.rate_sqft || prop.ratePerSqft || prop.asking_rate || prop.asking_rate_per_sqft;
+      if (explicitRateRaw) {
+        const parsed = typeof explicitRateRaw === 'number' ? explicitRateRaw : parseFloat(String(explicitRateRaw).replace(/,/g, '').replace(/[^\d.]/g, ''));
+        if (!isNaN(parsed) && parsed > 0) {
+          ratePerSqftNum = Math.round(parsed);
+        }
+      }
+    }
+
+    const ratePerSqftStr = ratePerSqftNum > 0 ? `₹${ratePerSqftNum.toLocaleString('en-IN')}/Sq.Ft.` : '₹0/Sq.Ft.';
+
+    const parsePct = (val: any, fallback: number) => {
+      if (typeof val === 'number') return isNaN(val) ? fallback : val;
+      if (val === null || val === undefined || val === '') return fallback;
+      const parsed = parseFloat(String(val).replace(/[^0-9.]/g, ''));
+      return isNaN(parsed) ? fallback : parsed;
+    };
+
+    const floorRiseNum = parsePriceToNumeric(prop.floor_rise_charge || prop.floorRise || prop.floor_rise || 0);
+    const plcNum = parsePriceToNumeric(prop.plc_charge || prop.plc || prop.plc_facing_charge || 0);
+    
+    // Numeric parking fields ONLY first:
+    const explicitParkingPrice = prop.parking_price || prop.parking_charge || prop.parkingCharge || prop.covered_parking_rate || prop.parking_slot_charge;
+    let parkingNum = parsePriceToNumeric(explicitParkingPrice || 0);
+
+    if (parkingNum === 0 && prop.parking && typeof prop.parking === 'string') {
+      const parsed = parsePriceToNumeric(prop.parking);
+      if (parsed > 1000) {
+        parkingNum = parsed;
+      }
+    }
+
+    const clubNum = parsePriceToNumeric(prop.clubhouse_charge || prop.club_charge || prop.clubhouse_fee || prop.club_membership_fee || 0);
+    const maintenanceNum = parsePriceToNumeric(prop.advance_maintenance_charge || prop.maintenance || prop.maintenance_annual || prop.maintenance_monthly || 0);
+    const infraNum = parsePriceToNumeric(prop.legal_doc_charge || prop.infrastructureCharge || prop.infra_legal_fees || prop.infrastructure_charge || prop.legal_charge || prop.infra_legal || 0);
+    const brokerageNum = parsePriceToNumeric(prop.brokerage_charge || prop.brokerage_amount || prop.brokerage || prop.brokerage_fee || 0);
+    
+    // Dynamically resolve customer/lead agreed brokerage rate (defaulting to 2.0% standard channel partner brokerage if unspecified)
+    const rawBrokRate = prop.brokerage_pct || prop.brokerage_percent || matchingReq?.brokerage_rate || customer?.brokerage_rate || getSelectedCust()?.brokerage_rate || '2.0%';
+    const brokeragePct = parsePct(rawBrokRate, 2.0);
+    
+    // Auto-calculate Brokerage Fee on (Base Price + Floor Rise + PLC + Parking)
+    const baseSumForBrok = basePriceNum + floorRiseNum + plcNum + parkingNum;
+    const computedBrokerage = brokeragePct === 0 ? 0 : ((brokeragePct > 0 && baseSumForBrok > 0) ? Math.round(baseSumForBrok * (brokeragePct / 100)) : brokerageNum);
+
+    // Subtotal Before Taxes & Government Charges (Rows 1 to 7 sum)
+    const discountAmount = parsePriceToNumeric(prop.discount_amount || prop.discount || prop.discountAmount || matchingReq?.discount || customer?.discount || getSelectedCust()?.discount || 0);
+    const grossSubtotal = basePriceNum + floorRiseNum + plcNum + parkingNum + clubNum + maintenanceNum + infraNum;
+    const subtotalBeforeTax = Math.max(0, grossSubtotal - discountAmount);
+
+    const gstPct = parsePct(prop.gst_pct, basePriceNum > 0 && basePriceNum < 4500000 ? 1 : 5);
+    const gstAmount = subtotalBeforeTax > 0 ? Math.round(subtotalBeforeTax * (gstPct / 100)) : 0;
+
+    const stampDutyPct = parsePct(prop.stamp_duty_pct, 5);
+    const stampDutyAmount = subtotalBeforeTax > 0 ? Math.round(subtotalBeforeTax * (stampDutyPct / 100)) : 0;
+
+    const registrationPct = parsePct(prop.registration_fee_pct, 1);
+    const registrationAmount = subtotalBeforeTax > 0 ? Math.round(subtotalBeforeTax * (registrationPct / 100)) : 0;
+
+    const totalEstimatedCost = subtotalBeforeTax + gstAmount + stampDutyAmount + registrationAmount + computedBrokerage;
+
+    const formatChargeStr = (num: number, origStr: any) => {
+      if (num > 0) return formatIndianRupees(num);
+      if (origStr !== undefined && origStr !== null && origStr !== '') {
+        const s = String(origStr).trim();
+        if (s.toLowerCase().includes('included') || s.toLowerCase().includes('n/a')) return 'N/A';
+        const parsed = parsePriceToNumeric(s);
+        if (parsed > 0) return formatIndianRupees(parsed);
+      }
+      return 'N/A';
+    };
+
+    const formatFloorPlcStr = (num: number, origStr: any) => {
+      if (origStr !== undefined && origStr !== null && origStr !== '') {
+        const s = String(origStr).trim();
+        if (s.toLowerCase().includes('included')) return 'Included in Flat Price';
+        if (s.toLowerCase().includes('n/a')) return '₹0 (N/A)';
+        const parsed = parsePriceToNumeric(s);
+        if (parsed > 0) return formatIndianRupees(parsed);
+      }
+      if (num > 0) return formatIndianRupees(num);
+      return 'N/A';
+    };
+
+    const formatBrokerageStr = (num: number, pct: number, origStr: any) => {
+      if (origStr !== undefined && origStr !== null && origStr !== '') {
+        const s = String(origStr).trim();
+        if (s.toLowerCase().includes('included')) return 'Included in Flat Price';
+        if (s.toLowerCase().includes('zero')) return '0% (Zero Brokerage for Buyer)';
+        const parsed = parsePriceToNumeric(s);
+        if (parsed > 0) return `${formatIndianRupees(parsed)}${pct > 0 ? ` (${pct}%)` : ''}`;
+      }
+      if (num > 0) return `${formatIndianRupees(num)}${pct > 0 ? ` (${pct}%)` : ''}`;
+      if (pct > 0) return `₹0 (${pct}%)`;
+      return '0% (Zero Brokerage for Buyer)';
+    };
+
+    return {
+      basePriceNum,
+      superAreaNum,
+      ratePerSqftNum,
+      floorRiseNum,
+      plcNum,
+      parkingNum,
+      clubNum,
+      maintenanceNum,
+      infraNum,
+      discountAmount,
+      brokerageNum: computedBrokerage,
+      subtotalBeforeTax,
+      gstPct,
+      gstAmount,
+      stampDutyPct,
+      stampDutyAmount,
+      registrationPct,
+      registrationAmount,
+      totalEstimatedCost,
+
+      basePriceStr: basePriceNum > 0 ? formatIndianRupees(basePriceNum) : '',
+      ratePerSqftStr,
+      floorRiseStr: formatFloorPlcStr(floorRiseNum, prop.floor_rise_charge || prop.floorRise || prop.floor_rise),
+      plcStr: formatFloorPlcStr(plcNum, prop.plc_charge || prop.plc || prop.plc_facing_charge),
+      parkingStr: formatChargeStr(parkingNum, prop.parking_price || prop.parking_charge || prop.parkingCharge || prop.parking),
+      clubStr: formatChargeStr(clubNum, prop.clubhouse_charge || prop.club_charge || prop.clubhouse_fee),
+      maintenanceStr: formatChargeStr(maintenanceNum, prop.advance_maintenance_charge || prop.maintenance || prop.maintenance_annual),
+      infrastructureStr: formatChargeStr(infraNum, prop.legal_doc_charge || prop.infrastructureCharge || prop.infra_legal_fees || prop.infrastructure_charge || prop.legal_charge),
+      discountStr: discountAmount > 0 ? formatIndianRupees(discountAmount) : 'N/A',
+      brokerageStr: formatBrokerageStr(computedBrokerage, brokeragePct, prop.brokerage_charge || prop.brokerage || prop.brokerage_fee),
+      subtotalStr: subtotalBeforeTax > 0 ? formatIndianRupees(subtotalBeforeTax) : '',
+      gstStr: gstAmount > 0 ? `${formatIndianRupees(gstAmount)} (${gstPct}%)` : `₹0 (${gstPct}%)`,
+      stampDutyStr: stampDutyAmount > 0 ? `${formatIndianRupees(stampDutyAmount)} (${stampDutyPct}%)` : `₹0 (${stampDutyPct}%)`,
+      registrationStr: registrationAmount > 0 ? `${formatIndianRupees(registrationAmount)} (${registrationPct}%)` : `₹0 (${registrationPct}%)`,
+      totalEstimatedCostStr: totalEstimatedCost > 0 ? formatIndianRupees(totalEstimatedCost) : ''
+    };
+  };
+
+  const formatFloorOrdinal = (raw: any): string => {
+    const s = String(raw ?? '').trim();
+    if (!s || s.toUpperCase() === 'N/A') return '';
+    if (/^\d+$/.test(s)) {
+      const n = parseInt(s, 10);
+      const mod100 = n % 100;
+      const suffix = (mod100 >= 11 && mod100 <= 13) ? 'th'
+        : (n % 10 === 1 ? 'st' : (n % 10 === 2 ? 'nd' : (n % 10 === 3 ? 'rd' : 'th')));
+      return `${n}${suffix} Floor`;
+    }
+    return s;
+  };
+
+  const formatCostSheetTowerUnit = (propObj: any, matchedProp?: any, includeFacing: boolean = false): string => {
+    const dedupeParts = (val: string) => {
+      const seen = new Set<string>();
+      return val.split(',').map(p => p.trim()).filter(p => {
+        if (!p) return false;
+        const key = p.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).join(', ');
+    };
+
+    const explicit = propObj?.towerUnit || propObj?.unitNo;
+    if (explicit && String(explicit).trim() && String(explicit).trim().toUpperCase() !== 'N/A') {
+      return dedupeParts(String(explicit));
+    }
+    if (propObj?.unitNumber && String(propObj.unitNumber).includes(',')) {
+      return dedupeParts(String(propObj.unitNumber));
+    }
+
+    const rawTower = String(propObj?.tower || propObj?.tower_block || matchedProp?.tower_block || matchedProp?.tower || propObj?.block || matchedProp?.block || '').trim();
+    const towerStr = rawTower && rawTower.toUpperCase() !== 'N/A'
+      ? ((/tower|block|wing|phase/i.test(rawTower) || rawTower.length > 4) ? rawTower : `Tower ${rawTower}`)
+      : '';
+
+    const floorStr = formatFloorOrdinal(
+      propObj?.floor || propObj?.floor_num || propObj?.floor_number || propObj?.unit_floor ||
+      matchedProp?.floor_num || matchedProp?.floor_number || matchedProp?.floor || matchedProp?.unit_floor || ''
+    );
+
+    const rawUnit = String(propObj?.unitNumber || propObj?.unit || propObj?.unit_number || propObj?.unit_no || matchedProp?.unit_number || matchedProp?.unit || matchedProp?.unit_no || '').trim();
+    const unitStr = rawUnit && rawUnit.toUpperCase() !== 'N/A'
+      ? (/unit|flat|shop|plot|villa/i.test(rawUnit) ? rawUnit : `Unit ${rawUnit}`)
+      : '';
+
+    const rawFacing = includeFacing ? String(propObj?.facing || matchedProp?.facing || '').trim() : '';
+    const facingStr = rawFacing && rawFacing.toUpperCase() !== 'N/A' ? rawFacing : '';
+
+    const parts = [towerStr, floorStr, unitStr, facingStr].filter(Boolean);
+    return parts.length > 0 ? dedupeParts(parts.join(', ')) : 'N/A';
+  };
+
+  const handleOpenRevisionModal = (costSheet: any) => {
+    const ps = costSheet.pricingSnapshot || {};
+    const propSnap = costSheet.propertySnapshot || {};
+    const pBreakup = costSheet.formattedPriceBreakup || {};
+    
+    // Find master property record by property code or ID
+    const propCode = costSheet.propertyCode || propSnap.propertyCode || costSheet.propertyId;
+    const matchedProp = (getProperties() || []).find((p: any) => p.property_code === propCode || p.id === propCode);
+    
+    // Base Price: prioritize saved cost sheet snapshot (preserves prior edits), fallback to formatted breakup / matchedProp
+    const basePrice = ps.basePrice !== undefined
+      ? ps.basePrice
+      : (parsePriceToNumeric(pBreakup.basePriceStr) || (matchedProp ? parsePriceToNumeric(matchedProp.final_price || matchedProp.base_price) : 0));
+
+    // Floor Rise
+    const floorRise = ps.floorRise !== undefined
+      ? ps.floorRise
+      : (pBreakup.floorRiseStr && pBreakup.floorRiseStr !== 'N/A' && pBreakup.floorRiseStr !== '₹0'
+          ? parsePriceToNumeric(pBreakup.floorRiseStr)
+          : parsePriceToNumeric(matchedProp?.floor_rise_charge ?? matchedProp?.floor_rise ?? matchedProp?.floorRise ?? 0));
+
+    // PLC
+    const plc = ps.plc !== undefined
+      ? ps.plc
+      : (pBreakup.plcStr && pBreakup.plcStr !== 'N/A' && pBreakup.plcStr !== '₹0'
+          ? parsePriceToNumeric(pBreakup.plcStr)
+          : parsePriceToNumeric(matchedProp?.plc_charge ?? matchedProp?.plc ?? 0));
+
+    // Parking
+    const parkingCharge = ps.parkingCharge !== undefined
+      ? ps.parkingCharge
+      : (pBreakup.parkingStr && pBreakup.parkingStr !== 'N/A' && pBreakup.parkingStr !== '₹0'
+          ? parsePriceToNumeric(pBreakup.parkingStr)
+          : parsePriceToNumeric(matchedProp?.parking_price ?? matchedProp?.parking_charge ?? matchedProp?.parkingCharge ?? 0));
+
+    // Clubhouse
+    const clubCharge = ps.clubCharge !== undefined
+      ? ps.clubCharge
+      : (pBreakup.clubStr && pBreakup.clubStr !== 'N/A' && pBreakup.clubStr !== '₹0'
+          ? parsePriceToNumeric(pBreakup.clubStr)
+          : parsePriceToNumeric(matchedProp?.amenity_charges ?? matchedProp?.club_charge ?? matchedProp?.clubhouse_fee ?? 0));
+
+    // Maintenance
+    const maintenance = ps.maintenance !== undefined
+      ? ps.maintenance
+      : (pBreakup.maintenanceStr && pBreakup.maintenanceStr !== 'N/A' && pBreakup.maintenanceStr !== '₹0'
+          ? parsePriceToNumeric(pBreakup.maintenanceStr)
+          : parsePriceToNumeric(matchedProp?.advance_maintenance_charge ?? matchedProp?.maintenance_monthly ?? matchedProp?.maintenance ?? matchedProp?.maintenance_annual ?? 0));
+
+    // Infra & Legal
+    const infraLegal = (ps.infrastructureCharge !== undefined || ps.legalCharge !== undefined)
+      ? ((ps.infrastructureCharge || 0) + (ps.legalCharge || 0))
+      : (pBreakup.infrastructureStr && pBreakup.infrastructureStr !== 'N/A' && pBreakup.infrastructureStr !== '₹0'
+          ? parsePriceToNumeric(pBreakup.infrastructureStr)
+          : parsePriceToNumeric(matchedProp?.legal_doc_charge ?? matchedProp?.infra_legal_fees ?? matchedProp?.infrastructure_charge ?? 0));
+
+    const brokeragePct = ps.brokeragePct !== undefined ? ps.brokeragePct : (matchedProp?.brokerage_pct !== undefined ? parsePct(matchedProp.brokerage_pct, 0) : 0);
+    const brokerage = brokeragePct === 0 ? 0 : (ps.brokerageCharge !== undefined
+      ? ps.brokerageCharge
+      : ((matchedProp && (matchedProp.brokerage_charge !== undefined || matchedProp.brokerage !== undefined))
+          ? parsePriceToNumeric(matchedProp.brokerage_charge || matchedProp.brokerage)
+          : (pBreakup.brokerageStr && pBreakup.brokerageStr !== 'N/A' && !pBreakup.brokerageStr.includes('Zero') ? parsePriceToNumeric(pBreakup.brokerageStr) : 0)));
+
+    const discountAmount = ps.discountAmount !== undefined && ps.discountAmount > 0
+      ? ps.discountAmount
+      : (pBreakup.discountStr && pBreakup.discountStr !== 'N/A' ? parsePriceToNumeric(pBreakup.discountStr) : 0);
+
+    const unitNotes = formatCostSheetTowerUnit(propSnap, matchedProp, true);
+
+    const gstPct = ps.gstPct !== undefined ? ps.gstPct : (basePrice < 4500000 ? 1 : 5);
+
+    setShowRevisionModal({
+      open: true,
+      costSheet,
+      customerName: costSheet.customerSnapshot?.customerName || costSheet.customerName || '',
+      customerMobile: costSheet.customerSnapshot?.mobile || costSheet.mobile || '',
+      customerEmail: costSheet.customerSnapshot?.email || costSheet.email || '',
+      revBasePrice: basePrice,
+      revFloorRise: floorRise,
+      revPlc: plc,
+      revParking: parkingCharge,
+      revClub: clubCharge,
+      revMaintenance: maintenance,
+      revInfraLegal: infraLegal,
+      revBrokeragePct: brokeragePct,
+      revBrokerage: brokerage,
+      revDiscount: discountAmount,
+      revGstPct: gstPct,
+      revStampDutyPct: ps.stampDutyPct !== undefined ? ps.stampDutyPct : 5,
+      revRegPct: ps.registrationPct !== undefined ? ps.registrationPct : 1,
+      revUnitNotes: unitNotes,
+      status: costSheet.status || 'GENERATED',
+      reason: ''
+    });
+  };
+
+  const downloadCostSheetPDF = (costSheet: any) => {
+    if (!costSheet) return;
+
+    setShowViewIndividualCostSheetModal({ open: true, costSheet });
+    setTimeout(() => {
+      window.print();
+    }, 150);
+  };
+
+  const sendCostSheetWhatsApp = (costSheet: any, autoPrintPdf: boolean = false) => {
+    if (!costSheet) return;
+
+    if (autoPrintPdf) {
+      setShowViewIndividualCostSheetModal({ open: true, costSheet });
+      setTimeout(() => {
+        window.print();
+      }, 150);
+    }
+
+    const itemPropCode = costSheet.propertyCode || costSheet.propertySnapshot?.propertyCode;
+    const itemCustId = costSheet.customerId || costSheet.customerSnapshot?.customerNumber || costSheet.customerSnapshot?.customerId;
+    const itemCustMob = costSheet.customerSnapshot?.mobile || costSheet.mobile;
+
+    const matchedProp = (getProperties() || []).find((p: any) => 
+      (p.property_code && itemPropCode && p.property_code === itemPropCode) ||
+      (p.id && itemPropCode && p.id === itemPropCode) ||
+      (p.property_code && costSheet.propertyId && p.property_code === costSheet.propertyId) ||
+      (p.id && costSheet.propertyId && p.id === costSheet.propertyId)
+    );
+
+    const matchedCust = (getCustomers() || []).find((c: any) => 
+      (c.customer_number && itemCustId && c.customer_number === itemCustId) ||
+      (c.id && itemCustId && c.id === itemCustId) ||
+      (itemCustMob && itemCustMob.replace(/\D/g, '').length >= 7 && c.mobile && c.mobile.replace(/\D/g, '') === itemCustMob.replace(/\D/g, ''))
+    );
+
+    const custName = costSheet.customerSnapshot?.customerName || costSheet.customerName || matchedCust?.full_name || matchedCust?.name || 'Valued Customer';
+    const custMobile = costSheet.customerSnapshot?.mobile || costSheet.mobile || matchedCust?.mobile || '';
+
+    let cleanPhone = custMobile.replace(/\D/g, '');
+    if (!cleanPhone) {
+      alert(`⚠️ Customer mobile number is missing for ${custName}. Please edit customer details first.`);
+      return;
+    }
+    if (cleanPhone.length === 10) {
+      cleanPhone = '91' + cleanPhone;
+    }
+
+    const rawPropTitle = costSheet.propertySnapshot?.propertyTitle || costSheet.propertySnapshot?.projectName || matchedProp?.title || matchedProp?.property_title || matchedProp?.project_name;
+    const propTitleStr = rawPropTitle && !rawPropTitle.startsWith('1 Properties') 
+      ? rawPropTitle 
+      : (matchedProp?.title || matchedProp?.property_title || matchedProp?.project_name || 'Property Unit');
+
+    const localityStr = costSheet.propertySnapshot?.localityHub || costSheet.propertySnapshot?.locality || costSheet.propertySnapshot?.city || matchedProp?.locality || 'Locality Hub';
+    const bhkStr = costSheet.propertySnapshot?.configuration || costSheet.propertySnapshot?.bhk || matchedProp?.configuration || matchedProp?.bhk || 'Standard Unit';
+    const superBuiltStr = costSheet.propertySnapshot?.superBuiltupArea || costSheet.propertySnapshot?.super_builtup_area || matchedProp?.super_builtup_area || '1,283 Sq.Ft.';
+    const basePriceNum = costSheet.pricingSnapshot?.basePrice || (costSheet.formattedPriceBreakup?.basePriceStr ? parseFloat(String(costSheet.formattedPriceBreakup.basePriceStr).replace(/,/g, '').replace(/[^\d.]/g, '')) : 0) || costSheet.base_price || matchedProp?.final_price || matchedProp?.base_price || 0;
+    const superAreaNum = parseFloat(String(superBuiltStr).replace(/,/g, '').replace(/[^\d.]/g, '')) || 0;
+    const computedRateSqft = (basePriceNum > 0 && superAreaNum > 0) ? Math.round(basePriceNum / superAreaNum) : (costSheet.pricingSnapshot?.ratePerSqft || 0);
+    const rateSqftStr = computedRateSqft > 0 ? `₹${computedRateSqft.toLocaleString('en-IN')}/Sq.Ft.` : (costSheet.formattedPriceBreakup?.ratePerSqftStr || 'N/A');
+    const basePriceStr = costSheet.formattedPriceBreakup?.basePriceStr || (basePriceNum ? `₹${Number(basePriceNum).toLocaleString('en-IN')}` : 'N/A');
+    const totalEstNum = costSheet.pricingSnapshot?.totalEstimatedCost || costSheet.pricingSnapshot?.grandTotal || costSheet.final_estimated_price || costSheet.totalEstimatedCost || matchedProp?.final_estimated_price;
+    const totalEstStr = costSheet.formattedPriceBreakup?.totalEstimatedCostStr || costSheet.formattedPriceBreakup?.grandTotalStr || costSheet.formattedPriceBreakup?.allInclusiveTotalStr || (totalEstNum ? `₹${Number(totalEstNum).toLocaleString('en-IN')}` : 'N/A');
+
+    const waMsg = `Hello ${custName},\n\nGreetings from Swaramayi Real Estate Marketing! 🏡\n\nHere is your official Property Cost Sheet Breakdown & Investment Summary:\n\n📄 Cost Sheet ID: ${costSheet.costSheetId} (${costSheet.version || 'V01'})\n📍 Locality: ${localityStr}\n📐 Configuration: ${bhkStr}\n📐 Super Built-Up Area: ${superBuiltStr}\n🏷️ Asking Rate per Sq.Ft.: ${rateSqftStr}\n\n💰 Price Breakdown:\n• Asking Base Price: ${basePriceStr}\n• Total Estimated Cost (Incl. Taxes & Charges): ${totalEstStr}\n\n📋 Itemized official cost sheet summary is included above.\n\nPlease review the details. Reply to schedule a site visit or ask any questions!\n\nThank you,\nSwaramayi Real Estate Team`;
+
+    const waUrl = `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(waMsg)}`;
+    window.open(waUrl, '_blank');
+
+    setIndividualCostSheets((prev: any[]) => {
+      const updated = prev.map(c => c.costSheetId === costSheet.costSheetId ? { ...c, status: 'SENT_TO_CUSTOMER' } : c);
+      if (syncAllToMongoDB) {
+        syncAllToMongoDB({ cost_sheets: updated });
+      }
+      return updated;
+    });
+  };
+
+  // GENERATE UNIQUE COST SHEET ID
+  const generateNextIndividualCostSheetCode = (offset: number = 0): string => {
+    const numbers: number[] = [];
+
+    const extractCsNum = (str?: string) => {
+      if (!str || typeof str !== 'string') return;
+      const clean = str.trim();
+      const match = clean.match(/COST-SHEET-(?:20\d{2}-)?(\d+)/i) || clean.match(/SRM-CS-(?:20\d{2}-)?(\d+)/i) || clean.match(/^CS-(\d{1,6})$/i);
+      if (match) {
+        const val = parseInt(match[1], 10);
+        if (!isNaN(val) && val > 0 && val < 10000) numbers.push(val);
+      }
+    };
+
+    (individualCostSheets || []).forEach((sheet: any) => {
+      if (!sheet) return;
+      extractCsNum(sheet.costSheetId);
+      extractCsNum(sheet.id);
+    });
+
+    (costSheetShares || []).forEach((cs: any) => {
+      if (!cs) return;
+      extractCsNum(cs.costSheetId);
+      extractCsNum(cs.id);
+    });
+
+    (getRecycledItems() || []).forEach((r: any) => {
+      if (!r) return;
+      const cat = (r.category || r.type || '').toString().toLowerCase();
+      if (cat && !cat.includes('cost')) return;
+      extractCsNum(r.id);
+      extractCsNum(r.originalData?.costSheetId);
+      extractCsNum(r.originalData?.id);
+    });
+
+    (getScheduledVisits() || []).forEach((v: any) => {
+      if (!v) return;
+      extractCsNum(v.costSheetId);
+      if (Array.isArray(v.stops)) {
+        v.stops.forEach((s: any) => extractCsNum(s?.costSheetId));
+      }
+    });
+
+    const maxVal = numbers.length > 0 ? Math.max(...numbers) : 0;
+    const nextVal = maxVal + 1 + offset;
+
+    return `COST-SHEET-2026-${String(nextVal).padStart(6, '0')}`;
+  };
+
+  // CHECK EXISTING ACTIVE COST SHEET (DUPLICATE PROTECTION)
+  const findExistingActiveCostSheet = (customerId: string, matchId: string, propertyCodeOrId: string) => {
+    const cleanCust = (customerId || '').toLowerCase().trim();
+    const cleanMatch = (matchId || '').toLowerCase().trim();
+    const cleanProp = (propertyCodeOrId || '').toLowerCase().trim();
+    return individualCostSheets.find((cs: any) => {
+      if (!cs || cs.status === 'CANCELLED' || cs.status === 'SHIFTED_TO_MATCHING') return false;
+      const csCust = (cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerNumber || cs.customerSnapshot?.customerId || '').toLowerCase().trim();
+      const csMatch = (cs.matchId || cs.matchingId || '').toLowerCase().trim();
+      const csProp = (cs.propertyCode || cs.propertySnapshot?.propertyCode || '').toLowerCase().trim();
+      const csPropId = (cs.propertyId || '').toLowerCase().trim();
+      const matchCustOrM = (cleanCust && csCust && csCust === cleanCust) || (cleanMatch && csMatch && csMatch === cleanMatch);
+      const matchP = (cleanProp && csProp === cleanProp) || (cleanProp && csPropId === cleanProp);
+      return Boolean(matchCustOrM && matchP);
+    });
+  };
+
+  const findShiftedCostSheetForProperty = (customerId: string, matchId: string, propertyCodeOrId: string) => {
+    const cleanCust = (customerId || '').toLowerCase().trim();
+    const cleanMatch = (matchId || '').toLowerCase().trim();
+    const cleanProp = (propertyCodeOrId || '').toLowerCase().trim();
+    return individualCostSheets.find((cs: any) => {
+      if (!cs || cs.status !== 'SHIFTED_TO_MATCHING') return false;
+      const csCust = (cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerNumber || cs.customerSnapshot?.customerId || '').toLowerCase().trim();
+      const csMatch = (cs.matchId || cs.matchingId || '').toLowerCase().trim();
+      const csProp = (cs.propertyCode || cs.propertySnapshot?.propertyCode || '').toLowerCase().trim();
+      const csPropId = (cs.propertyId || '').toLowerCase().trim();
+      const matchCustOrM = (cleanCust && csCust && csCust === cleanCust) || (cleanMatch && csMatch && csMatch === cleanMatch);
+      const matchP = (cleanProp && csProp === cleanProp) || (cleanProp && csPropId === cleanProp);
+      return Boolean(matchCustOrM && matchP);
+    });
+  };
+
+  // CREATE COST SHEET OBJECT FACTORY
+  const createCostSheetObject = (prop: any, matchingReq: any, calculated: any, costSheetId: string, versionNum: number = 1): any => {
+    const custMob = matchingReq?.mobile || getSelectedCust()?.mobile || '';
+    const cleanMob = custMob.replace(/\D/g, '');
+    const custId = matchingReq?.customerNumber || getSelectedCust()?.customer_number || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : `SRM-CUS-2026-000999`);
+    const matchId = matchingReq?.requestId || getSelectedMatchingId() || (cleanMob ? `SRM-MAT-2026-${cleanMob.slice(-6)}` : `SRM-MAT-2026-000999`);
+    const propCode = prop.property_code || prop.id || '';
+
+    const rawBhkVal = matchingReq?.configuration || prop?.configuration || prop?.bhk || getSelectedCust()?.configuration || '2BHK';
+    const bhkMatch = String(rawBhkVal).match(/\d+\s*BHK/i);
+    const cleanBhkVal = bhkMatch ? bhkMatch[0].toUpperCase().replace(/\s+/, ' ') : String(rawBhkVal).split(/\s+/)[0].toUpperCase();
+    const displayBhkVal = cleanBhkVal.includes('BHK') ? cleanBhkVal : `${cleanBhkVal} BHK`;
+
+    const radiusVal = matchingReq?.radiusKm || matchingReq?.radius_km || getSelectedCust()?.radius_km || getSelectedCust()?.radiusKm || 2;
+    const possVal = prop?.possession_status || matchingReq?.possessionStatus || 'Ready to Move';
+
+    const linkedCust = (getCustomers() || []).find((c: any) =>
+      (c.customer_number && custId && c.customer_number === custId) ||
+      (cleanMob && cleanMob.length >= 7 && c.mobile && String(c.mobile).replace(/\D/g, '') === cleanMob)
+    );
+    const custForMatch = {
+      ...(linkedCust || {}),
+      ...(getSelectedCust() || {}),
+      ...(matchingReq || {}),
+      carpet_area_min: matchingReq?.carpet_area_min || matchingReq?.super_builtup_area_min || getSelectedCust()?.carpet_area_min || linkedCust?.carpet_area_min,
+      carpet_area_max: matchingReq?.carpet_area_max || matchingReq?.super_builtup_area_max || getSelectedCust()?.carpet_area_max || linkedCust?.carpet_area_max,
+      super_builtup_area_min: matchingReq?.super_builtup_area_min || matchingReq?.carpet_area_min || getSelectedCust()?.super_builtup_area_min || linkedCust?.super_builtup_area_min,
+      super_builtup_area_max: matchingReq?.super_builtup_area_max || matchingReq?.carpet_area_max || getSelectedCust()?.super_builtup_area_max || linkedCust?.super_builtup_area_max,
+      avoided_floors: matchingReq?.avoided_floors || matchingReq?.non_preferred_floor || getSelectedCust()?.avoided_floors || linkedCust?.avoided_floors,
+      preferred_floors: matchingReq?.preferred_floors || matchingReq?.floor_pref || getSelectedCust()?.preferred_floors || linkedCust?.preferred_floors
+    };
+    const computedMatch = (matchingReq || getSelectedCust() || linkedCust) && typeof calculatePropertyMatchScore === 'function'
+      ? calculatePropertyMatchScore(custForMatch, prop)
+      : null;
+    const resolvedMatchScore = (typeof prop.matchTotal === 'number' && prop.matchTotal > 0)
+      ? prop.matchTotal
+      : (computedMatch && typeof computedMatch.total === 'number' && computedMatch.total > 0 ? computedMatch.total : 85);
+
+    return {
+      id: costSheetId,
+      costSheetId: costSheetId,
+      version: `V0${versionNum}`,
+      versionNumber: versionNum,
+      customerId: custId,
+      matchId: matchId,
+      matchScore: resolvedMatchScore,
+      propertyId: prop.id || propCode,
+      propertyCode: propCode,
+      status: 'GENERATED',
+
+      // Data Snapshots (Historical Accuracy Guarantee)
+      propertySnapshot: {
+        propertyId: prop.id || propCode,
+        propertyCode: propCode,
+        propertyTitle: prop.title || 'Selected Property',
+        projectName: prop.project || prop.title || 'Selected Project',
+        developerName: prop.developer || 'Channel Partner Developer',
+        propertyType: prop.property_type || prop.type || 'Flat / Apartment',
+        property_type: prop.property_type || prop.type || 'Flat / Apartment',
+        propertyStatus: prop.status || 'AVAILABLE',
+        locality: prop.locality || 'Barasat',
+        address: `${prop.locality || 'Barasat'}, Station Road, Barasat, West Bengal 700124`,
+        city: prop.city || 'Barasat',
+        state: 'West Bengal',
+        pincode: '700124',
+        googleMapLocation: `https://maps.google.com/?q=${prop.latitude || '22.722361'},${prop.longitude || '88.493403'}`,
+        latitude: prop.latitude || '22.722361° N',
+        longitude: prop.longitude || '88.493403° E',
+        bhk: prop.configuration || '3BHK',
+        floor: formatFloorOrdinal(prop.floor_num || prop.floor_number || prop.floor || prop.floor_no || prop.unit_floor || ''),
+        tower: prop.tower || prop.tower_block || '',
+        block: prop.block || '',
+        unitNumber: prop.unit || prop.unit_number || prop.unit_no || '',
+        towerUnit: formatCostSheetTowerUnit({
+          tower: prop.tower || prop.tower_block || '',
+          block: prop.block || '',
+          floor: formatFloorOrdinal(prop.floor_num || prop.floor_number || prop.floor || prop.floor_no || prop.unit_floor || ''),
+          unitNumber: prop.unit || prop.unit_number || prop.unit_no || ''
+        }, prop),
+        carpetArea: prop.carpet_area ? (typeof prop.carpet_area === 'number' ? `${prop.carpet_area.toLocaleString('en-IN')} Sq.Ft.` : String(prop.carpet_area)) : `${Math.round(parseSqftToNumeric(prop.super_builtup_area || prop.builtup_area || 1200) * 0.78).toLocaleString('en-IN')} Sq.Ft.`,
+        builtupArea: prop.builtup_area ? (typeof prop.builtup_area === 'number' ? `${prop.builtup_area.toLocaleString('en-IN')} Sq.Ft.` : String(prop.builtup_area)) : `${parseSqftToNumeric(prop.super_builtup_area || 1200).toLocaleString('en-IN')} Sq.Ft.`,
+        superBuiltupArea: prop.super_builtup_area ? (typeof prop.super_builtup_area === 'number' ? `${prop.super_builtup_area.toLocaleString('en-IN')} Sq.Ft.` : String(prop.super_builtup_area)) : `${parseSqftToNumeric(prop.carpet_area || 1200).toLocaleString('en-IN')} Sq.Ft.`,
+        balconyArea: '140 Sq.Ft.',
+        parking: prop.parkingSlot || 'Covered Slot + EV Charger',
+        facing: prop.facing || 'East Facing',
+        propertyOrientation: prop.facing || 'East Facing',
+        possessionStatus: prop.possession_status || 'Ready to Move',
+        possessionDate: 'Immediate Possession',
+        price_sqft: prop.price_sqft || prop.price_per_sqft || prop.rate_per_sqft || prop.rate_per_sq_ft || prop.rate_sqft || prop.ratePerSqft || prop.asking_rate || calculated.ratePerSqftStr,
+        ratePerSqft: calculated.ratePerSqftStr
+      },
+
+      customerSnapshot: (() => {
+        const formatBudgetDisplay = (obj: any): string => {
+          if (!obj) return '';
+          if (obj.budgetRange && String(obj.budgetRange).trim()) return String(obj.budgetRange).trim();
+          if (obj.budget && String(obj.budget).trim()) return String(obj.budget).trim();
+          const bMin = obj.budget_min;
+          const bMax = obj.budget_max;
+          if (bMin || bMax) {
+            const minUnit = obj.budget_min_unit || obj.budget_unit || 'Lakhs';
+            const maxUnit = obj.budget_max_unit || obj.budget_unit || 'Lakhs';
+            if (bMin && bMax) {
+              return minUnit === maxUnit ? `₹${bMin} – ₹${bMax} ${maxUnit}` : `₹${bMin} ${minUnit} – ₹${bMax} ${maxUnit}`;
+            }
+            return `₹${bMin || bMax} ${bMin ? minUnit : maxUnit}`;
+          }
+          return '';
+        };
+        const resolvedBudget = formatBudgetDisplay(matchingReq) || formatBudgetDisplay(linkedCust) || formatBudgetDisplay(getSelectedCust()) || 'As per Requirement';
+        const resolvedPurpose = matchingReq?.transactionType || matchingReq?.requirementType || matchingReq?.purpose || prop?.transaction_type || linkedCust?.purpose || getSelectedCust()?.purpose || 'Buy / Outright Purchase';
+        const resolvedRequirement = matchingReq?.requirement || `${displayBhkVal} (${String(resolvedPurpose).toUpperCase()})`;
+        const resolvedPrefLoc = matchingReq?.preferredArea || linkedCust?.preferred_location || getSelectedCust()?.preferred_location || prop?.locality || '';
+
+        return {
+          customerId: custId,
+          customerName: matchingReq?.customerName || getSelectedCust()?.name || getSelectedCust()?.full_name || linkedCust?.full_name || 'Customer',
+          mobile: matchingReq?.mobile || getSelectedCust()?.mobile || linkedCust?.mobile || '',
+          alternateMobile: matchingReq?.alternateMobile || linkedCust?.alternate_mobile || '',
+          email: matchingReq?.email || getSelectedCust()?.email || linkedCust?.email || `${(matchingReq?.customerName || getSelectedCust()?.name || 'customer').toLowerCase().replace(/\s+/g, '.')}@gmail.com`,
+          address: resolvedPrefLoc ? `${resolvedPrefLoc}, Kolkata` : 'Kolkata, West Bengal',
+          preferredLocation: resolvedPrefLoc || prop?.locality || 'Kolkata',
+          preferredBhk: displayBhkVal,
+          budget: resolvedBudget,
+          budgetRange: resolvedBudget,
+          requirement: resolvedRequirement,
+          purpose: resolvedPurpose,
+          assignedSalesperson: matchingReq?.assignedExecutive || getSelectedCust()?.assigned_salesperson || getSelectedCust()?.assigned_to || ((getUsers() || [])[0]?.full_name ? `${(getUsers() || [])[0].full_name} (${(getUsers() || [])[0].role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'})` : 'Avishek Das (Super Admin)')
+        };
+      })(),
+
+      matchSnapshot: {
+        matchId: matchId,
+        matchDate: matchingReq?.date || new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+        matchScore: resolvedMatchScore,
+        matchRank: resolvedMatchScore >= 90 ? 'Top Recommended Match' : (resolvedMatchScore >= 75 ? 'High Compatibility Match' : 'Qualified Match'),
+        radiusKm: radiusVal,
+        matchFactors: [
+          '✓ Preferred Location',
+          `✓ Within ${radiusVal} KM Radius`,
+          '✓ Within Budget',
+          `✓ ${displayBhkVal} Satisfied`,
+          `✓ ${possVal}`
+        ]
+      },
+
+      pricingSnapshot: {
+        basePrice: calculated.basePriceNum,
+        ratePerSqft: calculated.ratePerSqftNum,
+        floorRise: calculated.floorRiseNum,
+        plc: calculated.plcNum,
+        parkingCharge: calculated.parkingNum,
+        clubCharge: calculated.clubNum,
+        maintenance: calculated.maintenanceNum,
+        infrastructureCharge: calculated.infraNum,
+        legalCharge: calculated.infraNum,
+        lawyerCharge: parsePriceToNumeric(prop.lawyer_charge || prop.lawyer_fee || prop.legal_verification_charge || 0),
+        documentationCharge: 5000,
+        otherCharges: 0,
+        discountAmount: calculated.discountAmount || 0,
+        subtotalBeforeTax: calculated.subtotalBeforeTax,
+        gstPct: calculated.gstPct,
+        gstAmount: calculated.gstAmount,
+        stampDutyPct: calculated.stampDutyPct,
+        stampDutyAmount: calculated.stampDutyAmount,
+        registrationPct: calculated.registrationPct,
+        registrationAmount: calculated.registrationAmount,
+        totalEstimatedCost: calculated.totalEstimatedCost
+      },
+
+      formattedPriceBreakup: {
+        basePriceStr: calculated.basePriceStr,
+        ratePerSqftStr: calculated.ratePerSqftStr,
+        floorRiseStr: calculated.floorRiseStr,
+        plcStr: calculated.plcStr,
+        parkingStr: calculated.parkingStr,
+        clubStr: calculated.clubStr,
+        maintenanceStr: calculated.maintenanceStr,
+        infrastructureStr: calculated.infrastructureStr,
+        subtotalStr: calculated.subtotalStr,
+        legalStr: calculated.infrastructureStr,
+        lawyerStr: (() => {
+          const rawLaw = prop.lawyer_charge || prop.lawyer_fee || prop.legal_verification_charge;
+          const numLaw = parsePriceToNumeric(rawLaw || 0);
+          if (numLaw > 0) return formatIndianRupees(numLaw);
+          if (rawLaw && typeof rawLaw === 'string') {
+            const trimmed = rawLaw.trim();
+            if (trimmed && !trimmed.toLowerCase().includes('included')) return trimmed;
+          }
+          return 'N/A';
+        })(),
+        otherStr: 'N/A',
+        discountStr: calculated.discountStr || 'N/A',
+        gstStr: calculated.gstStr,
+        stampDutyStr: calculated.stampDutyStr,
+        registrationStr: calculated.registrationStr,
+        totalEstimatedCostStr: calculated.totalEstimatedCostStr
+      },
+
+      createdBy: matchingReq?.assignedExecutive || getSelectedCust()?.assigned_salesperson || getSelectedCust()?.assigned_to || ((getUsers() || [])[0]?.full_name ? `${(getUsers() || [])[0].full_name} (${(getUsers() || [])[0].role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'})` : 'Avishek Das (Super Admin)'),
+      createdAt: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+      updatedBy: matchingReq?.assignedExecutive || getSelectedCust()?.assigned_salesperson || getSelectedCust()?.assigned_to || ((getUsers() || [])[0]?.full_name ? `${(getUsers() || [])[0].full_name} (${(getUsers() || [])[0].role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'})` : 'Avishek Das (Super Admin)'),
+      updatedAt: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+
+      auditLogs: [
+        {
+          timestamp: new Date().toISOString(),
+          user: matchingReq?.assignedExecutive || getSelectedCust()?.assigned_salesperson || getSelectedCust()?.assigned_to || ((getUsers() || [])[0]?.full_name ? `${(getUsers() || [])[0].full_name} (${(getUsers() || [])[0].role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'})` : 'Avishek Das (Super Admin)'),
+          action: 'COST_SHEET_CREATED',
+          details: `Created Cost Sheet ${costSheetId} for Property ${propCode}`,
+          ip: '127.0.0.1',
+          device: 'Chrome / Windows 11'
+        }
+      ]
+    };
+  };
+
+  // ROW-LEVEL CREATE COST SHEET CLICK HANDLER
+  const handleRowLevelCreateCostSheet = (prop: any) => {
+    const currentReq = resolveCurrentMatchingReq(getSelectedMatchingId());
+
+    const custId = currentReq?.customerNumber || getSelectedCust()?.customer_number || '';
+    const matchId = currentReq?.requestId || getSelectedMatchingId() || 'SRM-MAT-2026-988588';
+    const propCode = prop.property_code || prop.id;
+
+    // Check duplicate
+    const existing = findExistingActiveCostSheet(custId, matchId, propCode);
+    if (existing) {
+      setShowDuplicateCostSheetModal({
+        open: true,
+        existingSheet: existing,
+        property: prop
+      });
+      return;
+    }
+
+    const calculated = calculateIndividualCostSheet(prop);
+    const nextId = generateNextIndividualCostSheetCode();
+
+    setShowSingleCostSheetConfirmModal({
+      open: true,
+      property: prop,
+      matchingReq: currentReq,
+      calculated,
+      nextId
+    });
+  };
+
+  // Helper to restore all SHIFTED_TO_MATCHING cost sheets belonging to a customer back to active status
+  const restoreCustomerShiftedCostSheets = (sheetsList: any[], custId: string, matchId: string, cleanMob: string) => {
+    const cleanCust = (custId || '').toLowerCase().trim();
+    const cleanMatch = (matchId || '').toLowerCase().trim();
+    return (sheetsList || []).map((cs: any) => {
+      if (!cs || cs.status !== 'SHIFTED_TO_MATCHING') return cs;
+      const csCust = (cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerNumber || cs.customerSnapshot?.customerId || '').toLowerCase().trim();
+      const csMatch = (cs.matchId || cs.matchingId || cs.parentMatchingId || '').toLowerCase().trim();
+      const csMob = (cs.mobile || cs.customerSnapshot?.mobile || '').replace(/\D/g, '');
+      const matchesCust = (cleanCust && csCust && csCust === cleanCust) ||
+                          (cleanMatch && csMatch && csMatch === cleanMatch) ||
+                          (cleanMob && cleanMob.length >= 7 && csMob === cleanMob);
+      if (matchesCust) {
+        return {
+          ...cs,
+          status: cs.versionNumber && cs.versionNumber > 1 ? 'REVISED' : 'GENERATED',
+          visitId: undefined
+        };
+      }
+      return cs;
+    });
+  };
+
+  // EXECUTE SINGLE COST SHEET CREATION
+  const executeSingleCostSheetCreation = () => {
+    if (!showSingleCostSheetConfirmModal) return;
+    const { property: prop, matchingReq, calculated, nextId } = showSingleCostSheetConfirmModal;
+
+    const custMob = matchingReq?.mobile || getSelectedCust()?.mobile || '';
+    const cleanMob = custMob.replace(/\D/g, '');
+    const custId = matchingReq?.customerNumber || getSelectedCust()?.customer_number || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : `SRM-CUS-2026-000999`);
+    const matchId = matchingReq?.requestId || getSelectedMatchingId() || (cleanMob ? `SRM-MAT-2026-${cleanMob.slice(-6)}` : `SRM-MAT-2026-000999`);
+    const propCode = prop?.property_code || prop?.id || '';
+
+    const shiftedExisting = findShiftedCostSheetForProperty(custId, matchId, propCode);
+    const freshCostSheet = createCostSheetObject(prop, matchingReq, calculated, nextId, 1);
+
+    let effectiveCostSheet = freshCostSheet;
+    let updatedCostSheets: any[];
+    if (shiftedExisting) {
+      effectiveCostSheet = {
+        ...freshCostSheet,
+        id: shiftedExisting.id || shiftedExisting.costSheetId,
+        costSheetId: shiftedExisting.costSheetId || shiftedExisting.id,
+        version: shiftedExisting.version || 'V01',
+        versionNumber: shiftedExisting.versionNumber || 1,
+        status: shiftedExisting.versionNumber && shiftedExisting.versionNumber > 1 ? 'REVISED' : 'GENERATED',
+        visitId: undefined
+      };
+      updatedCostSheets = (individualCostSheets || []).map((cs: any) =>
+        (cs.costSheetId === effectiveCostSheet.costSheetId || (cs.id && cs.id === effectiveCostSheet.id))
+          ? effectiveCostSheet
+          : cs
+      );
+    } else {
+      updatedCostSheets = [freshCostSheet, ...(individualCostSheets || [])];
+    }
+    updatedCostSheets = restoreCustomerShiftedCostSheets(updatedCostSheets, custId, matchId, cleanMob);
+    setIndividualCostSheets(updatedCostSheets);
+
+    // Automatically register/update customer in Customer Management (Customer Master Vault)
+    const custName = matchingReq?.customerName || getSelectedCust()?.name || getSelectedCust()?.full_name || 'Customer';
+    const custMobile = matchingReq?.mobile || getSelectedCust()?.mobile || '';
+    const cleanMobile = custMobile.replace(/\D/g, '');
+    const custEmail = matchingReq?.email || getSelectedCust()?.email || `${custName.toLowerCase().replace(/\s+/g, '.')}@gmail.com`;
+    const askingPrice = prop?.basePrice ? `₹${Number(prop.basePrice).toLocaleString('en-IN')}` : '₹35L - ₹50L';
+    const totalEst = calculated?.grandTotalEstimatedCost ? `₹${Number(calculated.grandTotalEstimatedCost).toLocaleString('en-IN')}` : '₹37,62,013';
+
+    const newCustomerRecord = {
+      id: `CUS-${custId}`,
+      customer_number: custId,
+      full_name: custName,
+      name: custName,
+      mobile: custMobile,
+      email: custEmail,
+      city: 'Kolkata',
+      preferred_location: matchingReq?.preferredArea || prop?.locality || 'Barasat, Kolkata',
+      property_type: matchingReq?.propertyType || prop?.property_type || 'Flat / Apartment',
+      configuration: matchingReq?.configuration || prop?.configuration || '2BHK',
+      budget: matchingReq?.budget || `${askingPrice} (Total: ${totalEst})`,
+      budget_min: matchingReq?.budget_min || 2500000,
+      budget_max: matchingReq?.budget_max || 5000000,
+      purchase_timeline: 'Immediate (< 30 Days)',
+      loan_required: true,
+      investment_purpose: matchingReq?.purpose || 'Self / End Use',
+      customer_status: 'COST_SHEET_CREATED',
+      status: 'COST_SHEET_CREATED',
+      priority: matchingReq?.priority || 'HOT',
+      quality_score: matchingReq?.leadScore || 88,
+      source: 'Cost Sheet Generation',
+      created_at: new Date().toISOString(),
+      is_deleted: false
+    };
+
+    const existingCustMatch = (getCustomers() || []).some((c: any) =>
+      (c.customer_number && c.customer_number === custId) ||
+      (cleanMobile && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile)
+    );
+    const updatedCustomersAfterSingleCs = existingCustMatch
+      ? (getCustomers() || []).map((c: any) =>
+          ((c.customer_number === custId || (cleanMobile && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile))
+            ? { ...c, customer_status: 'COST_SHEET_CREATED', status: 'COST_SHEET_CREATED' }
+            : c)
+        )
+      : [newCustomerRecord, ...(getCustomers() || [])];
+    setCustomers(updatedCustomersAfterSingleCs);
+
+    // Update or upsert matching request queue status to COST_SHEET_CREATED
+    let matchedInQueue = false;
+    const updatedMatchingAfterSingleCs = (getMatchingRequestsQueue() || []).map(req => {
+      const rMob = (req.mobile || '').replace(/\D/g, '');
+      if (req.requestId === matchId || (custId && req.customerNumber === custId) || (cleanMobile && cleanMobile.length >= 7 && rMob === cleanMobile)) {
+        matchedInQueue = true;
+        return {
+          ...req,
+          costSheetId: effectiveCostSheet.costSheetId,
+          status: 'COST_SHEET_CREATED',
+          handoffNote: undefined
+        };
+      }
+      return req;
+    });
+    if (!matchedInQueue && (custName || custId)) {
+      updatedMatchingAfterSingleCs.unshift({
+        id: matchId,
+        requestId: matchId,
+        customerName: custName,
+        customerNumber: custId,
+        mobile: custMobile,
+        configuration: matchingReq?.configuration || prop?.configuration || '2BHK',
+        preferredArea: matchingReq?.preferredArea || prop?.locality || 'Barasat, Kolkata',
+        budget: matchingReq?.budget || `${askingPrice} (Total: ${totalEst})`,
+        costSheetId: effectiveCostSheet.costSheetId,
+        status: 'COST_SHEET_CREATED',
+        date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+      });
+    }
+    setMatchingRequestsQueue(updatedMatchingAfterSingleCs);
+
+    if (syncAllToMongoDB) {
+      syncAllToMongoDB({
+        cost_sheets: updatedCostSheets,
+        matching_requests: updatedMatchingAfterSingleCs,
+        customers: updatedCustomersAfterSingleCs
+      });
+    }
+
+    const propCodeUpper = String(propCode).trim().toUpperCase();
+    setSelectedPropertyIds((prev: any[]) => prev.filter((id: any) => String(id || '').trim().toUpperCase() !== propCodeUpper));
+    setShowSingleCostSheetConfirmModal(null);
+    setSearchQuery('');
+    setIndividualCostSheetsSearch('');
+    setIndividualCostSheetsStatusFilter('ALL');
+    setActiveTab('cost_sheet_share');
+    setActiveCostSheetShareSubTab('individual_cost_sheets');
+    setShowViewIndividualCostSheetModal({
+      open: true,
+      costSheet: effectiveCostSheet
+    });
+  };
+
+  // BULK SELECTION HANDLER (ONE PROPERTY = ONE COST SHEET)
+  const handleBulkCreateCostSheets = () => {
+    if (getSelectedPropertyIds().length === 0) {
+      alert('⚠️ Please select at least one property from the checkbox list to create Cost Sheets.');
+      return;
+    }
+
+    const currentReq = resolveCurrentMatchingReq(getSelectedMatchingId());
+    const selectedSet = new Set(
+      (getSelectedPropertyIds() || []).map((id: string) => String(id || '').trim().toUpperCase()).filter(Boolean)
+    );
+    const selectedProps = (getProperties() || []).filter(p => {
+        const pCode = String(p.property_code || '').trim().toUpperCase();
+        const pId = String(p.id || '').trim().toUpperCase();
+        return (pCode && selectedSet.has(pCode)) || (pId && selectedSet.has(pId));
+      })
+      .map(p => {
+        const res = currentReq ? calculatePropertyMatchScore(currentReq, p) : null;
+        return {
+          ...p,
+          matchTotal: (res && res.total > 0) ? res.total : p.matchTotal
+        };
+      });
+
+    setShowBulkCostSheetConfirmModal({
+      open: true,
+      properties: selectedProps,
+      matchingReq: currentReq
+    });
+  };
+
+  // EXECUTE BULK CREATION
+  const executeBulkCostSheetsCreation = () => {
+    if (!showBulkCostSheetConfirmModal) return;
+    const { properties: selectedProps, matchingReq } = showBulkCostSheetConfirmModal;
+
+    const createdSheets: any[] = [];
+    const reactivatedSheetsById = new Map<string, any>();
+    const custMob = matchingReq?.mobile || getSelectedCust()?.mobile || '';
+    const cleanMob = custMob.replace(/\D/g, '');
+    const custId = matchingReq?.customerNumber || getSelectedCust()?.customer_number || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : `SRM-CUS-2026-000999`);
+    const matchId = matchingReq?.requestId || getSelectedMatchingId() || (cleanMob ? `SRM-MAT-2026-${cleanMob.slice(-6)}` : `SRM-MAT-2026-000999`);
+
+    let createdOffset = 0;
+    selectedProps.forEach((prop) => {
+      const propCode = prop.property_code || prop.id;
+
+      // Check active duplicate
+      const existing = findExistingActiveCostSheet(custId, matchId, propCode);
+      if (existing) {
+        createdSheets.push(existing);
+        return;
+      }
+
+      const calculated = calculateIndividualCostSheet(prop);
+      const shiftedExisting = findShiftedCostSheetForProperty(custId, matchId, propCode);
+      if (shiftedExisting) {
+        const freshObj = createCostSheetObject(prop, matchingReq, calculated, shiftedExisting.costSheetId || shiftedExisting.id, shiftedExisting.versionNumber || 1);
+        const reactivated = {
+          ...freshObj,
+          id: shiftedExisting.id || shiftedExisting.costSheetId,
+          costSheetId: shiftedExisting.costSheetId || shiftedExisting.id,
+          version: shiftedExisting.version || 'V01',
+          versionNumber: shiftedExisting.versionNumber || 1,
+          status: 'GENERATED',
+          visitId: undefined
+        };
+        reactivatedSheetsById.set(String(reactivated.costSheetId).toLowerCase(), reactivated);
+        createdSheets.push(reactivated);
+        return;
+      }
+
+      const nextId = generateNextIndividualCostSheetCode(createdOffset);
+      createdOffset += 1;
+
+      const sheetObj = createCostSheetObject(prop, matchingReq, calculated, nextId, 1);
+      createdSheets.push(sheetObj);
+    });
+
+    // Save newly created & reactivated sheets, and restore any previously shifted cost sheets for this customer
+    const baseUpdatedSheets = (individualCostSheets || []).map((cs: any) => {
+      const key = String(cs?.costSheetId || cs?.id || '').toLowerCase();
+      return (key && reactivatedSheetsById.has(key)) ? reactivatedSheetsById.get(key) : cs;
+    });
+    const newOnly = createdSheets.filter(cs => !baseUpdatedSheets.some(existing => existing.costSheetId === cs.costSheetId));
+    const updatedCostSheets = restoreCustomerShiftedCostSheets([...newOnly, ...baseUpdatedSheets], custId, matchId, cleanMob);
+    setIndividualCostSheets(updatedCostSheets);
+
+    // Automatically register/update customer in Customer Management (Customer Master Vault)
+    const custName = matchingReq?.customerName || getSelectedCust()?.name || getSelectedCust()?.full_name || 'Customer';
+    const custMobile = matchingReq?.mobile || getSelectedCust()?.mobile || '';
+    const cleanMobile = custMobile.replace(/\D/g, '');
+    const custEmail = matchingReq?.email || getSelectedCust()?.email || `${custName.toLowerCase().replace(/\s+/g, '.')}@gmail.com`;
+
+    const newCustomerRecord = {
+      id: `CUS-${custId}`,
+      customer_number: custId,
+      full_name: custName,
+      name: custName,
+      mobile: custMobile,
+      email: custEmail,
+      city: 'Kolkata',
+      preferred_location: matchingReq?.preferredArea || selectedProps[0]?.locality || 'Barasat, Kolkata',
+      property_type: matchingReq?.propertyType || selectedProps[0]?.property_type || 'Flat / Apartment',
+      configuration: matchingReq?.configuration || selectedProps[0]?.configuration || '2BHK',
+      budget: matchingReq?.budget || '₹25,00,000 - ₹38,00,000',
+      budget_min: matchingReq?.budget_min || 2500000,
+      budget_max: matchingReq?.budget_max || 5000000,
+      purchase_timeline: 'Immediate (< 30 Days)',
+      loan_required: true,
+      investment_purpose: matchingReq?.purpose || 'Self / End Use',
+      customer_status: 'COST_SHEET_CREATED',
+      status: 'COST_SHEET_CREATED',
+      priority: matchingReq?.priority || 'HOT',
+      quality_score: matchingReq?.leadScore || 88,
+      source: 'Cost Sheet Generation',
+      created_at: new Date().toISOString(),
+      is_deleted: false
+    };
+
+    const existingBulkCust = (getCustomers() || []).some((c: any) =>
+      (c.customer_number && c.customer_number === custId) ||
+      (cleanMobile && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile)
+    );
+    const updatedCustomersAfterBulkCs = existingBulkCust
+      ? (getCustomers() || []).map((c: any) =>
+          ((c.customer_number === custId || (cleanMobile && c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile))
+            ? { ...c, customer_status: 'COST_SHEET_CREATED', status: 'COST_SHEET_CREATED' }
+            : c)
+        )
+      : [newCustomerRecord, ...(getCustomers() || [])];
+    setCustomers(updatedCustomersAfterBulkCs);
+
+    // Update or upsert matching request status to COST_SHEET_CREATED
+    let matchedBulkInQueue = false;
+    const updatedMatchingAfterBulkCs = (getMatchingRequestsQueue() || []).map(req => {
+      const rMob = (req.mobile || '').replace(/\D/g, '');
+      if (req.requestId === matchId || (custId && req.customerNumber === custId) || (cleanMobile && cleanMobile.length >= 7 && rMob === cleanMobile)) {
+        matchedBulkInQueue = true;
+        return {
+          ...req,
+          costSheetId: createdSheets[0]?.costSheetId,
+          status: 'COST_SHEET_CREATED',
+          handoffNote: undefined
+        };
+      }
+      return req;
+    });
+    if (!matchedBulkInQueue && (custName || custId)) {
+      updatedMatchingAfterBulkCs.unshift({
+        id: matchId,
+        requestId: matchId,
+        customerName: custName,
+        customerNumber: custId,
+        mobile: custMobile,
+        configuration: matchingReq?.configuration || selectedProps[0]?.configuration || '2BHK',
+        preferredArea: matchingReq?.preferredArea || selectedProps[0]?.locality || 'Barasat, Kolkata',
+        budget: matchingReq?.budget || '₹25,00,000 - ₹38,00,000',
+        costSheetId: createdSheets[0]?.costSheetId,
+        status: 'COST_SHEET_CREATED',
+        date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+      });
+    }
+    setMatchingRequestsQueue(updatedMatchingAfterBulkCs);
+
+    if (syncAllToMongoDB) {
+      syncAllToMongoDB({
+        cost_sheets: updatedCostSheets,
+        matching_requests: updatedMatchingAfterBulkCs,
+        customers: updatedCustomersAfterBulkCs
+      });
+    }
+
+    setSelectedPropertyIds([]);
+    setShowBulkCostSheetConfirmModal(null);
+    setShowBulkCostSheetSuccessModal({
+      open: true,
+      createdSheets
+    });
+  };
+
+  // CALCULATE REVISION LIVE TOTALS HELPER
+  const calculateRevisionLiveTotals = (form: any) => {
+    const base = form.revBasePrice || 0;
+    const floor = form.revFloorRise || 0;
+    const plc = form.revPlc || 0;
+    const park = form.revParking || 0;
+    const club = form.revClub || 0;
+    const maint = form.revMaintenance || 0;
+    const infra = form.revInfraLegal || 0;
+    const disc = form.revDiscount || 0;
+
+    const brokBaseSum = base + floor + plc + park;
+    const brokPct = form.revBrokeragePct !== undefined ? Number(form.revBrokeragePct) : 0;
+    const brok = brokPct === 0 ? 0 : (brokPct > 0 ? Math.round((brokBaseSum * brokPct) / 100) : (form.revBrokerage || 0));
+
+    const subtotal = Math.max(0, (base + floor + plc + park + club + maint + infra) - disc);
+    const gstPct = form.revGstPct !== undefined ? form.revGstPct : 5;
+    const stampPct = form.revStampDutyPct !== undefined ? form.revStampDutyPct : 5;
+    const regPct = form.revRegPct !== undefined ? form.revRegPct : 1;
+
+    const gst = subtotal > 0 ? Math.round((subtotal * gstPct) / 100) : 0;
+    const stamp = subtotal > 0 ? Math.round((subtotal * stampPct) / 100) : 0;
+    const reg = subtotal > 0 ? Math.round((subtotal * regPct) / 100) : 0;
+    const grandTotal = subtotal + gst + stamp + reg + brok;
+
+    return { subtotal, gst, stamp, reg, grandTotal, brok };
+  };
+
+  // EXECUTE COST SHEET EDIT / REVISION (FULL DETAILS REVISION - V02, V03 OR IN-PLACE EDIT)
+  const executeCreateRevision = (inPlace: boolean = false) => {
+    if (!showRevisionModal) return;
+    const form = showRevisionModal;
+    const costSheet = form.costSheet;
+
+    const nextVerNum = inPlace ? (costSheet.versionNumber || 1) : ((costSheet.versionNumber || 1) + 1);
+    const newVerCode = inPlace ? (costSheet.version || 'V01') : `V0${nextVerNum}`;
+
+    const liveCalc = calculateRevisionLiveTotals(form);
+    const oldTotalStr = costSheet.formattedPriceBreakup?.totalEstimatedCostStr || formatIndianRupees(costSheet.pricingSnapshot?.totalEstimatedCost || 0);
+
+    const brokBaseSum = form.revBasePrice + form.revFloorRise + form.revPlc + form.revParking;
+    const brokPct = form.revBrokeragePct !== undefined ? Number(form.revBrokeragePct) : 0;
+    const finalBrokNum = brokPct === 0 ? 0 : (brokPct > 0 ? Math.round((brokBaseSum * brokPct) / 100) : (form.revBrokerage || 0));
+
+    // Detect changed fields for audit trail
+    const changedFields: string[] = [];
+    const origPs = costSheet.pricingSnapshot || {};
+    if (form.revBasePrice !== origPs.basePrice) changedFields.push('Base Asking Price');
+    if (form.revFloorRise !== origPs.floorRise) changedFields.push('Floor Rise Fee');
+    if (form.revPlc !== origPs.plc) changedFields.push('PLC Charge');
+    if (form.revParking !== origPs.parkingCharge) changedFields.push('Parking Charge');
+    if (form.revClub !== origPs.clubCharge) changedFields.push('Clubhouse Fee');
+    if (form.revMaintenance !== origPs.maintenance) changedFields.push('Maintenance Advance');
+    if (form.revInfraLegal !== ((origPs.infrastructureCharge || 0) + (origPs.legalCharge || 0))) changedFields.push('Infra & Legal');
+    if (finalBrokNum !== origPs.brokerageCharge || brokPct !== origPs.brokeragePct) changedFields.push('Brokerage Charge');
+    if (form.revDiscount !== origPs.discountAmount) changedFields.push('Special Discount');
+    if (form.revGstPct !== origPs.gstPct) changedFields.push('GST Rate');
+    if (form.revStampDutyPct !== origPs.stampDutyPct) changedFields.push('Stamp Duty Rate');
+    if (form.revRegPct !== origPs.registrationPct) changedFields.push('Registration Fee Rate');
+    if (form.customerName && form.customerName !== (costSheet.customerSnapshot?.customerName || costSheet.customerName)) changedFields.push('Customer Name');
+    if (form.customerMobile && form.customerMobile !== (costSheet.customerSnapshot?.mobile || costSheet.mobile)) changedFields.push('Customer Mobile');
+    if (form.revUnitNotes && form.revUnitNotes !== formatCostSheetTowerUnit(costSheet.propertySnapshot, undefined, true)) changedFields.push('Unit & Floor Notes');
+
+    const superAreaNum = parseSqftToNumeric(costSheet.propertySnapshot?.superBuiltupArea || costSheet.propertySnapshot?.super_builtup_area || costSheet.propertySnapshot?.builtupArea || costSheet.propertySnapshot?.carpetArea || 1250);
+    const ratePerSqft = superAreaNum > 0 ? Math.round(form.revBasePrice / superAreaNum) : 4000;
+
+    const newCustName = form.customerName || costSheet.customerSnapshot?.customerName || costSheet.customerName || 'Customer';
+    const newCustMob = form.customerMobile || costSheet.customerSnapshot?.mobile || costSheet.mobile || '';
+
+    const revisedSheet = {
+      ...costSheet,
+      customerName: newCustName,
+      mobile: newCustMob,
+      version: newVerCode,
+      versionNumber: nextVerNum,
+      status: inPlace ? (costSheet.status || 'GENERATED') : 'REVISED',
+      revisionReason: form.reason || (inPlace ? 'Cost sheet details edited.' : 'Manager approved price adjustment.'),
+      previousPriceStr: oldTotalStr,
+      changedFields: changedFields.length > 0 ? changedFields : ['Details & Pricing Update'],
+      customerSnapshot: {
+        ...costSheet.customerSnapshot,
+        customerName: newCustName,
+        mobile: newCustMob
+      },
+      propertySnapshot: {
+        ...costSheet.propertySnapshot,
+        towerUnit: form.revUnitNotes || costSheet.propertySnapshot?.towerUnit
+      },
+      pricingSnapshot: {
+        ...origPs,
+        basePrice: form.revBasePrice,
+        ratePerSqft: ratePerSqft,
+        floorRise: form.revFloorRise,
+        plc: form.revPlc,
+        parkingCharge: form.revParking,
+        clubCharge: form.revClub,
+        maintenance: form.revMaintenance,
+        infrastructureCharge: form.revInfraLegal,
+        legalCharge: 0,
+        brokeragePct: brokPct,
+        brokerageCharge: finalBrokNum,
+        discountAmount: form.revDiscount,
+        subtotalBeforeTax: liveCalc.subtotal,
+        gstPct: form.revGstPct,
+        gstAmount: liveCalc.gst,
+        stampDutyPct: form.revStampDutyPct,
+        stampDutyAmount: liveCalc.stamp,
+        registrationPct: form.revRegPct,
+        registrationAmount: liveCalc.reg,
+        totalEstimatedCost: liveCalc.grandTotal
+      },
+      formattedPriceBreakup: {
+        basePriceStr: formatIndianRupees(form.revBasePrice),
+        ratePerSqftStr: `₹${ratePerSqft.toLocaleString('en-IN')}/Sq.Ft.`,
+        floorRiseStr: form.revFloorRise > 0 ? formatIndianRupees(form.revFloorRise) : 'N/A',
+        plcStr: form.revPlc > 0 ? formatIndianRupees(form.revPlc) : 'N/A',
+        parkingStr: form.revParking > 0 ? formatIndianRupees(form.revParking) : 'N/A',
+        clubStr: form.revClub > 0 ? formatIndianRupees(form.revClub) : 'N/A',
+        maintenanceStr: form.revMaintenance > 0 ? formatIndianRupees(form.revMaintenance) : 'N/A',
+        infrastructureStr: form.revInfraLegal > 0 ? formatIndianRupees(form.revInfraLegal) : 'N/A',
+        brokerageStr: finalBrokNum > 0 ? `${formatIndianRupees(finalBrokNum)}${brokPct > 0 ? ` (${brokPct}%)` : ''}` : '0% (Zero Brokerage for Buyer)',
+        legalStr: form.revInfraLegal > 0 ? formatIndianRupees(form.revInfraLegal) : 'N/A',
+        otherStr: 'N/A',
+        discountStr: form.revDiscount > 0 ? formatIndianRupees(form.revDiscount) : 'N/A',
+        subtotalStr: formatIndianRupees(liveCalc.subtotal),
+        gstStr: `${formatIndianRupees(liveCalc.gst)} (${form.revGstPct}%)`,
+        stampDutyStr: `${formatIndianRupees(liveCalc.stamp)} (${form.revStampDutyPct}%)`,
+        registrationStr: `${formatIndianRupees(liveCalc.reg)} (${form.revRegPct}%)`,
+        totalEstimatedCostStr: formatIndianRupees(liveCalc.grandTotal)
+      },
+      updatedBy: 'Team Lead',
+      updatedAt: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+      auditLogs: [
+        {
+          timestamp: new Date().toISOString(),
+          user: 'Team Lead',
+          action: inPlace ? 'COST_SHEET_EDITED' : 'COST_SHEET_REVISED',
+          details: `${inPlace ? 'Edited' : 'Created Revision ' + newVerCode}. Modified: ${changedFields.join(', ') || 'Pricing'}. New Total: ${formatIndianRupees(liveCalc.grandTotal)}. Reason: ${form.reason || 'N/A'}`,
+          ip: '127.0.0.1',
+          device: 'Chrome / Windows 11'
+        },
+        ...(costSheet.auditLogs || [])
+      ]
+    };
+
+    setIndividualCostSheets(prev => prev.map(cs => cs.costSheetId === costSheet.costSheetId ? revisedSheet : cs));
+
+    // Update customers state if customer details changed
+    if (newCustName || newCustMob) {
+      const custId = costSheet.customerId || costSheet.customerSnapshot?.customerId || costSheet.customerSnapshot?.customerNumber;
+      if (custId) {
+        setCustomers(prev => prev.map(c => (c.customer_number === custId || c.id === custId) ? { ...c, full_name: newCustName, name: newCustName, mobile: newCustMob } : c));
+      }
+    }
+
+    setShowRevisionModal(null);
+    setShowViewIndividualCostSheetModal({
+      open: true,
+      costSheet: revisedSheet
+    });
+    alert(inPlace ? `✏️ Cost Sheet ${costSheet.costSheetId} updated successfully!` : `🚀 New Revision ${newVerCode} for Cost Sheet ${costSheet.costSheetId} created successfully!`);
+  };
+
+  const generateNextCostSheetCode = () => generateNextIndividualCostSheetCode();
+
+  const exportCostSheetCSV = () => {
+    const sourceList = (individualCostSheets && individualCostSheets.length > 0) ? individualCostSheets : costSheetShares;
+    const rows = (sourceList || []).map((cs: any) => {
+      const snap = cs.customerSnapshot || {};
+      return {
+        'Cost Sheet ID': cs.costSheetId || cs.id || '',
+        'Customer Tracking ID': cs.customerNumber || cs.customerId || snap.customerNumber || snap.customerId || '',
+        'Customer Name': cs.customerName || cs.name || snap.name || '',
+        'Customer Mobile': cs.mobile || cs.customerMobile || snap.mobile || '',
+        'Property Code': cs.propertyCode || cs.property_code || '',
+        'Property Title': cs.propertyName || cs.propertyTitle || '',
+        'Unit / Flat No': cs.unitNumber || cs.flat_no || '',
+        'Floor Number': cs.floor || '',
+        'Carpet Area (Sq.Ft.)': cs.carpetArea || '',
+        'Base Price (₹)': cs.basePrice || cs.basicCost || '',
+        'Total All-Inclusive Cost (₹)': cs.totalCost || cs.grandTotal || cs.finalPrice || '',
+        'Brokerage Payable (₹)': cs.brokerageAmount || '',
+        'Share Status': cs.status || 'SHARED',
+        'Shared By Executive': cs.sharedBy || cs.executive || '',
+        'Date Shared': cs.date || cs.createdAt || ''
+      };
+    });
+    downloadFormattedCSV(rows, 'Cost_Sheet_Sharing_Export');
+  };
+
+  return {
+    activeCostSheetShareSubTab,
+    setActiveCostSheetShareSubTab,
+    showCreateShareModal,
+    setShowCreateShareModal,
+    costSheetShares,
+    setCostSheetShares,
+    individualCostSheets,
+    setIndividualCostSheets,
+    individualCostSheetsSearch,
+    setIndividualCostSheetsSearch,
+    individualCostSheetsStatusFilter,
+    setIndividualCostSheetsStatusFilter,
+    showSingleCostSheetConfirmModal,
+    setShowSingleCostSheetConfirmModal,
+    showDuplicateCostSheetModal,
+    setShowDuplicateCostSheetModal,
+    showBulkCostSheetConfirmModal,
+    setShowBulkCostSheetConfirmModal,
+    showBulkCostSheetSuccessModal,
+    setShowBulkCostSheetSuccessModal,
+    showViewIndividualCostSheetModal,
+    setShowViewIndividualCostSheetModal,
+    showRevisionModal,
+    setShowRevisionModal,
+    calculateIndividualCostSheet,
+    formatFloorOrdinal,
+    formatCostSheetTowerUnit,
+    handleOpenRevisionModal,
+    downloadCostSheetPDF,
+    sendCostSheetWhatsApp,
+    generateNextIndividualCostSheetCode,
+    generateNextCostSheetCode,
+    findExistingActiveCostSheet,
+    createCostSheetObject,
+    handleRowLevelCreateCostSheet,
+    executeSingleCostSheetCreation,
+    handleBulkCreateCostSheets,
+    executeBulkCostSheetsCreation,
+    calculateRevisionLiveTotals,
+    executeCreateRevision,
+    exportCostSheetCSV
+  };
+};
+
+export interface CostSheetModalsProps {
+  isLight: boolean;
+  windowWidth: number;
+  customers: any[];
+  selectedCust: any;
+  properties: any[];
+  matchingRequestsQueue: any[];
+  individualCostSheets: any[];
+  showViewIndividualCostSheetModal: { open: boolean; costSheet: any } | null;
+  setShowViewIndividualCostSheetModal: React.Dispatch<React.SetStateAction<{ open: boolean; costSheet: any } | null>>;
+  showSingleCostSheetConfirmModal: { open: boolean; property: any; matchingReq: any; calculated: any; nextId: string } | null;
+  setShowSingleCostSheetConfirmModal: React.Dispatch<React.SetStateAction<{ open: boolean; property: any; matchingReq: any; calculated: any; nextId: string } | null>>;
+  showDuplicateCostSheetModal: { open: boolean; existingSheet: any; property: any } | null;
+  setShowDuplicateCostSheetModal: React.Dispatch<React.SetStateAction<{ open: boolean; existingSheet: any; property: any } | null>>;
+  showBulkCostSheetConfirmModal: { open: boolean; properties: any[]; matchingReq: any } | null;
+  setShowBulkCostSheetConfirmModal: React.Dispatch<React.SetStateAction<{ open: boolean; properties: any[]; matchingReq: any } | null>>;
+  showBulkCostSheetSuccessModal: { open: boolean; createdSheets: any[] } | null;
+  setShowBulkCostSheetSuccessModal: React.Dispatch<React.SetStateAction<{ open: boolean; createdSheets: any[] } | null>>;
+  showRevisionModal: any;
+  setShowRevisionModal: React.Dispatch<React.SetStateAction<any>>;
+  setShowScheduleVisitModal: React.Dispatch<React.SetStateAction<any>>;
+  setShowShiftToMatchingModal: React.Dispatch<React.SetStateAction<any>>;
+  setSelectedMatchingId: React.Dispatch<React.SetStateAction<string>>;
+  setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
+  setActiveTab: React.Dispatch<React.SetStateAction<string>>;
+  setActiveVisitSubTab: React.Dispatch<React.SetStateAction<any>>;
+  setActiveCostSheetShareSubTab: React.Dispatch<React.SetStateAction<string>>;
+  setIndividualCostSheetsSearch: React.Dispatch<React.SetStateAction<string>>;
+  setIndividualCostSheetsStatusFilter: React.Dispatch<React.SetStateAction<string>>;
+  formatCostSheetTowerUnit: (propObj: any, matchedProp?: any, includeFacing?: boolean) => string;
+  formatFloorOrdinal: (raw: any) => string;
+  downloadCostSheetPDF: (costSheet: any) => void;
+  sendCostSheetWhatsApp: (costSheet: any, autoPrintPdf?: boolean) => void;
+  handleOpenRevisionModal: (costSheet: any) => void;
+  executeSingleCostSheetCreation: () => void;
+  executeBulkCostSheetsCreation: () => void;
+  calculateRevisionLiveTotals: (form: any) => any;
+  executeCreateRevision: (inPlace?: boolean) => void;
+}
+
+export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
+  isLight,
+  windowWidth,
+  customers,
+  selectedCust,
+  properties,
+  matchingRequestsQueue,
+  individualCostSheets,
+  showViewIndividualCostSheetModal,
+  setShowViewIndividualCostSheetModal,
+  showSingleCostSheetConfirmModal,
+  setShowSingleCostSheetConfirmModal,
+  showDuplicateCostSheetModal,
+  setShowDuplicateCostSheetModal,
+  showBulkCostSheetConfirmModal,
+  setShowBulkCostSheetConfirmModal,
+  showBulkCostSheetSuccessModal,
+  setShowBulkCostSheetSuccessModal,
+  showRevisionModal,
+  setShowRevisionModal,
+  setShowScheduleVisitModal,
+  setShowShiftToMatchingModal,
+  setSelectedMatchingId,
+  setSearchQuery,
+  setActiveTab,
+  setActiveVisitSubTab,
+  setActiveCostSheetShareSubTab,
+  setIndividualCostSheetsSearch,
+  setIndividualCostSheetsStatusFilter,
+  formatCostSheetTowerUnit,
+  formatFloorOrdinal,
+  downloadCostSheetPDF,
+  sendCostSheetWhatsApp,
+  handleOpenRevisionModal,
+  executeSingleCostSheetCreation,
+  executeBulkCostSheetsCreation,
+  calculateRevisionLiveTotals,
+  executeCreateRevision
+}) => {
+  return (
+    <>
+      {showViewIndividualCostSheetModal && showViewIndividualCostSheetModal.open && showViewIndividualCostSheetModal.costSheet && (() => {
+        const cs = showViewIndividualCostSheetModal.costSheet;
+        const cust = cs.customerSnapshot || {};
+        const prop = cs.propertySnapshot || {};
+        const match = cs.matchSnapshot || {};
+        const pricing = cs.pricingSnapshot || {};
+        const pb = cs.formattedPriceBreakup || {};
+
+        const custName = cust.customerName || cs.customerName || 'Valued Customer';
+        const custMobile = cust.mobile || cs.mobile || '91-9593193209';
+        const custId = cust.customerId || cust.customerNumber || cs.customerId || 'SRM-CUS-2026-000192';
+        const matchId = match.matchId || cs.matchId || 'SRM-MAT-2026-710021';
+        const liveViewCust = (customers || []).find((c: any) =>
+          (c.customer_number && custId && c.customer_number === custId) ||
+          (c.id && custId && c.id === custId)
+        );
+        const liveViewMatch = (matchingRequestsQueue || []).find((m: any) =>
+          (m.requestId && matchId && m.requestId === matchId) ||
+          (m.customerNumber && custId && m.customerNumber === custId)
+        );
+        const formatViewBudget = (obj: any): string => {
+          if (!obj) return '';
+          if (obj.budgetRange && String(obj.budgetRange).trim()) return String(obj.budgetRange).trim();
+          if (obj.budget && String(obj.budget).trim()) return String(obj.budget).trim();
+          const bMin = obj.budget_min;
+          const bMax = obj.budget_max;
+          if (bMin || bMax) {
+            const minUnit = obj.budget_min_unit || obj.budget_unit || 'Lakhs';
+            const maxUnit = obj.budget_max_unit || obj.budget_unit || 'Lakhs';
+            if (bMin && bMax) {
+              return minUnit === maxUnit ? `₹${bMin} – ₹${bMax} ${maxUnit}` : `₹${bMin} ${minUnit} – ₹${bMax} ${maxUnit}`;
+            }
+            return `₹${bMin || bMax} ${bMin ? minUnit : maxUnit}`;
+          }
+          return '';
+        };
+
+        const custEmail = (cust.email && cust.email !== 'customer@example.com' ? cust.email : '') || (liveViewCust?.email && liveViewCust.email !== 'customer@example.com' ? liveViewCust.email : '') || 'N/A';
+        const preferredLoc = cust.preferredLocation || liveViewMatch?.preferredArea || liveViewCust?.preferred_location || prop.locality || cs.locality || '';
+        const budgetRange = cust.budgetRange || formatViewBudget(liveViewMatch) || formatViewBudget(liveViewCust) || cust.budget || 'As per Requirement';
+        
+        const propTitle = prop.propertyTitle || prop.projectName || cs.propertyTitle || 'Selected Property';
+        const devName = prop.developerName || cs.developerName || 'Partner Developer Builder';
+        const locality = prop.locality || cs.locality || 'N/A';
+        const bhk = prop.bhk || prop.configuration || cs.bhk || '2BHK';
+
+        const propCategory = prop.property_type || prop.propertyType || cs.propertyType || 'Flat / Apartment';
+        const propCode = prop.propertyCode || cs.propertyCode || cs.propertyId || 'SRM-PROP-2026-000437';
+        const matchedViewProp = properties.find((p: any) => p.property_code === propCode || p.id === propCode);
+        const rawReqPurpose = cust.purpose && cust.purpose !== 'Self / End Use'
+          ? cust.purpose
+          : (liveViewMatch?.transactionType || liveViewMatch?.requirementType || matchedViewProp?.transaction_type || cust.purpose || liveViewCust?.purpose || 'Buy / Outright Purchase');
+        const reqStr = cust.requirement || `${bhk} (${String(rawReqPurpose).toUpperCase()})`;
+        const towerUnit = formatCostSheetTowerUnit(prop, matchedViewProp);
+        const floorRiseLabel = formatFloorOrdinal(
+          prop.floor || prop.floor_num || prop.floor_number || prop.unit_floor ||
+          matchedViewProp?.floor_num || matchedViewProp?.floor_number || matchedViewProp?.floor || ''
+        );
+        
+        const superAreaRaw = prop.superBuiltupArea || prop.super_builtup_area || cs.superBuiltupArea || '1150';
+        const superAreaNum = parseFloat(String(superAreaRaw).replace(/,/g, '').replace(/[^\d.]/g, '')) || 1150;
+        const superAreaStr = String(superAreaRaw).includes('Sq.Ft.') ? String(superAreaRaw) : `${superAreaNum.toLocaleString('en-IN')} Sq.Ft.`;
+
+        const carpetAreaRaw = prop.carpetArea || (superAreaNum ? (superAreaNum * 0.75) : 862.5);
+        const carpetAreaStr = typeof carpetAreaRaw === 'number' ? `${carpetAreaRaw.toLocaleString('en-IN')} Sq.Ft.` : (String(carpetAreaRaw).includes('Sq.Ft.') ? String(carpetAreaRaw) : `${carpetAreaRaw} Sq.Ft.`);
+
+        const matchScore = match.matchScore || cs.matchScore || 100;
+        const salesExec = cs.preparedBy || cs.prepared_by || cs.salesExec || cs.sales_exec || cs.salesExecutive || cs.sales_executive || cs.createdBy || cs.created_by || cs.assignedSalesperson || cs.assigned_salesperson || cust.preparedBy || cust.assignedSalesperson || cust.assigned_salesperson || cust.salesExecutive || cust.executive_name || cust.assigned_to || match.assignedSalesperson || match.assigned_salesperson || match.salesExecutive || 'Priya Nair (Sales Exec)';
+        // Format cost sheet creation date & time in local timezone (e.g. 13 Oct 2026 01:26 PM)
+        const formatCostSheetDateTime = (raw: any): string => {
+          if (!raw) {
+            const now = new Date();
+            return now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+          }
+          if (typeof raw === 'string') {
+            // If already formatted human-readable string without ISO T/Z
+            if (!raw.includes('T') && !raw.endsWith('Z') && (raw.includes('AM') || raw.includes('PM'))) {
+              return raw;
+            }
+            const d = new Date(raw);
+            if (!isNaN(d.getTime())) {
+              return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+            }
+            return raw;
+          }
+          const d = new Date(raw);
+          if (!isNaN(d.getTime())) {
+            return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+          }
+          return String(raw);
+        };
+        const rawTimeVal = cs.createdAt || cs.created_at || cs.date || cs.updatedAt;
+        const timestampIso = formatCostSheetDateTime(rawTimeVal);
+
+        const costSheetCode = cs.costSheetId || 'COST-SHEET-2026-000001';
+        const versionTag = cs.version || 'V01';
+        const statusTag = cs.status || 'GENERATED';
+
+        const basePriceNum = pricing.basePrice || (parseFloat(String(pb.basePriceStr || '').replace(/,/g, '').replace(/[^\d.]/g, '')) || 4025000);
+        const ratePerSqftNum = (basePriceNum > 0 && superAreaNum > 0) ? Math.round(basePriceNum / superAreaNum) : (pricing.ratePerSqft || 3500);
+        const ratePerSqftStr = pb.ratePerSqftStr || `₹${ratePerSqftNum.toLocaleString('en-IN')}/Sq.Ft.`;
+        const basePriceStr = pb.basePriceStr || `₹${Number(basePriceNum).toLocaleString('en-IN')}`;
+
+        const floorRiseNum = pricing.floorRise !== undefined ? pricing.floorRise : parsePriceToNumeric(pb.floorRiseStr || 0);
+        const floorRiseStr = pb.floorRiseStr || (floorRiseNum ? formatIndianRupees(floorRiseNum) : 'N/A');
+        const plcNum = pricing.plc !== undefined ? pricing.plc : parsePriceToNumeric(pb.plcStr || 0);
+        const plcStr = pb.plcStr || (plcNum ? formatIndianRupees(plcNum) : 'N/A');
+        const normalizeZeroChargeDisplay = (num: number, rawStr: any) => {
+          if (num > 0) return formatIndianRupees(num);
+          if (rawStr && typeof rawStr === 'string') {
+            const s = rawStr.trim();
+            if (s && !s.toLowerCase().includes('included') && !s.toLowerCase().includes('n/a') && parsePriceToNumeric(s) > 0) {
+              return s;
+            }
+          }
+          return 'N/A';
+        };
+
+        const parkingNum = pricing.parkingCharge !== undefined ? pricing.parkingCharge : parsePriceToNumeric(pb.parkingStr || 0);
+        const parkingStr = normalizeZeroChargeDisplay(parkingNum, pb.parkingStr);
+        const clubNum = pricing.clubCharge !== undefined ? pricing.clubCharge : parsePriceToNumeric(pb.clubStr || 0);
+        const clubStr = normalizeZeroChargeDisplay(clubNum, pb.clubStr);
+        const maintNum = pricing.maintenance !== undefined ? pricing.maintenance : parsePriceToNumeric(pb.maintenanceStr || 0);
+        const maintStr = normalizeZeroChargeDisplay(maintNum, pb.maintenanceStr);
+        const infraNum = pricing.infrastructureCharge !== undefined ? pricing.infrastructureCharge : parsePriceToNumeric(pb.infrastructureStr || 0);
+        const infraStr = normalizeZeroChargeDisplay(infraNum, pb.infrastructureStr);
+        const discNum = pricing.discountAmount !== undefined && pricing.discountAmount > 0 ? pricing.discountAmount : parsePriceToNumeric(cs.discountAmount || prop.discount_amount || prop.discount || 0);
+        const discountStr = pb.discountStr && pb.discountStr !== 'N/A' ? pb.discountStr : (discNum > 0 ? formatIndianRupees(discNum) : 'N/A');
+
+        const calculatedSubtotal = Math.max(0, (basePriceNum + floorRiseNum + plcNum + parkingNum + (typeof clubNum === 'number' ? clubNum : 0) + (typeof maintNum === 'number' ? maintNum : 0) + (typeof infraNum === 'number' ? infraNum : 0)) - discNum);
+        const subtotalNum = calculatedSubtotal > 0 ? calculatedSubtotal : (pricing.subtotalBeforeTax || basePriceNum);
+        const subtotalStr = formatIndianRupees(subtotalNum);
+
+        const gstPct = pricing.gstPct !== undefined ? pricing.gstPct : 0;
+        const gstAmtNum = gstPct > 0 ? Math.round(subtotalNum * (gstPct / 100)) : 0;
+        const gstStr = gstAmtNum > 0 ? `${formatIndianRupees(gstAmtNum)} (${gstPct}%)` : `₹0 (${gstPct}%)`;
+
+        const stampPct = pricing.stampDutyPct !== undefined ? pricing.stampDutyPct : 5;
+        const stampAmtNum = stampPct > 0 ? Math.round(subtotalNum * (stampPct / 100)) : 0;
+        const stampStr = stampAmtNum > 0 ? `${formatIndianRupees(stampAmtNum)} (${stampPct}%)` : `₹0 (${stampPct}%)`;
+
+        const regPct = pricing.registrationPct !== undefined ? pricing.registrationPct : 1;
+        const regAmtNum = regPct > 0 ? Math.round(subtotalNum * (regPct / 100)) : 0;
+        const regStr = regAmtNum > 0 ? `${formatIndianRupees(regAmtNum)} (${regPct}%)` : `₹0 (${regPct}%)`;
+
+        const lawyerChargeNum = pricing.lawyerCharge !== undefined
+          ? pricing.lawyerCharge
+          : parsePriceToNumeric(matchedViewProp?.lawyer_charge || matchedViewProp?.lawyer_fee || matchedViewProp?.legal_verification_charge || 0);
+        const lawyerStr = normalizeZeroChargeDisplay(
+          lawyerChargeNum,
+          pb.lawyerStr || (pb.legalStr && pb.legalStr !== 'N/A' && pb.legalStr !== infraStr ? pb.legalStr : '')
+        );
+        const brokChargeNum = pricing.brokerageCharge !== undefined ? pricing.brokerageCharge : parsePriceToNumeric(pb.brokerageStr || 0);
+        const brokPct = pricing.brokeragePct !== undefined ? pricing.brokeragePct : 0;
+        const brokStr = brokChargeNum > 0 ? `${formatIndianRupees(brokChargeNum)}${brokPct > 0 ? ` (${brokPct}%)` : ''}` : (pb.brokerageStr || '0% (Zero Brokerage for Buyer)');
+
+        const totalEstNum = subtotalNum + gstAmtNum + stampAmtNum + regAmtNum + (brokChargeNum > 0 ? brokChargeNum : 0);
+        const totalEstStr = formatIndianRupees(totalEstNum);
+
+        const dynamicFacing = prop.facing || matchedViewProp?.facing || '';
+        const dynamicPossession = prop.possessionStatus || prop.handoverDate || matchedViewProp?.possession_status || matchedViewProp?.handover_month_year || '';
+        const facingPossession = prop.facingPossession || ([dynamicFacing, dynamicPossession].filter(Boolean).join(' • ') || 'N/A');
+
+        const dynamicRadiusVal = match.radiusKm || liveViewMatch?.radiusKm || liveViewMatch?.radius_km || liveViewCust?.radius_km || 2;
+        const dynamicMatchPoss = dynamicPossession || 'Ready to Move';
+        const dynamicMatchFactors: string[] = (Array.isArray(match.matchFactors) && match.matchFactors.length > 0)
+          ? match.matchFactors
+          : [
+              '✓ Preferred Location',
+              `✓ Within ${dynamicRadiusVal} KM Radius`,
+              '✓ Within Budget',
+              `✓ ${bhk} Satisfied`,
+              `✓ ${dynamicMatchPoss}`
+            ];
+
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.88)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', justifyContent: 'center', zIndex: 2200, padding: windowWidth <= 640 ? '8px' : '16px', overflowY: 'auto' }}>
+                        <style>{`
+              @media print {
+                @page {
+                  size: A4 portrait;
+                  margin: 3mm 4mm 3mm 4mm;
+                }
+                html, body {
+                  background: #ffffff !important;
+                  color: #0f172a !important;
+                  height: auto !important;
+                  width: 100% !important;
+                  overflow: visible !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  -webkit-print-color-adjust: exact !important;
+                  print-color-adjust: exact !important;
+                }
+                body * {
+                  visibility: hidden !important;
+                }
+                .printable-contract-card,
+                .printable-contract-card * {
+                  visibility: visible !important;
+                }
+                .printable-contract-card {
+                  position: absolute !important;
+                  left: 0 !important;
+                  top: 0 !important;
+                  width: 100% !important;
+                  max-width: 100% !important;
+                  height: auto !important;
+                  padding: 8px 12px !important;
+                  margin: 0 !important;
+                  border: none !important;
+                  box-shadow: none !important;
+                  background: #ffffff !important;
+                  color: #0f172a !important;
+                  border-radius: 0 !important;
+                  gap: 6px !important;
+                  box-sizing: border-box !important;
+                  font-size: 1.25rem !important;
+                }
+                .printable-contract-card h2 {
+                  font-size: 1.9rem !important;
+                }
+                .printable-contract-card h3 {
+                  font-size: 1.5rem !important;
+                }
+                .printable-contract-card h4 {
+                  font-size: 1.3rem !important;
+                }
+                .printable-contract-card div, 
+                .printable-contract-card span, 
+                .printable-contract-card strong, 
+                .printable-contract-card p {
+                  font-size: 1.25rem !important;
+                }
+                .printable-contract-card table td, 
+                .printable-contract-card table th {
+                  padding: 4px 10px !important;
+                  font-size: 1.15rem !important;
+                }
+                .no-print {
+                  display: none !important;
+                  height: 0 !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                }
+              }
+            `}</style>
+
+            <div className="printable-costsheet-modal-wrapper" style={{ background: '#1e293b', border: '1px solid #334155', width: windowWidth <= 640 ? '100%' : '96vw', maxWidth: '880px', maxHeight: windowWidth <= 640 ? '98vh' : '96vh', borderRadius: windowWidth <= 640 ? '12px' : '18px', padding: '0', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.75)', boxSizing: 'border-box' }}>
+              
+              {/* MODAL DARK HEADER BAR WITH ACTION BUTTONS TOOLBAR */}
+              <div className="no-print" style={{ background: '#0f172a', borderBottom: '1px solid #334155', padding: windowWidth <= 640 ? '10px 12px' : '14px 20px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <div style={{ background: 'rgba(2, 132, 199, 0.2)', border: '1px solid #0284c7', padding: '6px', borderRadius: '8px', color: '#38bdf8', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                      📜
+                    </div>
+                    <div>
+                      <h3 style={{ margin: 0, color: '#ffffff', fontSize: windowWidth <= 640 ? '0.88rem' : '1.05rem', fontWeight: '900', letterSpacing: '0.3px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        INDIVIDUAL PROPERTY COST SHEET — <span style={{ color: '#38bdf8', fontFamily: 'monospace' }}>{costSheetCode}</span>
+                      </h3>
+                      <div style={{ fontSize: '0.74rem', color: '#f59e0b', fontWeight: '800', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span>VERSION {versionTag}</span>
+                        <span>•</span>
+                        <span>STATUS: {statusTag}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button 
+                    onClick={() => setShowViewIndividualCostSheetModal(null)}
+                    style={{ background: 'rgba(255, 255, 255, 0.08)', border: '1px solid #334155', color: '#94a3b8', borderRadius: '8px', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', fontWeight: '900', fontSize: '1.1rem' }}
+                    title="Close Cost Sheet Modal"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                {/* ACTION TOOLBAR BUTTONS */}
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <button 
+                    onClick={() => downloadCostSheetPDF(cs)}
+                    style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: windowWidth <= 640 ? '6px 10px' : '7px 14px', borderRadius: '7px', fontWeight: '800', fontSize: windowWidth <= 640 ? '0.72rem' : '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', boxShadow: '0 2px 8px rgba(34, 197, 94, 0.3)' }}
+                  >
+                    📥 Download PDF
+                  </button>
+                  <button 
+                    onClick={() => window.print()}
+                    style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: windowWidth <= 640 ? '6px 10px' : '7px 14px', borderRadius: '7px', fontWeight: '800', fontSize: windowWidth <= 640 ? '0.72rem' : '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', boxShadow: '0 2px 8px rgba(2, 132, 199, 0.3)' }}
+                  >
+                    🖨️ Print Cost Sheet
+                  </button>
+                  <button 
+                    onClick={() => {
+                      const msg = `Hello ${custName},\n\nGreetings from Swaramayi Real Estate Marketing! 🏡\n\nHere is your official Property Cost Sheet Breakdown & Investment Summary:\n\n📄 Cost Sheet ID: ${costSheetCode} (${versionTag})\n📍 Locality: ${locality}\n📐 Configuration: ${bhk}\n📐 Super Built-Up Area: ${superAreaStr}\n🏷️ Asking Rate per Sq.Ft.: ${ratePerSqftStr}\n\n💰 Price Breakdown:\n• Asking Base Price: ${basePriceStr}\n• Total Estimated Cost (Incl. Taxes & Charges): ${totalEstStr}\n\nPlease review the details. Reply to schedule a site visit or ask any questions!\n\nThank you,\nSwaramayi Real Estate Team`;
+                      window.open(`https://api.whatsapp.com/send?phone=${(custMobile || '').replace(/\D/g, '')}&text=${encodeURIComponent(msg)}`, '_blank');
+                    }}
+                    style={{ background: '#eab308', color: '#0f172a', border: 'none', padding: windowWidth <= 640 ? '6px 10px' : '7px 14px', borderRadius: '7px', fontWeight: '900', fontSize: windowWidth <= 640 ? '0.72rem' : '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', boxShadow: '0 2px 8px rgba(234, 179, 8, 0.3)' }}
+                  >
+                    📲 Send to Customer
+                  </button>
+                  <button 
+                    onClick={() => {
+                      setShowViewIndividualCostSheetModal(null);
+                      if (setActiveTab) setActiveTab('visit_management');
+                      if (setActiveVisitSubTab) setActiveVisitSubTab('visit_route_planner');
+                      if (setShowScheduleVisitModal) setShowScheduleVisitModal({ open: true, costSheet: cs });
+                    }}
+                    style={{ background: 'linear-gradient(135deg, #a855f7 0%, #7e22ce 100%)', color: '#ffffff', border: 'none', padding: windowWidth <= 640 ? '6px 10px' : '7px 14px', borderRadius: '7px', fontWeight: '900', fontSize: windowWidth <= 640 ? '0.72rem' : '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', boxShadow: '0 2px 8px rgba(168, 85, 247, 0.3)' }}
+                  >
+                    🚖 Visit Schedule
+                  </button>
+                  <button 
+                    onClick={() => {
+                      setShowViewIndividualCostSheetModal(null);
+                      handleOpenRevisionModal(cs);
+                    }}
+                    style={{ background: 'transparent', color: '#f59e0b', border: '1px solid #f59e0b', padding: windowWidth <= 640 ? '5px 10px' : '6px 14px', borderRadius: '7px', fontWeight: '800', fontSize: windowWidth <= 640 ? '0.72rem' : '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px' }}
+                  >
+                    ✏️ Create Revision
+                  </button>
+                  <button 
+                    onClick={() => {
+                      setShowViewIndividualCostSheetModal(null);
+                      if (setShowShiftToMatchingModal) {
+                        setShowShiftToMatchingModal({
+                          open: true,
+                          item: cs,
+                          customerName: custName,
+                          customerNumber: custId,
+                          mobile: custMobile,
+                          matchId: matchId,
+                          propertyTitle: propTitle,
+                          note: ''
+                        });
+                      } else {
+                        if (setSelectedMatchingId) setSelectedMatchingId(matchId);
+                        if (setSearchQuery) setSearchQuery('');
+                        if (setActiveTab) setActiveTab('matching_management');
+                      }
+                    }}
+                    style={{ background: '#0284c7', color: '#ffffff', border: '1px solid #38bdf8', padding: windowWidth <= 640 ? '5px 10px' : '6px 14px', borderRadius: '7px', fontWeight: '800', fontSize: windowWidth <= 640 ? '0.72rem' : '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px' }}
+                  >
+                    ⚡ Shift to Matching (Other Property)
+                  </button>
+                </div>
+              </div>
+
+              {/* MAIN SCROLLABLE CONTENT BODY */}
+              <div className="printable-costsheet-modal-body-wrapper" style={{ flex: 1, overflowY: 'auto', padding: windowWidth <= 640 ? '10px 8px' : '16px 18px', background: '#0f172a' }}>
+                
+                {/* WHITE PRINTABLE SHEET CARD */}
+                <div className="printable-contract-card" style={{ background: '#ffffff', color: '#0f172a', borderRadius: '12px', padding: windowWidth <= 640 ? '12px 10px' : '16px 20px', display: 'flex', flexDirection: 'column', gap: '8px', boxShadow: '0 10px 30px rgba(0,0,0,0.3)', boxSizing: 'border-box', maxWidth: '100%', overflow: 'hidden' }}>
+                  
+                  {/* BRAND HEADER */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid #0284c7', paddingBottom: '8px', gap: '10px', flexWrap: windowWidth <= 640 ? 'wrap' : 'nowrap' }}>
+                    <div style={{ flex: '1 1 200px', minWidth: 0 }}>
+                      <h2 style={{ fontSize: windowWidth <= 640 ? '1.15rem' : '1.5rem', fontWeight: '900', color: '#0284c7', margin: '0 0 2px 0', letterSpacing: '-0.3px', textTransform: 'uppercase' }}>
+                        SWARAMAYI REAL ESTATE MARKETING
+                      </h2>
+                      <div style={{ fontSize: '0.74rem', fontWeight: '800', color: '#64748b', letterSpacing: '0.4px', textTransform: 'uppercase', marginBottom: '2px' }}>
+                        ENTERPRISE REAL ESTATE SOLUTION • OFFICIAL PROPERTY COST SHEET
+                      </div>
+                      <div style={{ fontSize: '0.74rem', color: '#475569', fontWeight: '600', lineHeight: '1.35' }}>
+                        4, Samarkunja Apartment, Sarada Sarani, Udayrajpur,
+                        <br />
+                        Madhyamgram, Kolkata - 700129 • Phone: +91 89021 30791
+                      </div>
+                    </div>
+
+                    {/* COST SHEET ID HIGHLIGHT CARD */}
+                    <div style={{ background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '8px', padding: '8px 12px', textAlign: windowWidth <= 640 ? 'left' : 'right', flexShrink: 0, width: windowWidth <= 640 ? '100%' : 'auto', minWidth: windowWidth <= 640 ? 0 : '195px', boxSizing: 'border-box' }}>
+                      <div style={{ fontSize: '0.72rem', fontWeight: '800', color: '#64748b', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
+                        COST SHEET ID
+                      </div>
+                      <div style={{ fontSize: '1.02rem', fontWeight: '900', color: '#0284c7', fontFamily: 'monospace', margin: '1px 0' }}>
+                        {costSheetCode}
+                      </div>
+                      <div style={{ display: 'flex', gap: '4px', justifyContent: windowWidth <= 640 ? 'flex-start' : 'flex-end', marginTop: '3px' }}>
+                        <span style={{ background: 'rgba(2, 132, 199, 0.12)', color: '#0284c7', border: '1px solid #38bdf8', padding: '2px 7px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: '900' }}>
+                          VERSION: {versionTag}
+                        </span>
+                        <span style={{ background: 'rgba(34, 197, 94, 0.12)', color: '#16a34a', border: '1px solid #4ade80', padding: '2px 7px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: '900' }}>
+                          {statusTag}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* DATE & METADATA BANNER STRIP */}
+                  <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '6px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: windowWidth <= 640 ? '0.72rem' : '0.80rem' }}>
+                    <div>
+                      <span style={{ color: '#64748b', fontWeight: '700' }}>Date & Time: </span>
+                      <strong style={{ color: '#0f172a', fontFamily: 'monospace' }}>{timestampIso}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: '#64748b', fontWeight: '700' }}>Customer ID: </span>
+                      <strong style={{ color: '#0284c7', fontFamily: 'monospace' }}>{custId}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: '#64748b', fontWeight: '700' }}>Match ID: </span>
+                      <strong style={{ color: '#d97706', fontFamily: 'monospace' }}>{matchId}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: '#64748b', fontWeight: '700' }}>Prepared By: </span>
+                      <strong style={{ color: '#0f172a' }}>{salesExec}</strong>
+                    </div>
+                  </div>
+
+                  {/* 2-COLUMN GRID: CUSTOMER & PROPERTY SPECIFICATIONS */}
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '10px' }}>
+                    
+                    {/* CUSTOMER INFORMATION CARD */}
+                    <div style={{ background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '8px', padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', borderBottom: '1px solid #e2e8f0', paddingBottom: '4px', color: '#0284c7', fontWeight: '900', fontSize: '0.82rem' }}>
+                        <span>👤</span>
+                        <span>CUSTOMER INFORMATION</span>
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '0.78rem' }}>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Customer Name: </span>
+                          <strong style={{ color: '#0f172a' }}>{custName}</strong>
+                        </div>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Mobile Number: </span>
+                          <strong style={{ color: '#16a34a', fontFamily: 'monospace' }}>{custMobile}</strong>
+                        </div>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Email Address: </span>
+                          <span style={{ color: '#0f172a', fontWeight: '600' }}>{custEmail}</span>
+                        </div>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Preferred Location: </span>
+                          <span style={{ color: '#0f172a', fontWeight: '600' }}>{preferredLoc}</span>
+                        </div>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Budget Range: </span>
+                          <strong style={{ color: '#16a34a' }}>{budgetRange}</strong>
+                        </div>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Requirement: </span>
+                          <span style={{ color: '#0f172a', fontWeight: '700' }}>{reqStr}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* PROPERTY & UNIT SPECIFICATIONS CARD */}
+                    <div style={{ background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '8px', padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', borderBottom: '1px solid #e2e8f0', paddingBottom: '4px', color: '#0284c7', fontWeight: '900', fontSize: '0.82rem' }}>
+                        <span>🏢</span>
+                        <span>PROPERTY & UNIT SPECIFICATIONS</span>
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '0.78rem' }}>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Property Category Type: </span>
+                          <strong style={{ color: '#0f172a' }}>{propCategory}</strong>
+                        </div>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Property Code: </span>
+                          <strong style={{ color: '#0284c7', fontFamily: 'monospace' }}>{propCode}</strong>
+                        </div>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Tower / Floor / Unit: </span>
+                          <strong style={{ color: '#0f172a' }}>{towerUnit}</strong>
+                        </div>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Super Built-Up Area: </span>
+                          <strong style={{ color: '#0f172a' }}>{superAreaStr}</strong>
+                        </div>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Carpet Area: </span>
+                          <strong style={{ color: '#d97706' }}>{carpetAreaStr}</strong>
+                        </div>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Asking Rate per Sq.Ft.: </span>
+                          <strong style={{ color: '#16a34a' }}>{ratePerSqftStr}</strong>
+                        </div>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Facing & Possession: </span>
+                          <span style={{ color: '#0f172a', fontWeight: '700' }}>{facingPossession}</span>
+                        </div>
+                        <div>
+                          <span style={{ color: '#64748b', fontWeight: '600' }}>Locality Hub / Sector: </span>
+                          <strong style={{ color: '#0284c7' }}>{locality}</strong>
+                        </div>
+                      </div>
+                    </div>
+
+                  </div>
+
+                  {/* MATCHING COMPATIBILITY SCORE BANNER */}
+                  <div style={{ background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '8px', padding: '6px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <div>
+                      <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: '800', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
+                        MATCHING COMPATIBILITY SCORE
+                      </div>
+                      <div style={{ fontSize: '0.90rem', fontWeight: '900', color: '#16a34a', display: 'flex', alignItems: 'center', gap: '4px', marginTop: '1px' }}>
+                        <span>🔥</span>
+                        <span>{matchScore}% COMPATIBILITY MATCH</span>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                      {dynamicMatchFactors.map((factor, fIdx) => (
+                        <span key={fIdx} style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', borderRadius: '4px', padding: '2px 7px', fontSize: '0.74rem', fontWeight: '800' }}>
+                          {factor.startsWith('✓') ? factor : `✓ ${factor}`}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* ITEMIZED PROPERTY PRICE & TAX BREAKUP TABLE SECTION */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '2px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                      <h4 style={{ color: '#0284c7', fontWeight: '900', fontSize: '0.85rem', margin: 0, display: 'flex', alignItems: 'center', gap: '5px' }}>
+                        <span>💰</span>
+                        <span>ITEMIZED PROPERTY PRICE & TAX BREAKUP</span>
+                      </h4>
+                      <span style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', borderRadius: '5px', padding: '2px 8px', fontSize: '0.74rem', fontWeight: '800' }}>
+                        Rate per Sq.Ft.: {ratePerSqftStr}
+                      </span>
+                    </div>
+
+                    <div style={{ border: '1.5px solid #cbd5e1', borderRadius: '8px', overflow: 'hidden', maxWidth: '100%' }}>
+                      <div style={{ overflowX: 'auto', width: '100%', WebkitOverflowScrolling: 'touch' }}>
+                        <table style={{ width: '100%', minWidth: '340px', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
+                          <thead>
+                            <tr style={{ background: '#f8fafc', borderBottom: '1.5px solid #cbd5e1', color: '#475569', textAlign: 'left', fontWeight: '800' }}>
+                              <th style={{ padding: '5px 12px' }}>Charge Particulars</th>
+                              <th style={{ padding: '5px 12px', textAlign: 'right' }}>Amount (INR)</th>
+                            </tr>
+                          </thead>
+                          <tbody style={{ color: '#0f172a' }}>
+                            <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '4px 12px' }}>
+                                <strong style={{ color: '#0f172a' }}>1. Base Property Asking Price</strong>
+                                <span style={{ fontSize: '0.72rem', color: '#0284c7', fontWeight: '600', marginLeft: '6px' }}>
+                                  ({ratePerSqftStr} on {superAreaStr})
+                                </span>
+                              </td>
+                              <td style={{ padding: '4px 12px', textAlign: 'right', fontWeight: '900', fontSize: '0.82rem' }}>
+                                {basePriceStr}
+                              </td>
+                            </tr>
+
+                            <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '4px 12px' }}>2. Floor Rise Charge{floorRiseLabel ? ` (${floorRiseLabel})` : ''}</td>
+                              <td style={{ padding: '4px 12px', textAlign: 'right', color: '#64748b' }}>{floorRiseStr}</td>
+                            </tr>
+
+                            <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '4px 12px' }}>3. Preferential Location Charge (PLC - Facing)</td>
+                              <td style={{ padding: '4px 12px', textAlign: 'right', color: '#64748b' }}>{plcStr}</td>
+                            </tr>
+
+                            <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '4px 12px' }}>4. Covered Car Parking Slot Charge</td>
+                              <td style={{ padding: '4px 12px', textAlign: 'right', color: '#0f172a', fontWeight: '600' }}>{parkingStr}</td>
+                            </tr>
+
+                            <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '4px 12px' }}>5. Clubhouse & Gated Amenities Membership</td>
+                              <td style={{ padding: '4px 12px', textAlign: 'right', color: '#0f172a', fontWeight: '700' }}>{clubStr}</td>
+                            </tr>
+
+                            <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '4px 12px' }}>6. Advance Maintenance Charge (1 Year)</td>
+                              <td style={{ padding: '4px 12px', textAlign: 'right', color: '#0f172a', fontWeight: '700' }}>{maintStr}</td>
+                            </tr>
+
+                            <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '4px 12px' }}>7. Infrastructure & Legal Documentation Charges</td>
+                              <td style={{ padding: '4px 12px', textAlign: 'right', color: '#0f172a', fontWeight: '600' }}>{infraStr}</td>
+                            </tr>
+
+                            {discNum > 0 && (
+                              <tr style={{ borderBottom: '1px solid #f1f5f9', background: 'rgba(239, 68, 68, 0.05)' }}>
+                                <td style={{ padding: '4px 12px', color: '#ef4444', fontWeight: '800' }}>
+                                  7.1 Special Promotional Discount / Festival Rebate
+                                </td>
+                                <td style={{ padding: '4px 12px', textAlign: 'right', color: '#ef4444', fontWeight: '900' }}>
+                                  -{discountStr.startsWith('₹') ? discountStr : (discountStr.startsWith('-₹') ? discountStr.substring(1) : formatIndianRupees(discNum))}
+                                </td>
+                              </tr>
+                            )}
+
+                            {/* SUBTOTAL ROW */}
+                            <tr style={{ background: '#f8fafc', borderTop: '1.5px solid #cbd5e1', borderBottom: '1.5px solid #cbd5e1' }}>
+                              <td style={{ padding: '5px 12px', fontWeight: '900', color: '#0f172a', fontSize: '0.80rem', letterSpacing: '0.3px' }}>
+                                SUBTOTAL (BEFORE TAXES & GOVERNMENT CHARGES)
+                              </td>
+                              <td style={{ padding: '5px 12px', textAlign: 'right', fontWeight: '900', color: '#0f172a', fontSize: '0.85rem' }}>
+                                {subtotalStr}
+                              </td>
+                            </tr>
+
+                            <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '4px 12px' }}>8. Goods & Services Tax (GST)</td>
+                              <td style={{ padding: '4px 12px', textAlign: 'right', color: '#0f172a', fontWeight: '700' }}>{gstStr}</td>
+                            </tr>
+
+                            <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '4px 12px' }}>9. Stamp Duty Charges</td>
+                              <td style={{ padding: '4px 12px', textAlign: 'right', color: '#0f172a', fontWeight: '700' }}>{stampStr}</td>
+                            </tr>
+
+                            <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '4px 12px' }}>10. Registration & Property Transfer Fee</td>
+                              <td style={{ padding: '4px 12px', textAlign: 'right', color: '#0f172a', fontWeight: '700' }}>{regStr}</td>
+                            </tr>
+
+                            <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '4px 12px' }}>11. Lawyer / Legal Verification Charges</td>
+                              <td style={{ padding: '4px 12px', textAlign: 'right', color: '#0f172a', fontWeight: '600' }}>{lawyerStr}</td>
+                            </tr>
+
+                            <tr>
+                              <td style={{ padding: '4px 12px' }}>12. Brokerage & Agency Consultancy Charges</td>
+                              <td style={{ padding: '4px 12px', textAlign: 'right', color: '#16a34a', fontWeight: '900' }}>{brokStr}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* GREEN TOTAL COST BANNER */}
+                      <div style={{ background: 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)', color: '#ffffff', padding: '8px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                        <div>
+                          <h3 style={{ fontSize: '0.92rem', fontWeight: '900', margin: 0, letterSpacing: '0.4px', textTransform: 'uppercase' }}>
+                            TOTAL ESTIMATED PROPERTY COST
+                          </h3>
+                        </div>
+                        <div>
+                          <span style={{ fontSize: '1.25rem', fontWeight: '900', fontFamily: 'monospace' }}>
+                            {totalEstStr}
+                          </span>
+                        </div>
+                      </div>
+
+                    </div>
+                  </div>
+
+                  {/* TERMS & CONDITIONS DISCLAIMER BOX */}
+                  <div style={{ background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '8px', padding: '8px 12px' }}>
+                    <div style={{ fontWeight: '900', fontSize: '0.76rem', color: '#0f172a', marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                      <span>📌</span>
+                      <span>TERMS & CONDITIONS DISCLAIMER:</span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: '0.74rem', color: '#475569', lineHeight: '1.35', fontWeight: '500' }}>
+                      "All prices mentioned in this Cost Sheet are indicative and subject to confirmation by the respective developer/property owner. Applicable taxes, government charges, registration charges and other costs may change. Final pricing will be confirmed before booking."
+                    </p>
+                  </div>
+
+                  {/* FOOTER SYSTEM AUDIT TRAIL LINE */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #e2e8f0', paddingTop: '6px', fontSize: '0.72rem', color: '#64748b', flexWrap: 'wrap', gap: '6px' }}>
+                    <div>
+                      Generated by Swaramayi Real Estate CRM OS • SHA256 Verified
+                    </div>
+                    <div>
+                      System Timestamp: {timestampIso}
+                    </div>
+                  </div>
+
+                </div>
+              </div>
+
+            </div>
+          </div>
+        );
+      })()}
+
+{/* MODAL: SINGLE COST SHEET CONFIRMATION */}
+      {showSingleCostSheetConfirmModal && showSingleCostSheetConfirmModal.open && showSingleCostSheetConfirmModal.property && (() => {
+        const prop = showSingleCostSheetConfirmModal.property;
+        const req = showSingleCostSheetConfirmModal.matchingReq || {};
+        const calc = showSingleCostSheetConfirmModal.calculated || {};
+        const nextId = showSingleCostSheetConfirmModal.nextId;
+
+        const custName = req.customerName || selectedCust?.name || selectedCust?.full_name || 'Prospect Customer';
+        const custMobile = req.mobile || selectedCust?.mobile || 'N/A';
+        const custId = req.customerNumber || selectedCust?.customer_number || 'SRM-CUS-2026-000100';
+
+        const propTitle = prop.title || prop.project || 'Selected Property';
+        const propCode = prop.property_code || prop.id;
+        const devName = prop.developer || prop.developer_name || 'Partner Developer';
+        const locality = prop.locality || 'Locality';
+        const bhk = prop.configuration || prop.bhk || '2BHK';
+        const basePrice = calc.basePriceStr || (prop.base_price ? `₹${Number(prop.base_price).toLocaleString('en-IN')}` : '₹0');
+        const totalEst = calc.totalEstimatedCostStr || '₹0';
+
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0, 0, 0, 0.82)', display: 'flex', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', justifyContent: 'center', zIndex: 2200, padding: windowWidth <= 640 ? '8px' : '16px', overflowY: 'auto' }}>
+            <div style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', border: '2px solid #0284c7', width: windowWidth <= 640 ? '100%' : '96vw', maxWidth: '640px', maxHeight: '94vh', overflowY: 'auto', borderRadius: '16px', padding: windowWidth <= 640 ? '14px' : '24px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.6)', boxSizing: 'border-box' }}>
+              
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid #0284c7', paddingBottom: '12px', gap: '10px' }}>
+                <div>
+                  <span style={{ background: '#0284c7', color: '#ffffff', padding: '3px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '900', fontFamily: 'monospace' }}>
+                    NEW COST SHEET CODE: {nextId}
+                  </span>
+                  <h3 style={{ fontSize: windowWidth <= 640 ? '1.05rem' : '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '6px', margin: '6px 0 2px 0' }}>
+                    📄 CREATE INDIVIDUAL COST SHEET
+                  </h3>
+                  <p style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', margin: 0 }}>
+                    1 Property = 1 Individual Cost Sheet Enforced • Automatic Customer Master Integration
+                  </p>
+                </div>
+                <X size={24} color={isLight ? '#64748b' : '#94a3b8'} style={{ cursor: 'pointer', flexShrink: 0 }} onClick={() => setShowSingleCostSheetConfirmModal(null)} />
+              </div>
+
+              {/* SUMMARY GRID */}
+              <div style={{ background: isLight ? '#f8fafc' : '#1e293b', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.82rem' }}>
+                <div style={{ borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #334155', paddingBottom: '8px' }}>
+                  <span style={{ color: '#0284c7', fontWeight: '900', fontSize: '0.75rem' }}>CUSTOMER IDENTITY</span>
+                  <div style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '900', fontSize: '0.95rem' }}>{custName}</div>
+                  <div style={{ color: '#22c55e', fontWeight: '800', fontFamily: 'monospace' }}>Mobile: {custMobile} • ID: {custId}</div>
+                </div>
+
+                <div>
+                  <span style={{ color: '#d97706', fontWeight: '900', fontSize: '0.75rem' }}>PROPERTY DETAILS</span>
+                  <div style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '900', fontSize: '0.95rem' }}>{propTitle}</div>
+                  <div style={{ color: isLight ? '#475569' : '#cbd5e1', fontWeight: '700' }}>{locality} • {devName} ({bhk})</div>
+                  <div style={{ color: '#38bdf8', fontWeight: '800', fontFamily: 'monospace' }}>Property Code: {propCode}</div>
+                </div>
+              </div>
+
+              {/* PRICING HIGHLIGHT */}
+              <div style={{ background: 'rgba(2, 132, 199, 0.1)', border: '1.5px solid #0284c7', borderRadius: '12px', padding: '12px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <div>
+                  <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>Asking Base Price</span>
+                  <div style={{ fontSize: '1.1rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>{basePrice}</div>
+                </div>
+                <div style={{ textAlign: windowWidth <= 480 ? 'left' : 'right' }}>
+                  <span style={{ fontSize: '0.75rem', color: '#22c55e', fontWeight: '900' }}>Total Est. Investment</span>
+                  <div style={{ fontSize: '1.25rem', fontWeight: '900', color: '#22c55e', fontFamily: 'monospace' }}>{totalEst}</div>
+                </div>
+              </div>
+
+              <div style={{ fontSize: '0.75rem', color: '#38bdf8', background: 'rgba(56, 189, 248, 0.1)', border: '1px solid #38bdf8', borderRadius: '8px', padding: '8px 12px', fontWeight: '700' }}>
+                ℹ️ Clicking confirm will create individual Cost Sheet <strong>{nextId}</strong>, save it to the Cost Sheets Vault, and auto-update Customer Master Status to <strong>COST_SHEET_CREATED</strong>.
+              </div>
+
+              {/* ACTIONS */}
+              <div style={{ display: 'flex', gap: '10px', justifyContent: isLight ? 'flex-end' : 'flex-end', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '12px', flexDirection: windowWidth <= 480 ? 'column-reverse' : 'row' }}>
+                <button onClick={() => setShowSingleCostSheetConfirmModal(null)} style={{ background: isLight ? '#e2e8f0' : '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '10px 18px', borderRadius: '8px', fontWeight: '800', fontSize: '0.84rem', cursor: 'pointer', width: windowWidth <= 480 ? '100%' : 'auto' }}>
+                  Cancel
+                </button>
+                <button onClick={executeSingleCostSheetCreation} style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '10px 20px', borderRadius: '8px', fontWeight: '900', fontSize: '0.86rem', cursor: 'pointer', boxShadow: '0 4px 12px rgba(2, 132, 199, 0.4)', width: windowWidth <= 480 ? '100%' : 'auto' }}>
+                  ✅ CONFIRM & CREATE COST SHEET ({nextId})
+                </button>
+              </div>
+
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL: DUPLICATE COST SHEET WARNING */}
+      {showDuplicateCostSheetModal && showDuplicateCostSheetModal.open && showDuplicateCostSheetModal.existingSheet && (() => {
+        const cs = showDuplicateCostSheetModal.existingSheet;
+        const custName = cs.customerSnapshot?.customerName || cs.customerName || 'Customer';
+        const propTitle = cs.propertySnapshot?.propertyTitle || cs.propertyTitle || 'Property';
+
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0, 0, 0, 0.82)', display: 'flex', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', justifyContent: 'center', zIndex: 2200, padding: windowWidth <= 640 ? '8px' : '16px', overflowY: 'auto' }}>
+            <div style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', border: '2px solid #eab308', width: windowWidth <= 640 ? '100%' : '96vw', maxWidth: '580px', maxHeight: '94vh', overflowY: 'auto', borderRadius: '16px', padding: windowWidth <= 640 ? '14px' : '24px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.6)', boxSizing: 'border-box' }}>
+              
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid #eab308', paddingBottom: '12px', gap: '10px' }}>
+                <div>
+                  <span style={{ background: '#eab308', color: '#0f172a', padding: '3px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '900' }}>
+                    DUPLICATE DETECTED
+                  </span>
+                  <h3 style={{ fontSize: windowWidth <= 640 ? '1.05rem' : '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '6px', margin: '6px 0 2px 0' }}>
+                    🔒 ACTIVE COST SHEET ALREADY EXISTS
+                  </h3>
+                </div>
+                <X size={24} color={isLight ? '#64748b' : '#94a3b8'} style={{ cursor: 'pointer', flexShrink: 0 }} onClick={() => setShowDuplicateCostSheetModal(null)} />
+              </div>
+
+              <div style={{ background: 'rgba(234, 179, 8, 0.12)', border: '1.5px solid #eab308', borderRadius: '12px', padding: '14px', fontSize: '0.85rem', color: isLight ? '#0f172a' : '#ffffff', lineHeight: '1.5' }}>
+                <strong>{cs.costSheetId} ({cs.version || 'V01'})</strong> has already been generated for <strong>{custName}</strong> regarding <strong>{propTitle}</strong>.
+                <br /><br />
+                Under the rule <strong>1 Property = 1 Individual Cost Sheet</strong>, you can either view the existing active Cost Sheet or create a revised version (V02).
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', flexWrap: 'wrap', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '12px', flexDirection: windowWidth <= 480 ? 'column-reverse' : 'row' }}>
+                <button onClick={() => setShowDuplicateCostSheetModal(null)} style={{ background: isLight ? '#e2e8f0' : '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '9px 16px', borderRadius: '8px', fontWeight: '800', fontSize: '0.82rem', cursor: 'pointer', width: windowWidth <= 480 ? '100%' : 'auto' }}>
+                  Close
+                </button>
+                <button 
+                  onClick={() => {
+                    const sheet = cs;
+                    setShowDuplicateCostSheetModal(null);
+                    handleOpenRevisionModal(sheet);
+                  }} 
+                  style={{ background: '#eab308', color: '#0f172a', border: 'none', padding: '9px 16px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', width: windowWidth <= 480 ? '100%' : 'auto' }}
+                >
+                  ✏️ Create Revision (V02)
+                </button>
+                <button 
+                  onClick={() => {
+                    const sheet = cs;
+                    setShowDuplicateCostSheetModal(null);
+                    setActiveTab('cost_sheet_share');
+                    setActiveCostSheetShareSubTab('individual_cost_sheets');
+                    setShowViewIndividualCostSheetModal({ open: true, costSheet: sheet });
+                  }} 
+                  style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '9px 16px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', width: windowWidth <= 480 ? '100%' : 'auto' }}
+                >
+                  👁️ View Active Cost Sheet
+                </button>
+              </div>
+
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL: BULK COST SHEETS CONFIRMATION */}
+      {showBulkCostSheetConfirmModal && showBulkCostSheetConfirmModal.open && showBulkCostSheetConfirmModal.properties && (() => {
+        const propsList = showBulkCostSheetConfirmModal.properties;
+        const req = showBulkCostSheetConfirmModal.matchingReq || {};
+        const custName = req.customerName || selectedCust?.name || selectedCust?.full_name || 'Prospect Customer';
+        const custId = req.customerNumber || selectedCust?.customer_number || 'SRM-CUS-2026-000100';
+
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0, 0, 0, 0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2200, padding: '16px' }}>
+            <div style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', border: '2px solid #f59e0b', width: '96vw', maxWidth: '720px', maxHeight: '90vh', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', overflowY: 'auto', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.6)' }}>
+              
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid #f59e0b', paddingBottom: '12px' }}>
+                <div>
+                  <span style={{ background: '#f59e0b', color: '#0f172a', padding: '3px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '900' }}>
+                    BULK GENERATION ({propsList.length} SELECTED)
+                  </span>
+                  <h3 style={{ fontSize: '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '6px', margin: '6px 0 2px 0' }}>
+                    📄 CREATE INDIVIDUAL COST SHEETS FOR SELECTED PROPERTIES
+                  </h3>
+                  <p style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', margin: 0 }}>
+                    Customer: {custName} ({custId}) • 1 Property = 1 Cost Sheet Enforced
+                  </p>
+                </div>
+                <X size={24} color={isLight ? '#64748b' : '#94a3b8'} style={{ cursor: 'pointer' }} onClick={() => setShowBulkCostSheetConfirmModal(null)} />
+              </div>
+
+              {/* LIST OF PROPERTIES TO CREATE */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto' }}>
+                {propsList.map((p: any, idx: number) => {
+                  const pCode = p.property_code || p.id;
+                  const pTitle = p.title || p.project || 'Property';
+                  const basePrice = p.base_price ? `₹${Number(p.base_price).toLocaleString('en-IN')}` : 'Asking Price';
+                  return (
+                    <div key={idx} style={{ background: isLight ? '#f8fafc' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '8px', padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.82rem' }}>
+                      <div>
+                        <span style={{ color: '#38bdf8', fontWeight: '800', fontFamily: 'monospace' }}>{pCode}</span>
+                        <div style={{ fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>{pTitle}</div>
+                        <div style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.75rem' }}>{p.locality} • {p.developer || 'Developer'} ({p.configuration || '2BHK'})</div>
+                      </div>
+                      <div style={{ textAlign: 'right' }}>
+                        <span style={{ color: '#22c55e', fontWeight: '900' }}>{basePrice}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* ACTIONS */}
+              <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '12px' }}>
+                <button onClick={() => setShowBulkCostSheetConfirmModal(null)} style={{ background: isLight ? '#e2e8f0' : '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '10px 18px', borderRadius: '8px', fontWeight: '800', fontSize: '0.84rem', cursor: 'pointer' }}>
+                  Cancel
+                </button>
+                <button onClick={executeBulkCostSheetsCreation} style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', color: '#0f172a', border: 'none', padding: '10px 22px', borderRadius: '8px', fontWeight: '900', fontSize: '0.86rem', cursor: 'pointer', boxShadow: '0 4px 14px rgba(245, 158, 11, 0.4)' }}>
+                  🚀 CONFIRM & CREATE {propsList.length} COST SHEETS
+                </button>
+              </div>
+
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL: BULK COST SHEETS SUCCESS */}
+      {showBulkCostSheetSuccessModal && showBulkCostSheetSuccessModal.open && showBulkCostSheetSuccessModal.createdSheets && (() => {
+        const sheets = showBulkCostSheetSuccessModal.createdSheets;
+
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0, 0, 0, 0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2200, padding: '16px' }}>
+            <div style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', border: '2px solid #22c55e', width: '96vw', maxWidth: '680px', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.6)' }}>
+              
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid #22c55e', paddingBottom: '12px' }}>
+                <div>
+                  <span style={{ background: '#22c55e', color: '#0f172a', padding: '3px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '900' }}>
+                    SUCCESS
+                  </span>
+                  <h3 style={{ fontSize: '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '6px', margin: '6px 0 2px 0' }}>
+                    🎉 CREATED {sheets.length} INDIVIDUAL COST SHEETS
+                  </h3>
+                  <p style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', margin: 0 }}>
+                    Saved to Master Vault & updated Customer Status to COST_SHEET_CREATED
+                  </p>
+                </div>
+                <X size={24} color={isLight ? '#64748b' : '#94a3b8'} style={{ cursor: 'pointer' }} onClick={() => setShowBulkCostSheetSuccessModal(null)} />
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '280px', overflowY: 'auto' }}>
+                {sheets.map((cs: any, idx: number) => {
+                  const prop = cs.propertySnapshot || {};
+                  return (
+                    <div key={idx} style={{ background: isLight ? '#f8fafc' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '8px', padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.82rem' }}>
+                      <div>
+                        <span style={{ color: '#38bdf8', fontWeight: '900', fontFamily: 'monospace' }}>{cs.costSheetId} ({cs.version || 'V01'})</span>
+                        <div style={{ fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>{prop.propertyTitle || cs.propertyTitle}</div>
+                      </div>
+                      <button 
+                        onClick={() => {
+                          setShowBulkCostSheetSuccessModal(null);
+                          setShowViewIndividualCostSheetModal({ open: true, costSheet: cs });
+                        }}
+                        style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '4px 10px', borderRadius: '4px', fontWeight: '800', fontSize: '0.75rem', cursor: 'pointer' }}
+                      >
+                        👁️ View
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '12px' }}>
+                <button onClick={() => setShowBulkCostSheetSuccessModal(null)} style={{ background: isLight ? '#e2e8f0' : '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '9px 16px', borderRadius: '8px', fontWeight: '800', fontSize: '0.82rem', cursor: 'pointer' }}>
+                  Close
+                </button>
+                <button 
+                  onClick={() => {
+                    setShowBulkCostSheetSuccessModal(null);
+                    setSearchQuery('');
+                    setIndividualCostSheetsSearch('');
+                    setIndividualCostSheetsStatusFilter('ALL');
+                    setActiveTab('cost_sheet_share');
+                    setActiveCostSheetShareSubTab('individual_cost_sheets');
+                  }} 
+                  style={{ background: '#22c55e', color: '#0f172a', border: 'none', padding: '9px 18px', borderRadius: '8px', fontWeight: '900', fontSize: '0.84rem', cursor: 'pointer' }}
+                >
+                  📄 Go to Cost Sheet Vault →
+                </button>
+              </div>
+
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL: REVISE / FULL COST SHEET EDITOR & REVISION MANAGER */}
+      {showRevisionModal && showRevisionModal.open && showRevisionModal.costSheet && (() => {
+        const cs = showRevisionModal.costSheet;
+        const live = calculateRevisionLiveTotals(showRevisionModal);
+        
+        const custSnap = cs.customerSnapshot || {};
+        const propSnap = cs.propertySnapshot || {};
+        
+        const custName = showRevisionModal.customerName !== undefined ? showRevisionModal.customerName : (custSnap.customerName || cs.customerName || 'Valued Customer');
+        const custMobile = showRevisionModal.customerMobile !== undefined ? showRevisionModal.customerMobile : (custSnap.mobile || cs.mobile || '91-9593193209');
+        
+        const propCode = cs.propertyCode || propSnap.propertyCode || cs.propertyId || 'SRM-PROP-2026-000437';
+        const propTitle = propSnap.propertyTitle || propSnap.projectName || cs.propertyTitle || 'MASARADAHAPARTMENT';
+        const propLinkedStr = `${propCode} — ${propTitle}`;
+
+        const costSheetId = cs.costSheetId || 'COST-SHEET-2026-000001';
+        const currVer = cs.version || 'V01';
+        const currVerNum = cs.versionNumber || 1;
+        const nextVerCode = `V0${currVerNum + 1}`;
+
+        const prevCostNum = cs.pricingSnapshot?.totalEstimatedCost || (parseFloat(String(cs.formattedPriceBreakup?.totalEstimatedCostStr || '').replace(/,/g, '').replace(/[^\d.]/g, '')) || 4508250);
+        const prevCostStr = cs.formattedPriceBreakup?.totalEstimatedCostStr || `₹${prevCostNum.toLocaleString('en-IN')}`;
+
+        const updatedTotalNum = live.grandTotal;
+        const updatedTotalStr = `₹${updatedTotalNum.toLocaleString('en-IN')}`;
+
+        const diffNum = updatedTotalNum - prevCostNum;
+        const diffAbsStr = `₹${Math.abs(diffNum).toLocaleString('en-IN')}`;
+        
+        let diffColor = '#94a3b8';
+        let diffText = `⚪ ₹0 (NO CHANGE)`;
+        if (diffNum > 0) {
+          diffColor = '#ef4444';
+          diffText = `🔴 +${diffAbsStr} (INCREASE)`;
+        } else if (diffNum < 0) {
+          diffColor = '#22c55e';
+          diffText = `🟢 -${diffAbsStr} (SAVINGS)`;
+        }
+
+        // Auto brokerage calculation
+        const brokBaseSum = (showRevisionModal.revBasePrice || 0) + (showRevisionModal.revFloorRise || 0) + (showRevisionModal.revPlc || 0) + (showRevisionModal.revParking || 0);
+        const brokPct = showRevisionModal.revBrokeragePct !== undefined ? Number(showRevisionModal.revBrokeragePct) : 0;
+        const calcBrokFee = brokPct === 0 ? 0 : (brokPct > 0 ? Math.round((brokBaseSum * brokPct) / 100) : (showRevisionModal.revBrokerage || 0));
+
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.88)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', justifyContent: 'center', zIndex: 2200, padding: windowWidth <= 640 ? '8px' : '16px', overflowY: 'auto' }}>
+            <div className="printable-costsheet-modal-wrapper custom-modal-scrollbar" style={{ background: '#1e293b', border: '2px solid #eab308', width: windowWidth <= 640 ? '100%' : '96vw', maxWidth: '880px', maxHeight: windowWidth <= 640 ? '98vh' : '96vh', borderRadius: windowWidth <= 640 ? '12px' : '18px', padding: '0', display: 'flex', flexDirection: 'column', overflowY: 'auto', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.85)', boxSizing: 'border-box' }}>
+              
+              {/* MODAL HEADER */}
+              <div style={{ background: '#0f172a', borderBottom: '1px solid #334155', padding: windowWidth <= 640 ? '12px 14px' : '16px 22px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <h3 style={{ margin: 0, color: '#f59e0b', fontSize: windowWidth <= 640 ? '0.98rem' : '1.15rem', fontWeight: '900', letterSpacing: '0.3px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span>✏️</span>
+                    <span>/ FULL COST SHEET EDITOR & REVISION MANAGER</span>
+                  </h3>
+                  <div style={{ fontSize: '0.78rem', color: '#38bdf8', fontWeight: '800', marginTop: '4px', fontFamily: 'monospace', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span>TARGET ID: {costSheetId}</span>
+                    <span>•</span>
+                    <span>CURRENT VERSION: {currVer}</span>
+                    <span>•</span>
+                    <span>NEXT REVISION: {nextVerCode}</span>
+                  </div>
+                </div>
+
+                <button 
+                  onClick={() => setShowRevisionModal(null)}
+                  style={{ background: 'rgba(255, 255, 255, 0.08)', border: '1px solid #334155', color: '#94a3b8', borderRadius: '8px', width: '34px', height: '34px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', fontWeight: '900', fontSize: '1.2rem' }}
+                  title="Close Revision Modal"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* MODAL BODY */}
+              <div style={{ padding: windowWidth <= 640 ? '14px 12px' : '20px 24px', display: 'flex', flexDirection: 'column', gap: '18px', background: '#0f172a' }}>
+                
+                {/* CUSTOMER & PROPERTY CONTEXT ROW */}
+                <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '14px 18px', display: 'grid', gridTemplateColumns: windowWidth <= 768 ? '1fr' : '1fr 1fr 1.2fr', gap: '12px', alignItems: 'center' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8', fontWeight: '800', marginBottom: '4px' }}>👤 Customer Name *</label>
+                    <input 
+                      type="text" 
+                      value={custName} 
+                      onChange={e => setShowRevisionModal({ ...showRevisionModal, customerName: e.target.value })}
+                      style={{ width: '100%', padding: '8px 12px', borderRadius: '7px', border: '1px solid #475569', background: '#0f172a', color: '#ffffff', fontWeight: '800', fontSize: '0.86rem' }}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8', fontWeight: '800', marginBottom: '4px' }}>📱 Mobile Number *</label>
+                    <input 
+                      type="text" 
+                      value={custMobile} 
+                      onChange={e => setShowRevisionModal({ ...showRevisionModal, customerMobile: e.target.value })}
+                      style={{ width: '100%', padding: '8px 12px', borderRadius: '7px', border: '1px solid #475569', background: '#0f172a', color: '#38bdf8', fontWeight: '800', fontSize: '0.86rem', fontFamily: 'monospace' }}
+                    />
+                  </div>
+
+                  <div>
+                    <span style={{ display: 'block', fontSize: '0.74rem', color: '#94a3b8', fontWeight: '800', marginBottom: '4px' }}>🏢 Property Linked:</span>
+                    <strong style={{ color: '#38bdf8', fontSize: '0.82rem', fontFamily: 'monospace', display: 'block', wordBreak: 'break-word', background: 'rgba(56, 189, 248, 0.1)', border: '1px solid #0284c7', borderRadius: '6px', padding: '6px 10px' }}>
+                      {propLinkedStr}
+                    </strong>
+                  </div>
+                </div>
+
+                {/* SUMMARY METRIC CARDS ROW (3 CARDS) */}
+                <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr 1fr', gap: '12px' }}>
+                  
+                  {/* CARD 1: PREVIOUS COST */}
+                  <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <span style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: '800', letterSpacing: '0.5px' }}>PREVIOUS COST ({currVer})</span>
+                    <div style={{ fontSize: '1.25rem', fontWeight: '900', color: '#ffffff', fontFamily: 'monospace' }}>
+                      {prevCostStr}
+                    </div>
+                  </div>
+
+                  {/* CARD 2: UPDATED / REVISED TOTAL */}
+                  <div style={{ background: '#1e293b', border: '1.5px solid #0284c7', borderRadius: '12px', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontWeight: '800', letterSpacing: '0.5px' }}>UPDATED / REVISED TOTAL</span>
+                    <div style={{ fontSize: '1.25rem', fontWeight: '900', color: '#38bdf8', fontFamily: 'monospace' }}>
+                      {updatedTotalStr}
+                    </div>
+                  </div>
+
+                  {/* CARD 3: COST VARIANCE / SAVINGS */}
+                  <div style={{ background: '#1e293b', border: `1.5px solid ${diffColor}`, borderRadius: '12px', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <span style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: '800', letterSpacing: '0.5px' }}>COST VARIANCE / SAVINGS</span>
+                    <div style={{ fontSize: '1.15rem', fontWeight: '900', color: diffColor, fontFamily: 'monospace' }}>
+                      {diffText}
+                    </div>
+                  </div>
+
+                </div>
+
+                {/* EDIT ITEMIZATION DETAILS & PRICING COMPONENTS SECTION */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  
+                  <div style={{ color: '#f59e0b', fontWeight: '900', fontSize: '0.92rem', letterSpacing: '0.3px', display: 'flex', alignItems: 'center', gap: '6px', borderBottom: '1px solid #334155', paddingBottom: '8px' }}>
+                    <span>✏️</span>
+                    <span>EDIT ITEMIZATION DETAILS & PRICING COMPONENTS:</span>
+                  </div>
+
+                  {/* 13 FORM FIELDS GRID */}
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : windowWidth <= 1024 ? '1fr 1fr' : 'repeat(3, 1fr)', gap: '12px 14px' }}>
+                    
+                    {/* 1. Base Asking Price */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#cbd5e1', fontWeight: '800', marginBottom: '4px' }}>1. Base Asking Price (INR) *</label>
+                      <input 
+                        type="number" 
+                        value={showRevisionModal.revBasePrice} 
+                        onChange={e => setShowRevisionModal({ ...showRevisionModal, revBasePrice: Number(e.target.value) })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #475569', background: '#1e293b', color: '#ffffff', fontWeight: '800', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    {/* 2. Special Discount */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#f87171', fontWeight: '800', marginBottom: '4px' }}>2. Special Discount (INR)</label>
+                      <input 
+                        type="number" 
+                        value={showRevisionModal.revDiscount} 
+                        onChange={e => setShowRevisionModal({ ...showRevisionModal, revDiscount: Number(e.target.value) })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: showRevisionModal.revDiscount > 0 ? '1.5px solid #ef4444' : '1px solid #475569', background: '#1e293b', color: showRevisionModal.revDiscount > 0 ? '#ef4444' : '#ffffff', fontWeight: '800', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    {/* 3. Floor Rise Fee */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#cbd5e1', fontWeight: '800', marginBottom: '4px' }}>3. Floor Rise Fee (INR)</label>
+                      <input 
+                        type="number" 
+                        value={showRevisionModal.revFloorRise} 
+                        onChange={e => setShowRevisionModal({ ...showRevisionModal, revFloorRise: Number(e.target.value) })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #475569', background: '#1e293b', color: '#ffffff', fontWeight: '700', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    {/* 4. PLC Facing Charge */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#cbd5e1', fontWeight: '800', marginBottom: '4px' }}>4. PLC Facing Charge (INR)</label>
+                      <input 
+                        type="number" 
+                        value={showRevisionModal.revPlc} 
+                        onChange={e => setShowRevisionModal({ ...showRevisionModal, revPlc: Number(e.target.value) })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #475569', background: '#1e293b', color: '#ffffff', fontWeight: '700', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    {/* 5. Parking Slot Charge */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#cbd5e1', fontWeight: '800', marginBottom: '4px' }}>5. Parking Slot Charge (INR)</label>
+                      <input 
+                        type="number" 
+                        value={showRevisionModal.revParking} 
+                        onChange={e => setShowRevisionModal({ ...showRevisionModal, revParking: Number(e.target.value) })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #475569', background: '#1e293b', color: '#ffffff', fontWeight: '700', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    {/* 6. Clubhouse Fee */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#cbd5e1', fontWeight: '800', marginBottom: '4px' }}>6. Clubhouse Fee (INR)</label>
+                      <input 
+                        type="number" 
+                        value={showRevisionModal.revClub} 
+                        onChange={e => setShowRevisionModal({ ...showRevisionModal, revClub: Number(e.target.value) })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #475569', background: '#1e293b', color: '#ffffff', fontWeight: '700', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    {/* 7. Maintenance (1 Yr) */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#cbd5e1', fontWeight: '800', marginBottom: '4px' }}>7. Maintenance (1 Yr) (INR)</label>
+                      <input 
+                        type="number" 
+                        value={showRevisionModal.revMaintenance} 
+                        onChange={e => setShowRevisionModal({ ...showRevisionModal, revMaintenance: Number(e.target.value) })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #475569', background: '#1e293b', color: '#ffffff', fontWeight: '700', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    {/* 8. Infra & Legal Fees */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#cbd5e1', fontWeight: '800', marginBottom: '4px' }}>8. Infra & Legal Fees (INR)</label>
+                      <input 
+                        type="number" 
+                        value={showRevisionModal.revInfraLegal} 
+                        onChange={e => setShowRevisionModal({ ...showRevisionModal, revInfraLegal: Number(e.target.value) })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #475569', background: '#1e293b', color: '#ffffff', fontWeight: '700', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    {/* 9. Brokerage Rate Mode (%) */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#cbd5e1', fontWeight: '800', marginBottom: '4px' }}>9. Brokerage Rate Mode (%)</label>
+                      <select 
+                        value={showRevisionModal.revBrokeragePct !== undefined ? showRevisionModal.revBrokeragePct : 0} 
+                        onChange={e => {
+                          const pct = Number(e.target.value);
+                          const brokBase = (showRevisionModal.revBasePrice || 0) + (showRevisionModal.revFloorRise || 0) + (showRevisionModal.revPlc || 0) + (showRevisionModal.revParking || 0);
+                          const newBrok = pct === 0 ? 0 : Math.round((brokBase * pct) / 100);
+                          setShowRevisionModal({ ...showRevisionModal, revBrokeragePct: pct, revBrokerage: newBrok });
+                        }}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #475569', background: '#1e293b', color: '#38bdf8', fontWeight: '800', fontSize: '0.82rem' }}
+                      >
+                        <option value={0}>0.0% (Zero Brokerage for Buyer)</option>
+                        <option value={1}>1.0% Standard Buyer Brokerage</option>
+                        <option value={2}>2.0% Full Service Brokerage</option>
+                      </select>
+                    </div>
+
+                    {/* 9.1 Calculated Brokerage Fee */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#38bdf8', fontWeight: '800', marginBottom: '4px' }}>9.1 Calculated Brokerage Fee (INR)</label>
+                      <input 
+                        type="text" 
+                        readOnly
+                        value={calcBrokFee} 
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #0284c7', background: 'rgba(2, 132, 199, 0.1)', color: '#38bdf8', fontWeight: '900', fontSize: '0.86rem', fontFamily: 'monospace' }}
+                      />
+                      <span style={{ fontSize: '0.68rem', color: '#64748b', display: 'block', marginTop: '2px' }}>
+                        Auto-calculated on (Base + Floor Rise + PLC + Parking)
+                      </span>
+                    </div>
+
+                    {/* 10. GST Rate Mode */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#cbd5e1', fontWeight: '800', marginBottom: '4px' }}>10. GST Rate Mode</label>
+                      <select 
+                        value={showRevisionModal.revGstPct !== undefined ? showRevisionModal.revGstPct : 5} 
+                        onChange={e => setShowRevisionModal({ ...showRevisionModal, revGstPct: Number(e.target.value) })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #475569', background: '#1e293b', color: '#ffffff', fontWeight: '800', fontSize: '0.82rem' }}
+                      >
+                        <option value={5}>5% Standard GST (Under Construction)</option>
+                        <option value={1}>1% Affordable Housing GST</option>
+                        <option value={0}>0% Exempted / Ready to Move</option>
+                      </select>
+                    </div>
+
+                    {/* 11. Stamp Duty Rate */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#cbd5e1', fontWeight: '800', marginBottom: '4px' }}>11. Stamp Duty Rate</label>
+                      <select 
+                        value={showRevisionModal.revStampDutyPct !== undefined ? showRevisionModal.revStampDutyPct : 5} 
+                        onChange={e => setShowRevisionModal({ ...showRevisionModal, revStampDutyPct: Number(e.target.value) })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #475569', background: '#1e293b', color: '#ffffff', fontWeight: '800', fontSize: '0.82rem' }}
+                      >
+                        <option value={5}>5.0% Standard Telangana/AP Rate</option>
+                        <option value={6}>6.0% WB / Standard State Rate</option>
+                        <option value={7}>7.0% MH / High Bracket State Rate</option>
+                      </select>
+                    </div>
+
+                    {/* 12. Registration Fee Rate */}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#cbd5e1', fontWeight: '800', marginBottom: '4px' }}>12. Registration Fee Rate</label>
+                      <select 
+                        value={showRevisionModal.revRegPct !== undefined ? showRevisionModal.revRegPct : 1} 
+                        onChange={e => setShowRevisionModal({ ...showRevisionModal, revRegPct: Number(e.target.value) })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #475569', background: '#1e293b', color: '#ffffff', fontWeight: '800', fontSize: '0.82rem' }}
+                      >
+                        <option value={1}>1.0% Fixed Transfer Fee</option>
+                        <option value={2}>2.0% Standard Transfer Fee</option>
+                      </select>
+                    </div>
+
+                    {/* 13. Unit & Floor Specification Notes */}
+                    <div style={{ gridColumn: windowWidth > 1024 ? 'span 2' : 'auto' }}>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: '#cbd5e1', fontWeight: '800', marginBottom: '4px' }}>13. Unit & Floor Specification Notes</label>
+                      <input 
+                        type="text" 
+                        value={showRevisionModal.revUnitNotes || ''} 
+                        onChange={e => setShowRevisionModal({ ...showRevisionModal, revUnitNotes: e.target.value })}
+                        placeholder="e.g. A-504, 5th Floor, North-East Facing"
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #475569', background: '#1e293b', color: '#ffffff', fontWeight: '700', fontSize: '0.84rem' }}
+                      />
+                    </div>
+
+                  </div>
+                </div>
+
+                {/* REASON FOR UPDATE / REVISION (AUDIT TRAIL LOG ENTRY) */}
+                <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ color: '#f59e0b', fontWeight: '900', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span>📌</span>
+                    <span>REASON FOR UPDATE / REVISION (AUDIT TRAIL LOG ENTRY)</span>
+                  </div>
+                  <textarea 
+                    value={showRevisionModal.reason || ''} 
+                    onChange={e => setShowRevisionModal({ ...showRevisionModal, reason: e.target.value })}
+                    placeholder="e.g. Corrected customer contact name, applied ₹50,000 festival discount..."
+                    rows={2}
+                    style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #475569', background: '#0f172a', color: '#ffffff', fontSize: '0.84rem', resize: 'vertical' }}
+                  />
+                </div>
+
+                {/* BOTTOM ACTION BAR */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #334155', paddingTop: '14px', flexWrap: 'wrap', gap: '10px', flexDirection: windowWidth <= 640 ? 'column-reverse' : 'row' }}>
+                  <button 
+                    onClick={() => setShowRevisionModal(null)} 
+                    style={{ background: '#334155', color: '#ffffff', border: 'none', padding: '10px 20px', borderRadius: '8px', fontWeight: '800', fontSize: '0.84rem', cursor: 'pointer', width: windowWidth <= 640 ? '100%' : 'auto' }}
+                  >
+                    Cancel
+                  </button>
+
+                  <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', width: windowWidth <= 640 ? '100%' : 'auto', flexDirection: windowWidth <= 480 ? 'column' : 'row' }}>
+                    <button 
+                      onClick={() => executeCreateRevision(true)} 
+                      style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '10px 18px', borderRadius: '8px', fontWeight: '900', fontSize: '0.86rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', boxShadow: '0 4px 12px rgba(2, 132, 199, 0.3)', width: windowWidth <= 480 ? '100%' : 'auto' }}
+                    >
+                      <span>🧰</span>
+                      <span>SAVE EDITS (Update In-Place)</span>
+                    </button>
+                    <button 
+                      onClick={() => executeCreateRevision(false)} 
+                      style={{ background: '#eab308', color: '#0f172a', border: 'none', padding: '10px 20px', borderRadius: '8px', fontWeight: '900', fontSize: '0.86rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', boxShadow: '0 4px 12px rgba(234, 179, 8, 0.3)', width: windowWidth <= 480 ? '100%' : 'auto' }}
+                    >
+                      <span>🚀</span>
+                      <span>SAVE AS NEW REVISION ({nextVerCode})</span>
+                    </button>
+                  </div>
+                </div>
+
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </>
   );
 };

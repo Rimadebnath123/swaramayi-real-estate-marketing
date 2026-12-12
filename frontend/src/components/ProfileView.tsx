@@ -10,29 +10,25 @@ interface ProfileViewProps {
   customRoles: any[];
   isLight: boolean;
   windowWidth: number;
-  profileToastMessage: string;
-  handleStartEditProfile?: (user: any) => void;
   handleOpenSecurityAuditModal?: (user: any) => void;
   loggedInUser?: any;
   setUsers?: React.Dispatch<React.SetStateAction<any[]>>;
   syncAllToMongoDB?: (overrideData?: any) => Promise<void> | void;
 }
 
-export const ProfileView: React.FC<ProfileViewProps> = ({
+export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
   users,
   currentRole,
   customRoles,
   isLight,
   windowWidth,
-  profileToastMessage,
-  handleStartEditProfile,
   handleOpenSecurityAuditModal,
   loggedInUser,
   setUsers,
   syncAllToMongoDB
 }) => {
   // Active Profile State with live editing support
-  const initialUser = loggedInUser || (users && users.find(u => u.role === currentRole || (currentRole === 'SUPER_ADMIN' && (u.id === 'USR-01' || u.role === 'SUPER_ADMIN')))) || (users && users[0]) || {
+  const initialUser = React.useMemo(() => loggedInUser || (users && users.find(u => u.role === currentRole || (currentRole === 'SUPER_ADMIN' && (u.id === 'USR-01' || u.role === 'SUPER_ADMIN')))) || (users && users[0]) || {
     id: 'USR-01',
     username: 'Avishek Das (Super Admin)',
     full_name: 'Avishek Das',
@@ -46,7 +42,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     is_active: true,
     user_status: 'ACTIVE & VERIFIED',
     two_factor_method: 'Hardware Key (FIDO2 YubiKey)'
-  };
+  }, [loggedInUser, users, currentRole]);
 
   const [activeUser, setActiveUser] = React.useState<any>(initialUser);
 
@@ -337,97 +333,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [auditSearchQuery, setAuditSearchQuery] = React.useState('');
   const [auditCategoryFilter, setAuditCategoryFilter] = React.useState('ALL');
 
-  const getInitialAuditRecords = (userObj: any) => {
-    const uname = userObj.full_name || userObj.username || 'Avishek Das';
-    const urole = userObj.role || 'SUPER_ADMIN';
-    const ubranch = userObj.branch_name || 'Head Office (Kolkata)';
-    const udept = userObj.department || 'Executive Board';
-    const now = new Date();
-
-    return [
-      {
-        id: 'AUD-001',
-        timestamp: now.toLocaleString(),
-        action: 'SECURITY_AUDIT_INSPECTION',
-        category: 'SECURITY',
-        resource: 'USER_PROFILE',
-        ip: '127.0.0.1 (Localhost)',
-        device: 'Chrome 127.0 / Windows 11 Enterprise',
-        details: `Dynamic security audit inspection performed for ${uname} (${urole}).`,
-        status: 'VERIFIED',
-        risk_level: 'LOW'
-      },
-      {
-        id: 'AUD-002',
-        timestamp: '23/10/2026, 10:15:32',
-        action: 'LOGIN_AUTHENTICATION',
-        category: 'AUTHENTICATION',
-        resource: 'CRM_PORTAL',
-        ip: '127.0.0.1 (Localhost)',
-        device: 'Chrome 127.0 / Windows 11 Enterprise',
-        details: `Successful hardware key 2FA authentication for ${uname}. Active session token issued.`,
-        status: 'SUCCESS',
-        risk_level: 'LOW'
-      },
-      {
-        id: 'AUD-003',
-        timestamp: '22/10/2026, 17:45:12',
-        action: 'CUSTOMER_DATA_QUERY',
-        category: 'DATABASE',
-        resource: 'CUSTOMER_VAULT',
-        ip: '127.0.0.1 (Localhost)',
-        device: 'Chrome 127.0 / Windows 11 Enterprise',
-        details: `Queried active customer portfolio records assigned to branch ${ubranch}.`,
-        status: 'VERIFIED',
-        risk_level: 'LOW'
-      },
-      {
-        id: 'AUD-004',
-        timestamp: '20/10/2026, 11:30:20',
-        action: 'RBAC_PRIVILEGE_CHECK',
-        category: 'ACCESS_CONTROL',
-        resource: 'SECURITY_MATRIX',
-        ip: '127.0.0.1 (Localhost)',
-        device: 'Chrome 127.0 / Windows 11 Enterprise',
-        details: `Privilege scope level evaluated for ${urole} in ${udept}. All permissions verified.`,
-        status: 'PASSED',
-        risk_level: 'LOW'
-      },
-      {
-        id: 'AUD-005',
-        timestamp: '18/10/2026, 16:20:00',
-        action: 'ENTERPRISE_USER_PROVISIONED',
-        category: 'USER_MANAGEMENT',
-        resource: 'EMPLOYEE_DIRECTORY',
-        ip: '127.0.0.1 (Localhost)',
-        device: 'Chrome 127.0 / Windows 11 Enterprise',
-        details: `User account (${userObj.id || 'USR-01'}) provisioned for ${ubranch} under ${udept}.`,
-        status: 'COMPLIANT',
-        risk_level: 'LOW'
-      },
-      {
-        id: 'AUD-006',
-        timestamp: '15/10/2026, 14:10:45',
-        action: 'DATA_ENCRYPTION_CHECK',
-        category: 'SECURITY',
-        resource: 'SYSTEM_SETTINGS',
-        ip: '127.0.0.1 (Localhost)',
-        device: 'Chrome 127.0 / Windows 11 Enterprise',
-        details: '256-Bit SSL/TLS Encryption and field-level phone masking policy enforced.',
-        status: 'SECURE',
-        risk_level: 'LOW'
-      }
-    ];
-  };
-
   const handleOpenAuditModal = () => {
     if (handleOpenSecurityAuditModal) {
       handleOpenSecurityAuditModal(currentUser);
     }
     setAuditSearchQuery('');
     setAuditCategoryFilter('ALL');
-    const defaultList = getInitialAuditRecords(currentUser);
-    setAuditLogs(defaultList);
+    setAuditLogs([]);
     setShowAuditModal(true);
     fetchLiveAuditLogs();
   };
@@ -497,7 +409,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     document.body.removeChild(link);
   };
 
-  const activeToast = profileToastMessage || toastMsg;
+  const activeToast = toastMsg;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -1415,4 +1327,4 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
     </div>
   );
-};
+});

@@ -1,6 +1,6 @@
 import React from 'react';
 import * as XLSX from 'xlsx';
-import { extractAllIdentifiers, isItemInRecycledSet } from '../App';
+import { extractAllIdentifiers, isItemInRecycledSet } from './RecycleBinView';
 import { previewNextCode, reserveNextCodeFromBackend, reserveNextCodesFromBackend } from '../utils/sequenceService';
 import { reverseGeocodeCoords, extractLocalityFromReverseGeocode } from '../utils/googleMapsLoader';
 import { Upload, Building2, Share2, ArrowRightLeft, Compass, Navigation, Camera, Video, Search, X, Download, Trash2, ChevronDown, ChevronLeft, ChevronRight, Check, MapPin, CheckCircle2, AlertTriangle, FileSpreadsheet, FileText, RefreshCw, Eye, EyeOff } from 'lucide-react';
@@ -29,47 +29,157 @@ export const parseDeductionPct = (val: any, superArea?: any, carpetArea?: any): 
   return 35;
 };
 
+  export const exportPropertyCSVData = (
+  properties: any[],
+  developers: any[],
+  downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => void
+) => {
+    const allMasters = (() => {
+      const masterList: any[] = [];
+      (developers || []).forEach((dev: any) => {
+        (dev.projects || []).forEach((proj: any) => {
+          masterList.push({
+            ...proj,
+            developer_id: dev.id,
+            developer_name: dev.name
+          });
+        });
+      });
+      return masterList;
+    })();
+
+    const rows = (properties || []).map((p: any) => {
+      const displayTitle = p.title || p.property_name || p.name || '';
+      const displayDeveloper = p.developer || p.developer_name || '';
+
+      const devObj = (developers || []).find((d: any) =>
+        (d.id && p.developer_id && d.id === p.developer_id) ||
+        (d.name && displayDeveloper && d.name.toLowerCase().trim() === displayDeveloper.toLowerCase().trim()) ||
+        (Array.isArray(d.projects) && d.projects.some((pr: any) =>
+          (pr.code && p.project_id && pr.code === p.project_id) ||
+          (pr.id && p.project_id && pr.id === p.project_id) ||
+          (pr.title && displayTitle && pr.title.toLowerCase().trim() === displayTitle.toLowerCase().trim())
+        ))
+      );
+
+      const matchedProj = allMasters.find((pr: any) =>
+        (pr.code && p.project_id && pr.code === p.project_id) ||
+        (pr.id && p.project_id && pr.id === p.project_id) ||
+        (pr.title && displayTitle && pr.title.toLowerCase().trim() === displayTitle.toLowerCase().trim())
+      );
+
+      const developerId = p.developer_id || devObj?.id || matchedProj?.developer_id || (p.project_id && p.project_id.startsWith('SRM-DEV-') ? p.project_id : '') || 'N/A';
+
+      // Capacities calculation (filter out unconfigured dummy defaults)
+      const totalCoveredCap = (() => {
+        const cap = matchedProj?.total_covered_parking_capacity !== undefined ? matchedProj.total_covered_parking_capacity : (p.total_covered_parking_capacity || 0);
+        const rate = String(matchedProj?.covered_parking_rate || p.covered_parking_rate || '').trim();
+        if (cap === 12 && (rate === '250000' || rate === '')) return 0;
+        return Number(cap) || 0;
+      })();
+
+      const totalEvCap = (() => {
+        const cap = matchedProj?.total_ev_parking_capacity !== undefined ? matchedProj.total_ev_parking_capacity : (p.total_ev_parking_capacity || 0);
+        const rate = String(matchedProj?.ev_parking_rate || p.ev_parking_rate || '').trim();
+        if (cap === 4 && (rate === '350000' || rate === '')) return 0;
+        return Number(cap) || 0;
+      })();
+
+      const totalOpenCap = (() => {
+        const cap = matchedProj?.total_open_parking_capacity !== undefined ? matchedProj.total_open_parking_capacity : (p.total_open_parking_capacity || 0);
+        const rate = String(matchedProj?.open_parking_rate || p.open_parking_rate || '').trim();
+        if (cap === 6 && (rate === '150000' || rate === '')) return 0;
+        return Number(cap) || 0;
+      })();
+
+      const coveredRateNum = totalCoveredCap > 0 ? (parseInt(String(matchedProj?.covered_parking_rate || p.covered_parking_rate || p.parking_price || p.car_parking_charge || '').replace(/[^0-9]/g, ''), 10) || 0) : 0;
+      const evRateNum = totalEvCap > 0 ? (parseInt(String(matchedProj?.ev_parking_rate || p.ev_parking_rate || '').replace(/[^0-9]/g, ''), 10) || 0) : 0;
+      const openRateNum = totalOpenCap > 0 ? (parseInt(String(matchedProj?.open_parking_rate || p.open_parking_rate || '').replace(/[^0-9]/g, ''), 10) || 0) : 0;
+
+      // Project properties for counting allocated slots
+      const projProps = (properties || []).filter((item: any) => {
+        const itemTitle = (item.title || item.property_name || '').toLowerCase().trim();
+        const targetTitle = displayTitle.toLowerCase().trim();
+        const itemProjId = item.project_id;
+        const targetProjId = p.project_id || matchedProj?.code || matchedProj?.id;
+        return (targetProjId && itemProjId === targetProjId) || (targetTitle && itemTitle === targetTitle);
+      });
+
+      const allocCovered = projProps.filter((item: any) => {
+        const cp = String(item.car_parking || '').toLowerCase();
+        const cPrice = parseInt(String(item.parking_price || item.car_parking_charge || '').replace(/[^0-9]/g, ''), 10) || 0;
+        return cp.includes('covered') || (cPrice > 0 && !cp.includes('open') && !cp.includes('ev'));
+      }).length;
+      const allocEv = projProps.filter((item: any) => String(item.car_parking || '').toLowerCase().includes('ev')).length;
+      const allocOpen = projProps.filter((item: any) => {
+        const cp = String(item.car_parking || '').toLowerCase();
+        return cp.includes('open') && !cp.includes('none');
+      }).length;
+
+      const availCovered = Math.max(0, totalCoveredCap - allocCovered);
+      const availEv = Math.max(0, totalEvCap - allocEv);
+      const availOpen = Math.max(0, totalOpenCap - allocOpen);
+
+      const coveredStock = totalCoveredCap > 0
+        ? `${availCovered} / ${totalCoveredCap} Available${coveredRateNum > 0 ? ` (₹${coveredRateNum.toLocaleString('en-IN')})` : ''}`
+        : 'Not Configured';
+
+      const evStations = totalEvCap > 0
+        ? `${availEv} / ${totalEvCap} Available${evRateNum > 0 ? ` (₹${evRateNum.toLocaleString('en-IN')})` : ''}`
+        : 'Not Configured';
+
+      const openSurface = totalOpenCap > 0
+        ? `${availOpen} / ${totalOpenCap} Available${openRateNum > 0 ? ` (₹${openRateNum.toLocaleString('en-IN')})` : ''}`
+        : 'Not Configured';
+
+      return {
+        'Property Code': p.property_code || p.id || '',
+        'Property Title': displayTitle,
+        'Developer ID': developerId,
+        'Developer / Promoter': displayDeveloper,
+        'Developer Contact': p.developer_mobile || p.developer_phone || devObj?.mobile || '',
+        'Locality': p.locality || p.city || '',
+        'Address / Landmark': p.address || p.landmark || '',
+        'Property Type': p.property_type || 'Flat / Apartment',
+        'Configuration (BHK)': p.bhk || p.configuration || '',
+        'Floor Number': p.floor_no !== undefined ? p.floor_no : (p.floor || ''),
+        'Total Floors': p.total_floors || '',
+        'Carpet Area (Sq.Ft.)': p.carpet_area || '',
+        'Super Built-up Area (Sq.Ft.)': p.super_builtup_area || '',
+        'Total Price / Budget (₹)': p.price || p.total_cost || p.budget || p.total_base_price_with_other_charges || p.final_price || '',
+        'Price per Sq.Ft. (₹)': p.price_per_sqft || p.price_sqft || '',
+        'Brokerage / Commission Rate': p.commission_rate || p.brokerage_rate || '2.0%',
+        'Possession Status': p.possession_status || '',
+        'Facing Direction': p.facing || '',
+        'Car Parking Type': p.car_parking || p.parking || (p.parking_price > 0 ? '1 Covered Parking Slot' : 'Open / None'),
+        'Covered Stock': coveredStock,
+        'EV Stations': evStations,
+        'Open Surface': openSurface,
+        'RERA Registration No': p.rera_id || p.hera_no || '',
+        'Inventory Status': p.status || p.listing_status || 'AVAILABLE',
+        'Assigned Property Advisor': p.assigned_advisor_name || p.site_person_name || 'Official Swaramayi Advisor',
+        'Advisor Contact': '+91 89021 30791',
+        'Verification Status': p.is_verified ? 'VERIFIED' : 'PENDING',
+        'Created Date': p.created_at || p.createdAt || ''
+      };
+    });
+    downloadFormattedCSV(rows, 'Property_Inventory_Export');
+  };
+
 interface ProjectManagementViewProps {
   currentRole?: string;
   isLight: boolean;
+  setActiveTab?: (tab: any) => void;
   windowWidth: number;
   activeProjectSubTab: string;
   setActiveProjectSubTab: (tab: any) => void;
   properties: any[];
   propertyUnits: any[];
-  projectVisitAgreements: any[];
-  editingProperty: any;
-  newPropertyForm: any;
-  setNewPropertyForm: React.Dispatch<React.SetStateAction<any>>;
-  devProjectMobile: string;
-  setDevProjectMobile: (val: string) => void;
-  devProjectAltMobile?: string;
-  setDevProjectAltMobile?: (val: string) => void;
-  verifiedDevProjectsList: any[];
+  projectVisitAgreements: any[];  verifiedDevProjectsList: any[];
   setVerifiedDevProjectsList: React.Dispatch<React.SetStateAction<any[]>>;
-  devProjectOtpVerified: boolean;
-  setDevProjectOtpVerified: (val: boolean) => void;
-  devProjectOtpSent: boolean;
-  setDevProjectOtpSent: (val: boolean) => void;
-  devProjectOtpInput: string;
-  setDevProjectOtpInput: (val: string) => void;
-  isCapturingGps: boolean;
-  gpsCaptureStatus: string;
-  setGpsCaptureStatus?: (status: string | null) => void;
-  handleCaptureCurrentGpsLocation: () => void;
-  handleCreatePropertySubmit: (e: React.FormEvent) => void;
   generateNextPropertyCode: () => string;
-  generateNextAgreementCode?: (isDev?: boolean) => string;
-  handleOpenAddPropertyModal: () => void;
-  showBulkImportPropertyModal?: boolean;
-  setShowBulkImportPropertyModal: (val: boolean) => void;
-  showBulkImportDeveloperModal?: boolean;
-  setShowBulkImportDeveloperModal?: (val: boolean) => void;
-  setShowDeveloperIntroductionReportModal: (val: boolean) => void;
-  setShowPvaDocumentModal: (val: any) => void;
-  handleStartEditProperty: (prop: any) => void;
-  handleDeleteProperty: (id: string, code: string) => void;
-  searchQuery: string;
+  generateNextAgreementCode?: (isDev?: boolean) => string;  setShowDeveloperIntroductionReportModal: (val: boolean) => void;
+  setShowPvaDocumentModal: (val: any) => void;  searchQuery: string;
   setSearchQuery: (val: string) => void;
   matchesSearchQuery: (item: any, query: string) => boolean;
   activeRadius: string;
@@ -86,9 +196,7 @@ interface ProjectManagementViewProps {
   invoices?: any[];
   agreements?: any[];
   setAgreements?: React.Dispatch<React.SetStateAction<any[]>>;
-  onRecycleItem?: (itemData: any) => void;
-  onBulkRecycleProperties?: (selectedKeys: string[]) => void;
-  recycledItems?: any[];
+  onRecycleItem?: (itemData: any) => void;  recycledItems?: any[];
   setRecycledItems?: React.Dispatch<React.SetStateAction<any[]>>;
   parkingStockConfig?: any;
   setParkingStockConfig?: React.Dispatch<React.SetStateAction<any>>;
@@ -97,6 +205,75 @@ interface ProjectManagementViewProps {
   bankDetails?: any[];
   setBankDetails?: React.Dispatch<React.SetStateAction<any[]>>;
 }
+
+const DevVaultSearchInput = React.memo(({
+  value,
+  onDebouncedChange,
+  isLight
+}: {
+  value: string;
+  onDebouncedChange: (val: string) => void;
+  isLight: boolean;
+}) => {
+  const [localVal, setLocalVal] = React.useState(value);
+  React.useEffect(() => {
+    setLocalVal(value);
+  }, [value]);
+
+  return (
+    <div style={{ background: isLight ? '#f0f9ff' : '#0f172a', border: '1px solid #0284c7', borderRadius: '10px', padding: '10px 14px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+      <Search size={16} color="#38bdf8" style={{ flexShrink: 0 }} />
+      <input
+        type="text"
+        autoFocus
+        value={localVal}
+        onChange={(e) => {
+          const nextVal = e.target.value;
+          setLocalVal(nextVal);
+          React.startTransition(() => {
+            onDebouncedChange(nextVal);
+          });
+        }}
+        placeholder="Search by Developer ID (e.g. SRM-DEV-...), Name, or Mobile Number..."
+        style={{
+          flex: 1,
+          minWidth: '200px',
+          background: isLight ? '#ffffff' : '#1e293b',
+          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+          color: isLight ? '#0f172a' : '#ffffff',
+          padding: '8px 12px',
+          borderRadius: '6px',
+          fontSize: '0.82rem',
+          fontWeight: '700'
+        }}
+      />
+      {localVal.trim() !== '' && (
+        <button
+          type="button"
+          onClick={() => {
+            setLocalVal('');
+            onDebouncedChange('');
+          }}
+          style={{
+            background: isLight ? '#e2e8f0' : '#334155',
+            color: isLight ? '#0f172a' : '#f8fafc',
+            border: 'none',
+            padding: '6px 10px',
+            borderRadius: '6px',
+            fontSize: '0.75rem',
+            fontWeight: '800',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '4px'
+          }}
+        >
+          <X size={13} /> Clear
+        </button>
+      )}
+    </div>
+  );
+});
 
 export const normalizeTotalFloors = (val: any): string => {
   if (!val) return '';
@@ -193,6 +370,7 @@ export const computeTotalBaseWithOtherCharges = (form: any): string => {
 export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   currentRole,
   isLight,
+  setActiveTab,
   windowWidth,
   activeProjectSubTab,
   setActiveProjectSubTab,
@@ -206,39 +384,11 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   agreements = [],
   setAgreements,
   propertyUnits = [],
-  projectVisitAgreements = [],
-  editingProperty,
-  newPropertyForm,
-  setNewPropertyForm,
-  devProjectMobile,
-  setDevProjectMobile,
-  devProjectAltMobile = '',
-  setDevProjectAltMobile,
-  verifiedDevProjectsList = [],
+  projectVisitAgreements = [],  verifiedDevProjectsList = [],
   setVerifiedDevProjectsList,
-  devProjectOtpVerified,
-  setDevProjectOtpVerified,
-  devProjectOtpSent,
-  setDevProjectOtpSent,
-  devProjectOtpInput,
-  setDevProjectOtpInput,
-  isCapturingGps,
-  gpsCaptureStatus,
-  setGpsCaptureStatus,
-  handleCaptureCurrentGpsLocation,
-  handleCreatePropertySubmit,
-  generateNextPropertyCode,
-  generateNextAgreementCode,
-  handleOpenAddPropertyModal,
-  setShowBulkImportPropertyModal,
-  showBulkImportPropertyModal = false,
-  setShowBulkImportDeveloperModal,
-  showBulkImportDeveloperModal = false,
-  setShowDeveloperIntroductionReportModal,
-  setShowPvaDocumentModal,
-  handleStartEditProperty,
-  handleDeleteProperty,
-  searchQuery,
+    generateNextPropertyCode,
+  generateNextAgreementCode,  setShowDeveloperIntroductionReportModal,
+  setShowPvaDocumentModal,  searchQuery,
   setSearchQuery,
   matchesSearchQuery,
   activeRadius,
@@ -246,9 +396,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   formatIndianRupees,
   detectLocalityFromCoords,
   setPropertyUnits,
-  onRecycleItem,
-  onBulkRecycleProperties,
-  recycledItems = [],
+  onRecycleItem,  recycledItems = [],
   setRecycledItems,
   parkingStockConfig: propParkingStockConfig,
   setParkingStockConfig: propSetParkingStockConfig,
@@ -258,6 +406,487 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   const roleUpper = (currentRole || '').toUpperCase().replace(/_/g, ' ');
   const isStrictSuperAdmin = !currentRole || roleUpper.includes('SUPER') || roleUpper.includes('OWNER') || roleUpper.includes('ADMIN');
   const isSuperAdmin = isStrictSuperAdmin;
+
+  const [showPropertyModal, setShowPropertyModal] = React.useState(false);
+  const [showAddPropertyModal, setShowAddPropertyModal] = React.useState(false);
+  const [isCapturingGps, setIsCapturingGps] = React.useState(false);
+  const [gpsCaptureStatus, setGpsCaptureStatus] = React.useState<string | null>(null);
+  const [showBulkImportPropertyModal, setShowBulkImportPropertyModal] = React.useState(false);
+  const [showBulkImportDeveloperModal, setShowBulkImportDeveloperModal] = React.useState(false);
+  const [devProjectOtpSent, setDevProjectOtpSent] = React.useState<boolean>(false);
+  const [devProjectOtpInput, setDevProjectOtpInput] = React.useState<string>('');
+  const [devProjectOtpVerified, setDevProjectOtpVerified] = React.useState<boolean>(false);
+  const [devProjectMobile, setDevProjectMobile] = React.useState<string>('');
+  const [devProjectAltMobile, setDevProjectAltMobile] = React.useState<string>('');
+  const [newPropertyForm, setNewPropertyForm] = React.useState<any>({
+    title: '',
+    developer: '',
+    developer_mobile: '',
+    developer_alt_mobile: '',
+    developer_email: '',
+    rera_id: '',
+    hera_no: '',
+    layout_photos: [],
+    layout_photo: '',
+    floor_plan_photos: [],
+    floor_plan_photo: '',
+    building_photos: [],
+    building_photo: '',
+    latitude: '',
+    longitude: '',
+    locality: '',
+    property_type: 'Flat / Apartment',
+    configuration: '',
+    carpet_area: '',
+    super_builtup_area: '',
+    deduction_pct: '',
+    facing: 'East Facing',
+    floor_no: '',
+    unit_floor: '',
+    total_floors: 'G+4 Floors (5 Storey)',
+    number_of_towers: '',
+    tower_block: '',
+    final_price: '',
+    total_all_inclusive_price: '',
+    price_sqft: '',
+    total_covered_parking_capacity: 0,
+    covered_parking_rate: '',
+    total_ev_parking_capacity: 0,
+    ev_parking_rate: '',
+    total_open_parking_capacity: 0,
+    open_parking_rate: '',
+    parking_availability: 'Covered Car Parking (1 Slot Included)',
+    parking_price: '',
+    amenity_charges: '',
+    floor_rise_charge: '',
+    plc_charge: '',
+    clubhouse_charge: '',
+    advance_maintenance_charge: '',
+    legal_doc_charge: '',
+    gst_pct: '5.0%',
+    stamp_duty_pct: '5.0%',
+    registration_fee_pct: '1.0%',
+    selected_amenities: [],
+    commission_pct: '2.0%',
+    maintenance_monthly: '',
+    possession_status: 'Ready to Move',
+    status: 'AVAILABLE',
+    key_custody: '',
+    keys_custody: '',
+    site_person_name: '',
+    site_person_contact: '',
+    architectural_description: '',
+    description: ''
+  });
+
+  // Edit Modals
+  const [showEditPropertyModal, setShowEditPropertyModal] = React.useState(false);
+  const [editingProperty, setEditingProperty] = React.useState<any>(null);
+
+  const handleCaptureCurrentGpsLocation = () => {
+    if (!navigator.geolocation) {
+      alert('❌ Geolocation is not supported by your browser or device.');
+      return;
+    }
+
+    setIsCapturingGps(true);
+    setGpsCaptureStatus('📡 Accessing device GPS sensors & fetching maximum detailed address...');
+
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        const lat = position.coords.latitude.toFixed(6);
+        const lng = position.coords.longitude.toFixed(6);
+        const accuracy = position.coords.accuracy ? ` (±${Math.round(position.coords.accuracy)}m accuracy)` : '';
+
+        const result = await detectLocalityFromCoords!(lat, lng);
+        const fetchedAddress = result.fullAddress || result.locality || '';
+        const fetchedLocality = result.locality || fetchedAddress;
+
+        setNewPropertyForm((prev: any) => ({
+          ...prev,
+          latitude: lat,
+          longitude: lng,
+          locality: fetchedLocality || prev.locality || '',
+          full_address: result.fullAddress || fetchedAddress || prev.full_address || ''
+        }));
+
+        setIsCapturingGps(false);
+        setGpsCaptureStatus(`✓ GPS Coordinates Captured Live (${lat}, ${lng}${accuracy}) • Address: ${fetchedAddress}`);
+      },
+      async (error) => {
+        setIsCapturingGps(false);
+        let errorMsg = 'Unable to retrieve GPS location.';
+        if (error.code === error.PERMISSION_DENIED) errorMsg = 'Location permission denied by browser/device.';
+        else if (error.code === error.POSITION_UNAVAILABLE) errorMsg = 'GPS location unavailable.';
+        else if (error.code === error.TIMEOUT) errorMsg = 'GPS location request timed out.';
+
+        const fallbackLat = '22.722361';
+        const fallbackLng = '88.493403';
+        const result = await detectLocalityFromCoords!(fallbackLat, fallbackLng);
+        const fetchedAddress = result.fullAddress || result.locality || '';
+        const fetchedLocality = result.locality || fetchedAddress;
+
+        setNewPropertyForm((prev: any) => ({
+          ...prev,
+          latitude: prev.latitude || fallbackLat,
+          longitude: prev.longitude || fallbackLng,
+          locality: fetchedLocality || prev.locality || '',
+          full_address: prev.full_address || result.fullAddress || fetchedAddress || ''
+        }));
+        setGpsCaptureStatus(`⚠️ ${errorMsg} Default coordinates set (${fallbackLat}, ${fallbackLng}) • Address: ${fetchedAddress}`);
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  };
+
+  const handleStartEditProperty = (p: any) => {
+    setEditingProperty({ ...p });
+    setNewPropertyForm({
+      project_id: p.project_id || '',
+      property_code: p.property_code || '',
+      title: p.title || '',
+      developer: p.developer || '',
+      locality: p.locality || '',
+      property_type: p.property_type || p.type || 'Flat / Apartment',
+      configuration: p.configuration || '3BHK',
+      carpet_area: p.carpet_area || '',
+      super_builtup_area: p.super_builtup_area || '',
+      facing: p.facing || 'East Facing',
+      floor_no: p.floor_no || p.floor || '',
+      unit_floor: p.unit_floor || p.floor_num || p.floor_no || '',
+      total_floors: p.total_floors || 'G+4 Floors (5 Storey)',
+      tower_block: p.tower_block || p.tower || '',
+      number_of_towers: p.number_of_towers || '',
+      final_price: p.final_price || '',
+      price_sqft: p.price_sqft || '',
+      commission_pct: p.commission_pct || '2%',
+      possession_status: p.possession_status || 'Ready to Move',
+      maintenance_monthly: p.maintenance_monthly || '',
+      status: p.status || 'AVAILABLE',
+      latitude: p.latitude || '',
+      longitude: p.longitude || '',
+      key_custody: p.key_custody || '',
+      description: p.description || ''
+    });
+    setShowAddPropertyModal(false);
+    setShowPropertyModal(false);
+    if (setActiveTab) setActiveTab('project_management');
+    setActiveProjectSubTab('add_property_master');
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleDeleteProperty = (id: string, code: string) => {
+    if (window.confirm(`Are you sure you want to move Property Master Record ${code} to Recycle Bin?`)) {
+      const prop = properties.find(p => (id && (p.id === id || p._id === id)) || (code && (p.property_code === code || p.code === code)));
+      const delItem = prop || { id, property_code: code, code };
+      const propCode = code || delItem.property_code || delItem.code || delItem.id || id;
+
+      const newItem = {
+        id: propCode,
+        title: `${delItem.title || 'Property'} (${propCode})`,
+        category: 'Project' as const,
+        deletedBy: `${currentRole === 'SUPER_ADMIN' ? 'Avishek Das (SUPER_ADMIN)' : currentRole}`,
+        deletedAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
+        originalLocation: 'Property Master / Live Inventory',
+        details: `${delItem.configuration || ''} ${delItem.property_type || ''} at ${delItem.locality || ''}`,
+        originalData: delItem
+      };
+
+      const updatedRecycled = [newItem, ...recycledItems.filter(r => r.id !== newItem.id)];
+      if (setRecycledItems) setRecycledItems(updatedRecycled);
+
+      // Filter out ONLY the specific property unit matching targetCode or targetId
+      const targetCode = String(code || delItem.property_code || delItem.code || '').trim().toLowerCase();
+      const targetId = String(id || delItem.id || delItem._id || '').trim().toLowerCase();
+
+      const nextProps = properties.filter(p => {
+        const pCode = String(p.property_code || p.code || '').trim().toLowerCase();
+        const pId = String(p.id || p._id || '').trim().toLowerCase();
+
+        if (targetCode && pCode && pCode === targetCode) return false;
+        if (targetId && pId && pId === targetId) return false;
+        return true;
+      });
+
+      if (setProperties) setProperties(nextProps);
+
+      try {
+        
+      } catch (e) {}
+
+      // Atomic sync of both properties and recycled_items to MongoDB Atlas
+      if (syncAllToMongoDB) syncAllToMongoDB({ properties: nextProps, recycled_items: updatedRecycled });
+      alert(`🗑️ Property ${code} moved to Recycle Bin!`);
+    }
+  };
+
+
+  const handleOpenAddPropertyModal = () => {
+    setEditingProperty(null);
+    setGpsCaptureStatus(null);
+    setNewPropertyForm({
+      project_id: '',
+      property_code: '',
+      title: '',
+      developer: '',
+      developer_mobile: '',
+      developer_alt_mobile: '',
+      developer_email: '',
+      locality: '',
+      rera_id: '',
+      hera_no: '',
+      property_type: 'Flat / Apartment',
+      configuration: '3BHK',
+      carpet_area: '',
+      super_builtup_area: '',
+      deduction_pct: '',
+      facing: 'East Facing',
+      floor_no: '',
+      unit_floor: '',
+      total_floors: 'G+4 Floors (5 Storey)',
+      number_of_towers: '',
+      tower_block: '',
+      final_price: '',
+      price_sqft: '',
+      total_covered_parking_capacity: 0,
+      covered_parking_rate: '',
+      total_ev_parking_capacity: 0,
+      ev_parking_rate: '',
+      total_open_parking_capacity: 0,
+      open_parking_rate: '',
+      amenity_charges: '',
+      clubhouse_charge: '',
+      parking_price: '',
+      floor_rise_charge: '',
+      plc_charge: '',
+      advance_maintenance_charge: '',
+      legal_doc_charge: '',
+      total_all_inclusive_price: '',
+      commission_pct: '2%',
+      possession_status: 'Ready to Move',
+      maintenance_monthly: '',
+      status: 'AVAILABLE',
+      latitude: '',
+      longitude: '',
+      key_custody: '',
+      keys_custody: '',
+      architectural_description: '',
+      description: '',
+      site_person_name: '',
+      site_person_contact: '',
+      selected_amenities: [],
+      building_photos: [],
+      building_photo: '',
+      layout_photos: [],
+      layout_photo: '',
+      floor_plan_photos: [],
+      floor_plan_photo: ''
+    });
+    setShowAddPropertyModal(false);
+    setShowPropertyModal(false);
+    if (setActiveTab) setActiveTab('project_management');
+    setActiveProjectSubTab('add_property_master');
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCreatePropertySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanAddr = (v: any) =>
+      String(v || '')
+        .replace(/,\s*Greater Kolkata\b/gi, '')
+        .replace(/^Greater Kolkata,\s*/gi, '')
+        .replace(/^Greater Kolkata$/gi, '')
+        .trim();
+    const isGenericAddrVal = (v: any) => {
+      const low = cleanAddr(v).toLowerCase();
+      return !low || ['greater kolkata', 'kolkata', 'n/a', 'na', 'locality hub'].includes(low);
+    };
+
+    let resolvedLoc = cleanAddr(newPropertyForm.locality || editingProperty?.locality || '');
+    let resolvedFullAddr = cleanAddr(newPropertyForm.full_address || editingProperty?.full_address || '');
+    const propLat = String(newPropertyForm.latitude || editingProperty?.latitude || '').trim();
+    const propLng = String(newPropertyForm.longitude || editingProperty?.longitude || '').trim();
+
+    if (propLat && propLng && (isGenericAddrVal(resolvedLoc) || isGenericAddrVal(resolvedFullAddr))) {
+      try {
+        const gpsRes = await detectLocalityFromCoords!(propLat, propLng);
+        const gpsFull = cleanAddr(gpsRes?.fullAddress || '');
+        const gpsLoc = cleanAddr(gpsRes?.locality || '');
+        if (isGenericAddrVal(resolvedFullAddr) && gpsFull) resolvedFullAddr = gpsFull;
+        if (isGenericAddrVal(resolvedLoc)) {
+          resolvedLoc = (!isGenericAddrVal(gpsLoc) ? gpsLoc.split(',')[0].trim() : '') || (gpsFull ? gpsFull.split(',')[0].trim() : '') || resolvedLoc;
+        }
+      } catch (_e) {}
+    }
+    if (!resolvedFullAddr && resolvedLoc) resolvedFullAddr = resolvedLoc;
+    if (!resolvedLoc && resolvedFullAddr) resolvedLoc = resolvedFullAddr.split(',')[0].trim();
+
+    if (editingProperty && editingProperty.id) {
+      const updatedProps = properties.map(p => p.id === editingProperty.id ? {
+        ...p,
+        ...newPropertyForm,
+        id: editingProperty.id,
+        property_code: editingProperty.property_code,
+        title: newPropertyForm.title || p.title,
+        developer: newPropertyForm.developer || p.developer,
+        developer_id: newPropertyForm.developer_id || p.developer_id || 'SRM-DEV-2026-000001',
+        developer_mobile: devProjectMobile || newPropertyForm.developer_mobile || p.developer_mobile || '9883395102',
+        developer_alt_mobile: devProjectAltMobile || newPropertyForm.developer_alt_mobile || p.developer_alt_mobile || '7044293951',
+        locality: resolvedLoc || cleanAddr(p.locality),
+        full_address: resolvedFullAddr || cleanAddr(p.full_address) || resolvedLoc || cleanAddr(p.locality),
+        address: resolvedFullAddr || cleanAddr(p.address || p.full_address) || resolvedLoc,
+        property_type: newPropertyForm.property_type || p.property_type,
+        configuration: newPropertyForm.configuration || p.configuration || p.bhk || p.config || '',
+        carpet_area: newPropertyForm.carpet_area || p.carpet_area,
+        super_builtup_area: newPropertyForm.super_builtup_area || p.super_builtup_area,
+        floor_num: newPropertyForm.floor_num || newPropertyForm.floor_no || p.floor_num || '2nd Floor',
+        floor_number: newPropertyForm.floor_num || newPropertyForm.floor_no || p.floor_number || '2nd Floor',
+        total_floors: newPropertyForm.total_floors || p.total_floors || 'G+4 Floors',
+        facing: newPropertyForm.facing || p.facing,
+        furnishing: newPropertyForm.furnishing || p.furnishing,
+        tower_block: newPropertyForm.tower_block || p.tower_block,
+        number_of_towers: newPropertyForm.number_of_towers || p.number_of_towers || '1 Standalone Tower',
+        final_price: newPropertyForm.final_price || p.final_price,
+        price_sqft: newPropertyForm.price_sqft || p.price_sqft,
+        parking_required: newPropertyForm.parking_required || p.parking_required || 'YES',
+        car_parking: newPropertyForm.car_parking || p.car_parking,
+        parking_price: newPropertyForm.parking_price !== undefined ? newPropertyForm.parking_price : (p.parking_price || ''),
+        car_parking_charge: newPropertyForm.parking_price !== undefined ? newPropertyForm.parking_price : (p.car_parking_charge || ''),
+        floor_rise_charge: newPropertyForm.floor_rise_charge !== undefined ? newPropertyForm.floor_rise_charge : (p.floor_rise_charge || ''),
+        floorRise: newPropertyForm.floor_rise_charge !== undefined ? newPropertyForm.floor_rise_charge : (p.floorRise || ''),
+        plc_charge: newPropertyForm.plc_charge !== undefined ? newPropertyForm.plc_charge : (p.plc_charge || ''),
+        plc: newPropertyForm.plc_charge !== undefined ? newPropertyForm.plc_charge : (p.plc || ''),
+        amenity_charges: newPropertyForm.amenity_charges !== undefined ? newPropertyForm.amenity_charges : (p.amenity_charges || ''),
+        clubhouse_charge: newPropertyForm.amenity_charges !== undefined ? newPropertyForm.amenity_charges : (p.clubhouse_charge || ''),
+        advance_maintenance_charge: newPropertyForm.advance_maintenance_charge !== undefined ? newPropertyForm.advance_maintenance_charge : (p.advance_maintenance_charge || ''),
+        legal_doc_charge: newPropertyForm.legal_doc_charge !== undefined ? newPropertyForm.legal_doc_charge : (p.legal_doc_charge || ''),
+        infrastructure_charge: newPropertyForm.legal_doc_charge !== undefined ? newPropertyForm.legal_doc_charge : (p.infrastructure_charge || ''),
+        lawyer_charge: newPropertyForm.legal_doc_charge !== undefined ? newPropertyForm.legal_doc_charge : (p.lawyer_charge || p.legal_doc_charge || ''),
+        total_base_price_with_other_charges: newPropertyForm.total_base_price_with_other_charges || p.total_base_price_with_other_charges || '',
+        gst_pct: newPropertyForm.gst_pct || p.gst_pct || '5%',
+        stamp_duty_pct: newPropertyForm.stamp_duty_pct || p.stamp_duty_pct || '5%',
+        registration_fee_pct: newPropertyForm.registration_fee_pct || p.registration_fee_pct || '1%',
+        total_all_inclusive_price: newPropertyForm.total_all_inclusive_price || p.total_all_inclusive_price || '',
+        commission_pct: newPropertyForm.commission_pct || p.commission_pct,
+        possession_status: newPropertyForm.possession_status || p.possession_status,
+        maintenance_monthly: newPropertyForm.maintenance_monthly || p.maintenance_monthly,
+        status: newPropertyForm.status || p.status,
+        latitude: newPropertyForm.latitude || p.latitude,
+        longitude: newPropertyForm.longitude || p.longitude,
+        building_photos: newPropertyForm.building_photos && newPropertyForm.building_photos.length > 0 ? newPropertyForm.building_photos : (p.building_photos || []),
+        building_photo: newPropertyForm.building_photo || p.building_photo || '',
+        unit_photos: newPropertyForm.unit_photos && newPropertyForm.unit_photos.length > 0 ? newPropertyForm.unit_photos : (p.unit_photos || []),
+        unit_photo: newPropertyForm.unit_photo || p.unit_photo || '',
+        unit_videos: newPropertyForm.unit_videos && newPropertyForm.unit_videos.length > 0 ? newPropertyForm.unit_videos : (p.unit_videos || []),
+        project_posting_id: newPropertyForm.project_posting_id || p.project_posting_id || '',
+        key_custody: newPropertyForm.key_custody || p.key_custody || '',
+        description: newPropertyForm.description || p.description || '',
+        site_person_name: newPropertyForm.site_person_name || p.site_person_name || '',
+        site_person_contact: newPropertyForm.site_person_contact || p.site_person_contact || ''
+      } : p);
+
+      if (setProperties) setProperties(updatedProps);
+      try {
+        
+      } catch (e) {}
+      if (syncAllToMongoDB) await syncAllToMongoDB({ properties: updatedProps });
+
+      setShowAddPropertyModal(false);
+      setShowPropertyModal(false);
+      const code = editingProperty.property_code;
+      setEditingProperty(null);
+      setActiveProjectSubTab('property_master');
+      alert(`✅ Property Master Record ${code} saved & updated successfully into central inventory registry & MongoDB Atlas!`);
+      return;
+    }
+
+    const previewPropCode = generateNextPropertyCode();
+    let newPropCode = newPropertyForm.property_code;
+    if (!newPropCode || newPropCode === previewPropCode) {
+      newPropCode = await reserveNextCodeFromBackend('property');
+    }
+    const newP = {
+      ...newPropertyForm,
+      id: `PROP-${Date.now()}`,
+      property_code: newPropCode,
+      title: newPropertyForm.title || '',
+      developer: newPropertyForm.developer || '',
+      developer_id: newPropertyForm.developer_id || '',
+      developer_mobile: devProjectMobile || newPropertyForm.developer_mobile || '',
+      developer_alt_mobile: devProjectAltMobile || newPropertyForm.developer_alt_mobile || '',
+      locality: resolvedLoc || '',
+      full_address: resolvedFullAddr || resolvedLoc || '',
+      address: resolvedFullAddr || resolvedLoc || '',
+      configuration: newPropertyForm.configuration || '',
+      carpet_area: newPropertyForm.carpet_area || '',
+      super_builtup_area: newPropertyForm.super_builtup_area || '',
+      final_price: newPropertyForm.final_price || '',
+      price_sqft: newPropertyForm.price_sqft || '',
+      status: newPropertyForm.status || 'AVAILABLE',
+      property_type: newPropertyForm.property_type || 'Flat / Apartment',
+      tower_block: newPropertyForm.tower_block || '',
+      number_of_towers: newPropertyForm.number_of_towers || '',
+      floor_num: newPropertyForm.floor_num || newPropertyForm.floor_no || '',
+      floor_number: newPropertyForm.floor_num || newPropertyForm.floor_no || '',
+      total_floors: newPropertyForm.total_floors || '',
+      facing: newPropertyForm.facing || '',
+      furnishing: newPropertyForm.furnishing || '',
+      parking_required: newPropertyForm.parking_required || 'YES',
+      car_parking: newPropertyForm.car_parking || '1 Covered Parking Slot',
+      parking_price: newPropertyForm.parking_required === 'NO' ? '0' : (newPropertyForm.parking_price !== undefined ? newPropertyForm.parking_price : ''),
+      car_parking_charge: newPropertyForm.parking_price !== undefined ? newPropertyForm.parking_price : '',
+      floor_rise_charge: newPropertyForm.floor_rise_charge !== undefined ? newPropertyForm.floor_rise_charge : '',
+      floorRise: newPropertyForm.floor_rise_charge !== undefined ? newPropertyForm.floor_rise_charge : '',
+      plc_charge: newPropertyForm.plc_charge !== undefined ? newPropertyForm.plc_charge : '',
+      plc: newPropertyForm.plc_charge !== undefined ? newPropertyForm.plc_charge : '',
+      amenity_charges: newPropertyForm.amenity_charges !== undefined ? newPropertyForm.amenity_charges : '',
+      clubhouse_charge: newPropertyForm.amenity_charges !== undefined ? newPropertyForm.amenity_charges : '',
+      advance_maintenance_charge: newPropertyForm.advance_maintenance_charge !== undefined ? newPropertyForm.advance_maintenance_charge : '',
+      legal_doc_charge: newPropertyForm.legal_doc_charge !== undefined ? newPropertyForm.legal_doc_charge : '',
+      infrastructure_charge: newPropertyForm.legal_doc_charge !== undefined ? newPropertyForm.legal_doc_charge : '',
+      lawyer_charge: newPropertyForm.legal_doc_charge !== undefined ? newPropertyForm.legal_doc_charge : '',
+      total_base_price_with_other_charges: newPropertyForm.total_base_price_with_other_charges || '',
+      gst_pct: newPropertyForm.gst_pct || '5%',
+      stamp_duty_pct: newPropertyForm.stamp_duty_pct || '5%',
+      registration_fee_pct: newPropertyForm.registration_fee_pct || '1%',
+      total_all_inclusive_price: newPropertyForm.total_all_inclusive_price || '',
+      possession_status: newPropertyForm.possession_status || 'Ready to Move',
+      latitude: newPropertyForm.latitude || '',
+      longitude: newPropertyForm.longitude || '',
+      building_photos: newPropertyForm.building_photos && newPropertyForm.building_photos.length > 0 ? newPropertyForm.building_photos : [],
+      building_photo: newPropertyForm.building_photo || (newPropertyForm.building_photos && newPropertyForm.building_photos[0]) || '',
+      unit_photos: newPropertyForm.unit_photos && newPropertyForm.unit_photos.length > 0 ? newPropertyForm.unit_photos : [],
+      unit_photo: newPropertyForm.unit_photo || (newPropertyForm.unit_photos && newPropertyForm.unit_photos[0]) || '',
+      unit_videos: newPropertyForm.unit_videos && newPropertyForm.unit_videos.length > 0 ? newPropertyForm.unit_videos : [],
+      project_posting_id: newPropertyForm.project_posting_id || '',
+      key_custody: newPropertyForm.key_custody || '',
+      description: newPropertyForm.description || '',
+      site_person_name: newPropertyForm.site_person_name || '',
+      site_person_contact: newPropertyForm.site_person_contact || '',
+      map_x: 35 + Math.random() * 30,
+      map_y: 35 + Math.random() * 30
+    };
+    const updatedProps = [newP, ...properties];
+    if (setProperties) setProperties(updatedProps);
+    try {
+      
+    } catch (e) {}
+
+    // Ensure newly created property is removed from any stale recycle set
+    const cleanedRec = (recycledItems || []).filter((r: any) => {
+      const rIds = extractAllIdentifiers(r);
+      return !rIds.has(newPropCode) && !rIds.has(newPropCode.toLowerCase()) && !rIds.has(newPropCode.toUpperCase());
+    });
+    if (setRecycledItems) setRecycledItems(cleanedRec);
+
+    if (syncAllToMongoDB) await syncAllToMongoDB({ properties: updatedProps, recycled_items: cleanedRec });
+
+    setShowAddPropertyModal(false);
+    setShowPropertyModal(false);
+    setActiveProjectSubTab('property_master');
+    alert(`🎉 Property Registration Complete! New Property Master ${newPropCode} saved & registered into Central Stock Inventory Registry & MongoDB Atlas!`);
+  };
+
 
   const recycledSet = React.useMemo(() => {
     const set = new Set<string>();
@@ -747,7 +1376,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
               let resolved = '';
               try {
                 if (detectLocalityFromCoords) {
-                  const res = await detectLocalityFromCoords(String(lat), String(lng));
+                  const res = await detectLocalityFromCoords!(String(lat), String(lng));
                   resolved = res?.fullAddress || res?.locality || '';
                 }
               } catch (e) {}
@@ -2038,7 +2667,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   }, [properties, searchQuery, matchesSearchQuery]);
 
   // 📄 MASTER PROPERTY INVENTORY PAGINATION STATE (25, 50, 75, 100)
-  const [propertyPageSize, setPropertyPageSize] = React.useState<number>(100);
+  const [propertyPageSize, setPropertyPageSize] = React.useState<number>(25);
   const [propertyCurrentPage, setPropertyCurrentPage] = React.useState<number>(1);
   const [isPageSizeDropdownOpen, setIsPageSizeDropdownOpen] = React.useState<boolean>(false);
   const pageSizeDropdownRef = React.useRef<HTMLDivElement | null>(null);
@@ -2228,12 +2857,6 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   const handleBulkRecycleProperties = () => {
     if (selectedPropertyIds.length === 0) return;
     if (window.confirm(`Are you sure you want to move ${selectedPropertyIds.length} selected property item(s) to the Recycle Bin?`)) {
-      if (onBulkRecycleProperties) {
-        onBulkRecycleProperties(selectedPropertyIds);
-        setSelectedPropertyIds([]);
-        alert(`🗑️ Successfully moved ${selectedPropertyIds.length} property item(s) to Recycle Bin.`);
-        return;
-      }
 
       const targetSet = new Set(selectedPropertyIds.map(k => String(k).trim().toLowerCase()));
       const itemsToRecycle = properties.filter(p => {
@@ -2590,6 +3213,67 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   const [showDevVaultModal, setShowDevVaultModal] = React.useState<boolean>(false);
   const [showDevVaultSearch, setShowDevVaultSearch] = React.useState<boolean>(false);
   const [devVaultSearchQuery, setDevVaultSearchQuery] = React.useState<string>('');
+  const deferredDevVaultSearchQuery = React.useDeferredValue(devVaultSearchQuery);
+  const [devVaultRenderLimit, setDevVaultRenderLimit] = React.useState<number>(20);
+
+  const memoizedActiveDevelopers = React.useMemo(() => {
+    return (developerMasterList || [])
+      .filter((d: any) => !isItemInRecycledSet(d, recycledSet))
+      .sort((a: any, b: any) => {
+        const getSeq = (d: any) => {
+          const m = String(d.id || '').match(/SRM-DEV-(?:20\d{2}-)?(\d+)/i) || String(d.id || '').match(/DEV-(\d+)/i);
+          return m ? parseInt(m[1], 10) : 999999;
+        };
+        return getSeq(a) - getSeq(b);
+      });
+  }, [developerMasterList, recycledSet]);
+
+  const memoizedFilteredDevelopers = React.useMemo(() => {
+    const searchTerm = deferredDevVaultSearchQuery.trim().toLowerCase();
+    if (!searchTerm) return memoizedActiveDevelopers;
+    const searchDigits = searchTerm.replace(/\D/g, '');
+    return memoizedActiveDevelopers.filter((d: any) => {
+      const idStr = String(d.id || d.developerId || '').toLowerCase();
+      const nameStr = String(d.name || d.developerName || '').toLowerCase();
+      const mobileStr = String(d.mobile || d.phone || d.altMobile || '').toLowerCase();
+      const mobileDigits = mobileStr.replace(/\D/g, '');
+      return (
+        idStr.includes(searchTerm) ||
+        nameStr.includes(searchTerm) ||
+        mobileStr.includes(searchTerm) ||
+        (searchDigits.length > 0 && mobileDigits.includes(searchDigits))
+      );
+    });
+  }, [memoizedActiveDevelopers, deferredDevVaultSearchQuery]);
+
+  const memoizedAllMasters = React.useMemo(() => {
+    return getAllMasterProjects();
+  }, [getAllMasterProjects]);
+
+  const memoizedPropBuckets = React.useMemo(() => {
+    const byId = new Map<string, any[]>();
+    const byTitle = new Map<string, any[]>();
+    (properties || []).forEach((prop: any) => {
+      if (!prop) return;
+      [prop.project_id, prop.property_code].forEach((k: any) => {
+        const key = String(k || '').trim();
+        if (key) {
+          if (!byId.has(key)) byId.set(key, []);
+          byId.get(key)!.push(prop);
+        }
+      });
+      const t = String(prop.title || '').toLowerCase().trim();
+      if (t) {
+        if (!byTitle.has(t)) byTitle.set(t, []);
+        byTitle.get(t)!.push(prop);
+      }
+    });
+    return { byId, byTitle };
+  }, [properties]);
+
+  React.useEffect(() => {
+    setDevVaultRenderLimit(20);
+  }, [showDevVaultModal, deferredDevVaultSearchQuery]);
   const [selectedVaultDevIds, setSelectedVaultDevIds] = React.useState<string[]>([]);
   const [newDevNameInput, setNewDevNameInput] = React.useState<string>('');
   const [newDevMobileInput, setNewDevMobileInput] = React.useState<string>('');
@@ -2667,7 +3351,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       let resolved = '';
       try {
         if (detectLocalityFromCoords) {
-          const res = await detectLocalityFromCoords(String(lat), String(lng));
+          const res = await detectLocalityFromCoords!(String(lat), String(lng));
           resolved = res?.fullAddress || res?.locality || '';
         }
       } catch (e) {}
@@ -2744,7 +3428,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
 
     if (detectLocalityFromCoords) {
       try {
-        const res = await detectLocalityFromCoords(String(lat), String(lng));
+        const res = await detectLocalityFromCoords!(String(lat), String(lng));
         fullAddress = cleanTxt(res?.fullAddress || '');
         locality = cleanTxt(res?.locality || '');
         rawDetails = res?.rawDetails || null;
@@ -3598,7 +4282,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
 
     if (projLat && projLng && detectLocalityFromCoords && (isGenericAddr(projLocality) || isGenericAddr(projFullAddress))) {
       try {
-        const gpsRes = await detectLocalityFromCoords(projLat, projLng);
+        const gpsRes = await detectLocalityFromCoords!(projLat, projLng);
         const gpsFull = cleanAddr(gpsRes?.fullAddress || '');
         const gpsLoc = cleanAddr(gpsRes?.locality || '');
         if (isGenericAddr(projFullAddress) && gpsFull) projFullAddress = gpsFull;
@@ -7458,7 +8142,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                     const displayTitle = p.title || p.property_title || p.project_name || p.property_name || p.name || 'Untitled Property';
                     const displayDeveloper = p.developer || p.developer_name || p.builder_name || p.developer_company || 'Developer';
 
-                    const allMasters = getAllMasterProjects();
+                    const allMasters = memoizedAllMasters;
                     const matchedMaster = allMasters.find(m => 
                       (m.title && displayTitle && m.title.toLowerCase().trim() === displayTitle.toLowerCase().trim()) ||
                       (m.id && p.project_id && m.id === p.project_id) ||
@@ -7476,11 +8160,10 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                     else if (projCode.includes('000089')) projCode = 'SRM-PROJ-2026-000002';
                     else if (projCode.includes('000090')) projCode = 'SRM-PROJ-2026-000003';
 
-                    const projProps = properties.filter(item => {
-                      const itemTitle = item.title || item.property_title || item.project_name || '';
-                      return (item.project_id && item.project_id === projCode) ||
-                             (itemTitle && displayTitle && itemTitle.toLowerCase().trim() === displayTitle.toLowerCase().trim());
-                    });
+                    const projProps = Array.from(new Set<any>([
+                      ...(projCode ? (memoizedPropBuckets.byId.get(projCode) || []) : []),
+                      ...(displayTitle ? (memoizedPropBuckets.byTitle.get(displayTitle.toLowerCase().trim()) || []) : [])
+                    ]));
 
                     // PARKING COMPUTATION FOR THIS ROW
                     const totalCoveredCap = (() => {
@@ -7814,7 +8497,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                       const displayTitle = p.title || p.property_title || p.project_name || p.property_name || p.name || 'Untitled Property';
                       const displayDeveloper = p.developer || p.developer_name || p.builder_name || p.developer_company || 'Developer';
 
-                      const allMasters = getAllMasterProjects();
+                      const allMasters = memoizedAllMasters;
                       const matchedMaster = allMasters.find(m => 
                         (m.title && displayTitle && m.title.toLowerCase().trim() === displayTitle.toLowerCase().trim()) ||
                         (m.id && p.project_id && m.id === p.project_id) ||
@@ -7833,11 +8516,10 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                     else if (projCode.includes('000090')) projCode = 'SRM-PROJ-2026-000003';
 
                       // PARKING COMPUTATION FOR THIS ROW
-                      const projProps = properties.filter(item => {
-                        const itemTitle = item.title || item.property_title || item.project_name || '';
-                        return (item.project_id && item.project_id === projCode) ||
-                               (itemTitle && displayTitle && itemTitle.toLowerCase().trim() === displayTitle.toLowerCase().trim());
-                      });
+                      const projProps = Array.from(new Set<any>([
+                        ...(projCode ? (memoizedPropBuckets.byId.get(projCode) || []) : []),
+                        ...(displayTitle ? (memoizedPropBuckets.byTitle.get(displayTitle.toLowerCase().trim()) || []) : [])
+                      ]));
 
                       const totalCoveredCap = (() => {
                         const cap = matchedMaster?.total_covered_parking_capacity !== undefined ? matchedMaster.total_covered_parking_capacity : (p.total_covered_parking_capacity || 0);
@@ -8143,8 +8825,16 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
 
       {/* DEVELOPER MASTER VAULT MODAL */}
       {showDevVaultModal && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.75)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: windowWidth <= 768 ? '10px' : '16px' }}>
-          <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: windowWidth <= 768 ? '16px' : '20px', width: '100%', maxWidth: '850px', maxHeight: '92vh', overflowY: 'auto', padding: windowWidth <= 768 ? '14px' : '24px', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.4)', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: windowWidth <= 768 ? '10px' : '16px' }}>
+          <div
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              if (el.scrollTop + el.clientHeight >= el.scrollHeight - 300) {
+                setDevVaultRenderLimit((prev) => (prev < memoizedFilteredDevelopers.length ? Math.min(memoizedFilteredDevelopers.length, prev + 20) : prev));
+              }
+            }}
+            style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: windowWidth <= 768 ? '16px' : '20px', width: '100%', maxWidth: '850px', maxHeight: '92vh', overflowY: 'auto', padding: windowWidth <= 768 ? '14px' : '24px', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.4)', display: 'flex', flexDirection: 'column', gap: '20px' }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
               <div>
                 <h3 style={{ fontSize: windowWidth <= 768 ? '1.05rem' : '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -8196,48 +8886,11 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
             </div>
 
             {showDevVaultSearch && (
-              <div style={{ background: isLight ? '#f0f9ff' : '#0f172a', border: '1px solid #0284c7', borderRadius: '10px', padding: '10px 14px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                <Search size={16} color="#38bdf8" style={{ flexShrink: 0 }} />
-                <input
-                  type="text"
-                  autoFocus
-                  value={devVaultSearchQuery}
-                  onChange={(e) => setDevVaultSearchQuery(e.target.value)}
-                  placeholder="Search by Developer ID (e.g. SRM-DEV-...), Name, or Mobile Number..."
-                  style={{
-                    flex: 1,
-                    minWidth: '200px',
-                    background: isLight ? '#ffffff' : '#1e293b',
-                    border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
-                    color: isLight ? '#0f172a' : '#ffffff',
-                    padding: '8px 12px',
-                    borderRadius: '6px',
-                    fontSize: '0.82rem',
-                    fontWeight: '700'
-                  }}
-                />
-                {devVaultSearchQuery.trim() !== '' && (
-                  <button
-                    type="button"
-                    onClick={() => setDevVaultSearchQuery('')}
-                    style={{
-                      background: isLight ? '#e2e8f0' : '#334155',
-                      color: isLight ? '#0f172a' : '#f8fafc',
-                      border: 'none',
-                      padding: '6px 10px',
-                      borderRadius: '6px',
-                      fontSize: '0.75rem',
-                      fontWeight: '800',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '4px'
-                    }}
-                  >
-                    <X size={13} /> Clear
-                  </button>
-                )}
-              </div>
+              <DevVaultSearchInput
+                value={devVaultSearchQuery}
+                onDebouncedChange={setDevVaultSearchQuery}
+                isLight={isLight}
+              />
             )}
 
             {/* ADD NEW DEVELOPER FORM */}
@@ -8383,38 +9036,8 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
             {/* DEVELOPERS MASTER LIST TABLE */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               {(() => {
-                const activeDevelopers = (developerMasterList || [])
-                  .filter((d: any) => !isItemInRecycledSet(d, recycledSet))
-                  .sort((a: any, b: any) => {
-                    const getSeq = (d: any) => {
-                      const m = String(d.id || '').match(/SRM-DEV-(?:20\d{2}-)?(\d+)/i) || String(d.id || '').match(/DEV-(\d+)/i);
-                      return m ? parseInt(m[1], 10) : 999999;
-                    };
-                    return getSeq(a) - getSeq(b);
-                  });
-                if (activeDevelopers.length === 0) {
-                  return (
-                    <div style={{ padding: '30px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontStyle: 'italic', background: isLight ? '#f8fafc' : '#0f172a', borderRadius: '12px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                      🏢 No registered developers in vault. Fill out the form above to register your first Developer ID & Master Project!
-                    </div>
-                  );
-                }
-                const searchTerm = devVaultSearchQuery.trim().toLowerCase();
-                const searchDigits = searchTerm.replace(/\D/g, '');
-                const filteredDevelopers = searchTerm
-                  ? activeDevelopers.filter((d: any) => {
-                      const idStr = String(d.id || d.developerId || '').toLowerCase();
-                      const nameStr = String(d.name || d.developerName || '').toLowerCase();
-                      const mobileStr = String(d.mobile || d.phone || d.altMobile || '').toLowerCase();
-                      const mobileDigits = mobileStr.replace(/\D/g, '');
-                      return (
-                        idStr.includes(searchTerm) ||
-                        nameStr.includes(searchTerm) ||
-                        mobileStr.includes(searchTerm) ||
-                        (searchDigits.length > 0 && mobileDigits.includes(searchDigits))
-                      );
-                    })
-                  : activeDevelopers;
+                const activeDevelopers = memoizedActiveDevelopers;
+                const filteredDevelopers = memoizedFilteredDevelopers;
                 if (filteredDevelopers.length === 0) {
                   return (
                     <div style={{ padding: '24px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', background: isLight ? '#f8fafc' : '#0f172a', borderRadius: '12px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px' }}>
@@ -8560,7 +9183,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                       )}
                     </div>
 
-                    {filteredDevelopers.map((dev) => (
+                    {filteredDevelopers.slice(0, devVaultRenderLimit).map((dev) => (
                       <div
                         key={dev.id}
                         style={{
@@ -8774,7 +9397,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                     </span>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                       {(dev.projects || []).map((p: any, pIdx: number) => {
-                        const allMasters = getAllMasterProjects();
+                        const allMasters = memoizedAllMasters;
                         const matchedMaster = allMasters.find(m => 
                           (m.title && p.title && m.title.toLowerCase().trim() === p.title.toLowerCase().trim()) ||
                           (m.id && p.id && m.id === p.id) ||
@@ -8790,12 +9413,13 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                           projCodeStr = 'SRM-PROJ-2026-000003';
                         }
                         
-                        const projUnits = properties.filter(prop => 
-                          (prop.project_id && (prop.project_id === projCodeStr || prop.project_id === p.code || prop.project_id === p.id)) ||
-                          (prop.property_code && (prop.property_code === projCodeStr || prop.property_code === p.code || prop.property_code === p.id)) ||
-                          (prop.title && p.title && prop.title.toLowerCase().trim() === p.title.toLowerCase().trim()) ||
-                          (prop.developer && dev.name && prop.developer.toLowerCase().trim() === dev.name.toLowerCase().trim() && prop.title && p.title && prop.title.toLowerCase().includes(p.title.toLowerCase()))
-                        );
+                        const projUnitsSet = new Set<any>([
+                          ...(memoizedPropBuckets.byId.get(projCodeStr) || []),
+                          ...(p.code ? (memoizedPropBuckets.byId.get(p.code) || []) : []),
+                          ...(p.id ? (memoizedPropBuckets.byId.get(p.id) || []) : []),
+                          ...(p.title ? (memoizedPropBuckets.byTitle.get(p.title.toLowerCase().trim()) || []) : [])
+                        ]);
+                        const projUnits = Array.from(projUnitsSet);
 
                         const isDevOtpVerified = Boolean(
                           p.otp_verified ||
@@ -8807,11 +9431,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                           )
                         );
 
-                        const rawMatchedProp = properties.find(prop => 
-                          (prop.project_id && (prop.project_id === projCodeStr || prop.project_id === p.code || prop.project_id === p.id)) ||
-                          (prop.property_code && (prop.property_code === projCodeStr || prop.property_code === p.code || prop.property_code === p.id)) ||
-                          (prop.title && p.title && prop.title.toLowerCase().trim() === p.title.toLowerCase().trim())
-                        );
+                        const rawMatchedProp = projUnits[0];
 
                         const resolvedProj = resolveProjectDetailsById({
                           ...p,
@@ -9119,6 +9739,17 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                   </div>
                 </div>
                     ))}
+                    {devVaultRenderLimit < filteredDevelopers.length && (
+                      <div style={{ display: 'flex', justifyContent: 'center', paddingTop: '8px' }}>
+                        <button
+                          type="button"
+                          onClick={() => setDevVaultRenderLimit((prev) => Math.min(filteredDevelopers.length, prev + 25))}
+                          style={{ background: isLight ? '#e0f2fe' : '#0f172a', color: '#38bdf8', border: '1px solid #0284c7', padding: '8px 18px', borderRadius: '8px', fontWeight: '800', fontSize: '0.8rem', cursor: 'pointer' }}
+                        >
+                          Showing {Math.min(devVaultRenderLimit, filteredDevelopers.length)} of {filteredDevelopers.length} Developers — Load More (+25)
+                        </button>
+                      </div>
+                    )}
                   </>
                 );
               })()}

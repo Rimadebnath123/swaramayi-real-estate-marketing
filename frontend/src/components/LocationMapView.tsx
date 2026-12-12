@@ -12,19 +12,378 @@ interface LocationMapViewProps {
   windowWidth?: number;
   currentRole?: string;
   isLight: boolean;
-  selectedLocality: string;
-  setSelectedLocality: (loc: string) => void;
   selectedProperty: any;
-  showAllOnMap: boolean;
-  setShowAllOnMap: (val: boolean) => void;
-  filteredProperties: any[];
   allProperties?: any[];
   developers?: any[];
   setSelectedProperty: (prop: any) => void;
   handleStartEditProperty: (prop: any) => void;
   handleDeleteProperty: (id: string, code: string) => void;
-  InteractiveLeafletMap: React.FC<any>;
 }
+
+export function useLocationMap(properties: any[]) {
+  const [activeRadius, setActiveRadius] = useState<'1KM' | '2KM' | '5KM' | '10KM' | '25KM'>('5KM');
+  const [rawSelectedProperty, setSelectedProperty] = useState<any>(null);
+  const selectedProperty = rawSelectedProperty || properties[0] || null;
+  return {
+    activeRadius,
+    setActiveRadius,
+    selectedProperty,
+    setSelectedProperty
+  };
+}
+
+const getPropLatLng = (p: any) => {
+  if (!p) return { lat: null, lng: null };
+  if (p.parsedLat && p.parsedLng) return { lat: p.parsedLat, lng: p.parsedLng };
+  const rawLat = p.latitude || p.lat || p.gps_lat;
+  const rawLng = p.longitude || p.lng || p.lon || p.gps_lng;
+  if (rawLat && rawLng) {
+    const lat = parseFloat(String(rawLat).replace(/[^\d.-]/g, ''));
+    const lng = parseFloat(String(rawLng).replace(/[^\d.-]/g, ''));
+    if (!isNaN(lat) && !isNaN(lng) && lat !== 0 && lng !== 0) {
+      return { lat, lng };
+    }
+  }
+
+  const localityCoords: { [key: string]: { lat: number; lng: number } } = {
+    'Barasat': { lat: 22.722361, lng: 88.493403 },
+    'Chapadali': { lat: 22.722361, lng: 88.493403 },
+    'Dakbangla': { lat: 22.715420, lng: 88.479150 },
+    'Colony': { lat: 22.725000, lng: 88.498000 },
+    'Hela Battala': { lat: 22.718000, lng: 88.488000 },
+    'Madhamgram': { lat: 22.698021, lng: 88.463723 },
+    'Madhyamgram': { lat: 22.698021, lng: 88.463723 },
+    'Durganagar': { lat: 22.695051, lng: 88.465127 },
+    'Kolkata': { lat: 22.572646, lng: 88.363895 },
+    'New Town': { lat: 22.575000, lng: 88.475000 },
+    'Salt Lake': { lat: 22.580000, lng: 88.420000 },
+    'Kondapur': { lat: 17.4622, lng: 78.3568 },
+    'Gachibowli': { lat: 17.4401, lng: 78.3489 },
+    'Hitec City': { lat: 17.4435, lng: 78.3772 },
+    'Financial District': { lat: 17.4144, lng: 78.3444 },
+    'Tellapur': { lat: 17.4728, lng: 78.2917 },
+    'Kokapet': { lat: 17.3878, lng: 78.3307 }
+  };
+
+  const loc = p ? (p.locality || p.location || p.title || '') : '';
+  const match = Object.keys(localityCoords).find(k => loc.toLowerCase().includes(k.toLowerCase()));
+  if (match) {
+    return localityCoords[match];
+  }
+
+  return { lat: null, lng: null };
+};
+
+const createPropertyMarkerIcon = (L: any, projName: string, isSelected: boolean) =>
+  L.divIcon({
+    className: 'leaflet-custom-marker-wrapper',
+    html: `
+      <div style="display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -100%); cursor: pointer; will-change: transform;">
+        <div style="background: ${isSelected ? '#0284c7' : 'rgba(15, 23, 42, 0.94)'}; color: #ffffff; border: ${isSelected ? '2px solid #38bdf8' : '1.5px solid rgba(56, 189, 248, 0.5)'}; padding: 4px 10px; border-radius: 8px; font-size: 11px; font-weight: 900; white-space: nowrap; box-shadow: 0 4px 14px rgba(0,0,0,0.6); margin-bottom: 2px; display: flex; align-items: center;">
+          <span style="color: ${isSelected ? '#ffffff' : '#38bdf8'}">🏢 ${projName}</span>
+        </div>
+        <div style="width: ${isSelected ? '32px' : '26px'}; height: ${isSelected ? '32px' : '26px'}; background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%); border-radius: 50% 50% 50% 0; transform: rotate(-45deg); display: flex; align-items: center; justify-content: center; border: 2px solid #ffffff; box-shadow: 0 2px 8px rgba(0,0,0,0.4);">
+          <div style="width: ${isSelected ? '10px' : '8px'}; height: ${isSelected ? '10px' : '8px'}; background: #ffffff; border-radius: 50%; transform: rotate(45deg);"></div>
+        </div>
+      </div>
+    `,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0]
+  });
+
+const InteractiveLeafletMap = React.memo(function InteractiveLeafletMap({
+  properties,
+  selectedProperty,
+  setSelectedProperty,
+  showAllOnMap,
+  radiusKm,
+  searchedLocationPin
+}: any) {
+  const mapContainerRef = useRef<HTMLDivElement>(null);
+  const mapInstanceRef = useRef<any>(null);
+  const markersRef = useRef<{ [key: string]: { marker: any; prop: any; projName: string } }>({});
+  const searchedMarkerRef = useRef<any>(null);
+  const circleRef = useRef<any>(null);
+  const [leafletReady, setLeafletReady] = useState<boolean>(false);
+  const lastAnimatedIdRef = useRef<string | null>(null);
+  const lastSelectedKeyRef = useRef<string | null>(null);
+  const lastShowAllRef = useRef<boolean>(showAllOnMap);
+  const lastSearchedPinKeyRef = useRef<string | null>(null);
+  const setSelectedPropertyRef = useRef(setSelectedProperty);
+  setSelectedPropertyRef.current = setSelectedProperty;
+
+  useEffect(() => {
+    if ((window as any).L) {
+      setLeafletReady(true);
+      return;
+    }
+
+    if (!document.getElementById('leaflet-css')) {
+      const cssLink = document.createElement('link');
+      cssLink.id = 'leaflet-css';
+      cssLink.rel = 'stylesheet';
+      cssLink.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+      document.head.appendChild(cssLink);
+    }
+
+    let checkInterval: any = null;
+    if (!document.getElementById('leaflet-js')) {
+      const script = document.createElement('script');
+      script.id = 'leaflet-js';
+      script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+      script.onload = () => setLeafletReady(true);
+      document.head.appendChild(script);
+    } else {
+      checkInterval = setInterval(() => {
+        if ((window as any).L) {
+          setLeafletReady(true);
+          clearInterval(checkInterval);
+        }
+      }, 100);
+    }
+
+    return () => {
+      if (checkInterval) clearInterval(checkInterval);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!leafletReady || !mapContainerRef.current) return;
+    const L = (window as any).L;
+    if (!L) return;
+
+    if (!mapInstanceRef.current) {
+      const map = L.map(mapContainerRef.current, {
+        zoomControl: true,
+        scrollWheelZoom: true,
+        preferCanvas: true
+      }).setView([22.722361, 88.493403], 12);
+
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; OpenStreetMap contributors | Swaramayi Real Estate CRM'
+      }).addTo(map);
+
+      mapInstanceRef.current = map;
+
+      if ('geolocation' in navigator) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            if (mapInstanceRef.current) {
+              mapInstanceRef.current.setView([pos.coords.latitude, pos.coords.longitude], 13);
+            }
+          },
+          () => {
+            // Geolocation fallback already at Barasat WB
+          },
+          { enableHighAccuracy: true, timeout: 5000 }
+        );
+      }
+    }
+
+    return () => {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+        markersRef.current = {};
+        searchedMarkerRef.current = null;
+        circleRef.current = null;
+      }
+    };
+  }, [leafletReady]);
+
+  // Effect 1: Build/sync property markers ONLY when the properties list changes
+  useEffect(() => {
+    if (!leafletReady || !mapInstanceRef.current) return;
+    const L = (window as any).L;
+    if (!L) return;
+    const map = mapInstanceRef.current;
+
+    Object.values(markersRef.current).forEach((entry) => map.removeLayer(entry.marker));
+    markersRef.current = {};
+    lastSelectedKeyRef.current = null;
+
+    properties.forEach((p: any) => {
+      const { lat, lng } = getPropLatLng(p);
+      if (!lat || !lng) return;
+
+      const projName = p.title || p.projectName || p.project_name || p.name || 'Project';
+      const markerKey = String(p.id || projName);
+      const isSelected = Boolean(
+        selectedProperty && (selectedProperty.id === p.id || selectedProperty.title === p.title)
+      );
+      if (isSelected) lastSelectedKeyRef.current = markerKey;
+
+      const locName = (p.locality && p.locality.toLowerCase() !== 'location' && p.locality.toLowerCase() !== 'greater kolkata')
+        ? p.locality
+        : (p.full_address || p.address || '');
+
+      const marker = L.marker([lat, lng], {
+        icon: createPropertyMarkerIcon(L, projName, isSelected),
+        zIndexOffset: isSelected ? 1000 : 0
+      }).addTo(map);
+
+      const popupHtml = `
+        <div style="font-family: system-ui, sans-serif; padding: 6px; color: #0f172a; min-width: 190px;">
+          <div style="font-size: 13px; font-weight: 900; color: #0284c7; margin-bottom: 3px;">🏢 ${projName}</div>
+          <div style="font-size: 11px; font-weight: 800; color: #334155; margin-bottom: 3px;">📍 Location: <span style="color: #0284c7;">${locName}</span></div>
+          <div style="font-size: 11px; color: #64748b; margin-bottom: 3px;">👤 Developer: <strong>${p.developer || 'N/A'}</strong></div>
+          <div style="font-size: 11px; color: #16a34a; font-weight: 900; margin-bottom: 4px;">💰 ${p.final_price || 'Price on Request'}</div>
+          <div style="font-size: 10px; font-family: monospace; color: #0284c7; background: #e0f2fe; padding: 2px 6px; border-radius: 4px; display: inline-block;">📍 GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)}</div>
+        </div>
+      `;
+      marker.bindPopup(popupHtml);
+      marker.on('click', () => {
+        if (setSelectedPropertyRef.current) setSelectedPropertyRef.current(p);
+      });
+
+      markersRef.current[markerKey] = { marker, prop: p, projName };
+    });
+  }, [leafletReady, properties]);
+
+  // Effect 2: Update only the active marker icon & smooth camera movement on selection / toggle
+  useEffect(() => {
+    if (!leafletReady || !mapInstanceRef.current) return;
+    const L = (window as any).L;
+    if (!L) return;
+    const map = mapInstanceRef.current;
+
+    const nextKey = selectedProperty
+      ? String(selectedProperty.id || selectedProperty.title || selectedProperty.projectName || selectedProperty.project_name || selectedProperty.name || 'Project')
+      : null;
+
+    if (lastSelectedKeyRef.current && lastSelectedKeyRef.current !== nextKey && markersRef.current[lastSelectedKeyRef.current]) {
+      const prev = markersRef.current[lastSelectedKeyRef.current];
+      prev.marker.setIcon(createPropertyMarkerIcon(L, prev.projName, false));
+      prev.marker.setZIndexOffset(0);
+    }
+    if (nextKey && markersRef.current[nextKey]) {
+      const curr = markersRef.current[nextKey];
+      curr.marker.setIcon(createPropertyMarkerIcon(L, curr.projName, true));
+      curr.marker.setZIndexOffset(1000);
+    }
+    lastSelectedKeyRef.current = nextKey;
+
+    const currentSelectedId = selectedProperty ? selectedProperty.id : null;
+    const isNewSelection = currentSelectedId !== lastAnimatedIdRef.current;
+    const isToggleShowAll = showAllOnMap !== lastShowAllRef.current;
+
+    if (isNewSelection && selectedProperty) {
+      const { lat, lng } = getPropLatLng(selectedProperty);
+      if (lat && lng) {
+        map.flyTo([lat, lng], showAllOnMap ? 14 : 16, { duration: 0.7 });
+        lastAnimatedIdRef.current = currentSelectedId;
+      }
+    } else if (isToggleShowAll) {
+      const bounds: any[] = [];
+      if (searchedLocationPin?.lat && searchedLocationPin?.lng) {
+        bounds.push([Number(searchedLocationPin.lat), Number(searchedLocationPin.lng)]);
+      }
+      properties.forEach((p: any) => {
+        const { lat, lng } = getPropLatLng(p);
+        if (lat && lng) bounds.push([lat, lng]);
+      });
+
+      if (showAllOnMap && bounds.length > 0) {
+        map.fitBounds(bounds, { padding: [40, 40], maxZoom: 14 });
+      } else if (searchedLocationPin?.lat && searchedLocationPin?.lng) {
+        map.flyTo([Number(searchedLocationPin.lat), Number(searchedLocationPin.lng)], 14, { duration: 0.7 });
+      } else if (selectedProperty) {
+        const { lat, lng } = getPropLatLng(selectedProperty);
+        if (lat && lng) {
+          map.flyTo([lat, lng], 16, { duration: 0.7 });
+        }
+      }
+      lastShowAllRef.current = showAllOnMap;
+    }
+  }, [leafletReady, properties, selectedProperty, showAllOnMap, searchedLocationPin]);
+
+  // Effect 3: Update searched location pin and radius circle without rebuilding property markers
+  useEffect(() => {
+    if (!leafletReady || !mapInstanceRef.current) return;
+    const L = (window as any).L;
+    if (!L) return;
+    const map = mapInstanceRef.current;
+
+    if (searchedMarkerRef.current) {
+      map.removeLayer(searchedMarkerRef.current);
+      searchedMarkerRef.current = null;
+    }
+    if (circleRef.current) {
+      map.removeLayer(circleRef.current);
+      circleRef.current = null;
+    }
+
+    if (searchedLocationPin && searchedLocationPin.lat && searchedLocationPin.lng) {
+      const pinLat = Number(searchedLocationPin.lat);
+      const pinLng = Number(searchedLocationPin.lng);
+
+      const searchedIcon = L.divIcon({
+        className: 'leaflet-searched-location-marker-wrapper',
+        html: `
+          <div style="display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -100%); cursor: pointer; z-index: 9999;">
+            <div style="background: linear-gradient(135deg, #0284c7 0%, #0f172a 100%); color: #38bdf8; border: 2px solid #38bdf8; padding: 4px 10px; border-radius: 8px; font-size: 11px; font-weight: 900; white-space: nowrap; box-shadow: 0 4px 14px rgba(2, 132, 199, 0.6); margin-bottom: 2px;">
+              📍 Searched: ${searchedLocationPin.name || 'Location'}
+            </div>
+            <div style="width: 32px; height: 32px; background: linear-gradient(135deg, #38bdf8 0%, #0284c7 100%); border-radius: 50% 50% 50% 0; transform: rotate(-45deg); display: flex; align-items: center; justify-content: center; border: 3px solid #ffffff; box-shadow: 0 4px 12px rgba(0,0,0,0.5);">
+              <div style="width: 10px; height: 10px; background: #ffffff; border-radius: 50%; transform: rotate(45deg);"></div>
+            </div>
+          </div>
+        `,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0]
+      });
+
+      searchedMarkerRef.current = L.marker([pinLat, pinLng], { icon: searchedIcon }).addTo(map);
+      searchedMarkerRef.current.bindPopup(`
+        <div style="font-family: system-ui, sans-serif; padding: 6px; color: #0f172a; min-width: 190px;">
+          <div style="font-size: 13px; font-weight: 900; color: #0284c7; margin-bottom: 3px;">📍 ${searchedLocationPin.name || 'Searched Location'}</div>
+          ${searchedLocationPin.address ? `<div style="font-size: 11px; font-weight: 700; color: #334155; margin-bottom: 4px;">${searchedLocationPin.address}</div>` : ''}
+          <div style="font-size: 10px; font-family: monospace; color: #0284c7; background: #e0f2fe; padding: 2px 6px; border-radius: 4px; display: inline-block;">GPS: ${pinLat.toFixed(6)}, ${pinLng.toFixed(6)}</div>
+        </div>
+      `);
+
+      const currentSearchedPinKey = `${searchedLocationPin.lat}_${searchedLocationPin.lng}`;
+      if (currentSearchedPinKey !== lastSearchedPinKeyRef.current) {
+        map.flyTo([pinLat, pinLng], 14, { duration: 0.7 });
+        lastSearchedPinKeyRef.current = currentSearchedPinKey;
+      }
+    } else {
+      lastSearchedPinKeyRef.current = null;
+    }
+
+    let circleCenterLat: number | null = null;
+    let circleCenterLng: number | null = null;
+
+    if (searchedLocationPin && searchedLocationPin.lat && searchedLocationPin.lng) {
+      circleCenterLat = Number(searchedLocationPin.lat);
+      circleCenterLng = Number(searchedLocationPin.lng);
+    } else if (selectedProperty) {
+      const { lat, lng } = getPropLatLng(selectedProperty);
+      if (lat && lng) {
+        circleCenterLat = lat;
+        circleCenterLng = lng;
+      }
+    }
+
+    if (radiusKm && Number(radiusKm) > 0 && circleCenterLat && circleCenterLng) {
+      circleRef.current = L.circle([circleCenterLat, circleCenterLng], {
+        radius: Number(radiusKm) * 1000,
+        color: '#0284c7',
+        fillColor: '#38bdf8',
+        fillOpacity: 0.15,
+        weight: 2,
+        dashArray: '6, 6'
+      }).addTo(map);
+    }
+  }, [leafletReady, radiusKm, searchedLocationPin, selectedProperty]);
+
+  return (
+    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+      <div ref={mapContainerRef} style={{ width: '100%', height: '100%', position: 'absolute', inset: 0, zIndex: 1 }} />
+    </div>
+  );
+});
 
 interface SearchedPin {
   name: string;
@@ -176,19 +535,21 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
   windowWidth: propWindowWidth,
   currentRole,
   isLight,
-  selectedLocality,
-  setSelectedLocality,
   selectedProperty = {},
-  showAllOnMap,
-  setShowAllOnMap,
-  filteredProperties = [],
   allProperties = [],
   developers = [],
   setSelectedProperty,
   handleStartEditProperty,
   handleDeleteProperty,
-  InteractiveLeafletMap,
 }) => {
+  const [selectedLocality, setSelectedLocality] = useState<string>('ALL');
+  const [showAllOnMap, setShowAllOnMap] = useState<boolean>(true);
+  const filteredProperties = useMemo(() => {
+    return (allProperties || []).filter((p: any) =>
+      selectedLocality === 'ALL' ||
+      (p.locality || '').toLowerCase().replace(/\s+/g, '') === selectedLocality.toLowerCase().replace(/\s+/g, '')
+    );
+  }, [allProperties, selectedLocality]);
   const [winWidth, setWinWidth] = useState<number>(propWindowWidth || (typeof window !== 'undefined' ? window.innerWidth : 1200));
 
   // Dynamic reverse-geocoding cache for real-world GPS coordinates
@@ -249,7 +610,13 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
   // Search & Radius State
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedRadius, setSelectedRadius] = useState<string>('ALL'); // 'ALL', '1', '3', '5', '10', '15', '25', '50'
+  const [debouncedRadius, setDebouncedRadius] = useState<string>('ALL');
   const [showRadiusSelectionList, setShowRadiusSelectionList] = useState<boolean>(true);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedRadius(selectedRadius), 150);
+    return () => clearTimeout(t);
+  }, [selectedRadius]);
   
   // Real-World Location Geocoding State
   const [searchedLocationPin, setSearchedLocationPin] = useState<SearchedPin | null>(null);
@@ -528,8 +895,8 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
       }
 
       // 2. Radius Filter
-      if (selectedRadius !== 'ALL') {
-        const maxDist = parseFloat(selectedRadius);
+      if (debouncedRadius !== 'ALL') {
+        const maxDist = parseFloat(debouncedRadius);
         if (!isNaN(maxDist) && p.distanceKm > maxDist) {
           return false;
         }
@@ -537,7 +904,7 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
 
       return true;
     });
-  }, [propertiesWithDistance, selectedLocality, selectedRadius]);
+  }, [propertiesWithDistance, selectedLocality, debouncedRadius]);
 
   // Sort properties by distance from anchor
   const radiusWiseProjects = useMemo(() => {
@@ -984,7 +1351,7 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
               }}
               showAllOnMap={showAllOnMap}
               isLight={isLight}
-              radiusKm={selectedRadius !== 'ALL' ? Number(selectedRadius) : null}
+              radiusKm={debouncedRadius !== 'ALL' ? Number(debouncedRadius) : null}
               searchedLocationPin={searchedLocationPin}
             />
 

@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { GitMerge, Calendar, Sparkles, UserPlus, Search, X, ArrowDown } from 'lucide-react';
+import { reserveNextCodeFromBackend } from '../utils/sequenceService';
 
 const cleanExecutiveName = (val?: string): string => {
   if (!val) return 'Avishek Das (Super Admin)';
@@ -60,9 +61,12 @@ export const resolveLeadDispositionUpdate = (
     nextFollowupStr = `${cleanDate}T${cleanTime}`;
   }
 
+  const isPendingCall = ['PENDING_CALL', 'NO_RESPONSE', 'CALL_BACK_LATER'].includes(disp);
+
   return {
     lead_status: disp,
     call_disposition: disp,
+    is_pending_call: isPendingCall,
     status: disp === 'QUALIFICATION_DRAFT' ? 'DRAFT' : disp,
     next_followup: nextFollowupStr || undefined,
     next_followup_time: hasFollowupWindow ? ((followupTime && String(followupTime).trim()) || '11:00') : undefined,
@@ -76,9 +80,10 @@ export const matchesLeadInboxTab = (l: any, tabId: string, todayStr: string = ge
   const st = normalizeLeadDispCode(l.lead_status);
   const disp = normalizeLeadDispCode(l.call_disposition);
   const nf = String(l.next_followup || '').trim();
-  const isToday = Boolean(nf && nf.startsWith(todayStr));
+  const isClosed = ['NOT_INTERESTED', 'LOST', 'CANCELLED', 'CONVERTED'].includes(st);
+  const isToday = Boolean(nf && nf.startsWith(todayStr) && !isClosed);
   const nfDate = nf ? nf.slice(0, 10) : '';
-  const isOverdue = Boolean(nf && !isToday && (nfDate < todayStr || (!isNaN(new Date(nf).getTime()) && new Date(nf) < new Date())));
+  const isOverdue = Boolean(nf && !isClosed && !nf.startsWith(todayStr) && (nfDate < todayStr || (!isNaN(new Date(nf).getTime()) && new Date(nf) < new Date())));
 
   switch (tabId) {
     case 'unassigned':
@@ -102,7 +107,7 @@ export const matchesLeadInboxTab = (l: any, tabId: string, todayStr: string = ge
     case 'matching':
       return ['MATCHING_PENDING', 'MATCHING_DONE'].includes(st);
     case 'pending_call':
-      return st === 'PENDING_CALL' || disp === 'PENDING_CALL';
+      return (l.is_pending_call === true && !['MATCHING_PENDING', 'MATCHING_DONE', 'CONVERTED', 'LOST', 'CANCELLED'].includes(st)) || st === 'PENDING_CALL' || disp === 'PENDING_CALL';
     case 'visit':
       return ['VISIT_PLANNED', 'VISIT_COMPLETED'].includes(st);
     case 'converted':
@@ -461,9 +466,6 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
       nextAction: lead?.next_action && lead.next_action !== 'Contact Customer' ? lead.next_action : '',
       remarks: lead?.followup_remarks || ''
     });
-    if (setShowCallDispositionModal) {
-      setShowCallDispositionModal({ open: true, lead });
-    }
   };
 
   const handleSaveCallLogDisposition = async (e: React.FormEvent) => {
@@ -478,6 +480,15 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
       targetLead.next_followup,
       callLogModal.nextAction
     );
+
+    const callHistoryEntry = {
+      id: `CALL-${Date.now()}`,
+      disposition: resolved.call_disposition,
+      next_followup: resolved.next_followup || '',
+      next_action: resolved.next_action,
+      remarks: resolved.followup_remarks || '',
+      logged_at: new Date().toISOString()
+    };
 
     const updatedNoteText = callLogModal.remarks?.trim()
       ? (targetLead.notes && !String(targetLead.notes).includes(callLogModal.remarks.trim())
@@ -501,6 +512,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
         updatedSingleLead = {
           ...l,
           ...resolved,
+          call_history: Array.isArray(l.call_history) ? [callHistoryEntry, ...l.call_history] : [callHistoryEntry],
           notes: updatedNoteText,
           updated_at: new Date().toISOString()
         };
@@ -517,6 +529,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
           ...c,
           call_disposition: resolved.call_disposition,
           lead_status: resolved.lead_status,
+          is_pending_call: resolved.is_pending_call,
           next_followup: resolved.next_followup,
           next_followup_time: resolved.next_followup_time,
           next_action: resolved.next_action,
@@ -833,7 +846,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                           </td>
 
                           <td style={{ padding: '12px' }}>
-                            <span style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.78rem' }}>{cleanExecutiveName(lead.assigned_employee_name || 'Avishek Das (Super Admin)')}</span>
+                            <span style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.78rem' }}>{cleanExecutiveName(lead.assigned_employee_name || lead.assigned_employee_id || 'Unassigned')}</span>
                           </td>
 
                           <td style={{ padding: '12px', textAlign: 'center' }}>
@@ -1376,5 +1389,2842 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
       )}
 
     </div>
+  );
+};
+
+// Helper to dynamically sanitize lead list and filter out corrupted or explicitly flagged test records
+export const sanitizeLeadRecords = (list: any[]) => {
+  if (!Array.isArray(list)) return [];
+  return list.filter((l: any) => {
+    if (!l || typeof l !== 'object') return false;
+    if (l.is_test === true || l.is_demo === true || l.is_dummy === true || l.test_record === true) return false;
+    const name = (l.name || l.customer_name || l.full_name || '').toString().trim();
+    const mob = (l.mobile || l.phone || l.customer_mobile || '').toString().trim();
+    const num = (l.customer_number || l.lead_number || l.id || '').toString().trim();
+    if (!name && !mob && !num) return false;
+    return true;
+  }).map((l: any) => {
+    const bestName = (l.customer_name || l.full_name || l.name || '').toString().trim();
+    const bestMobile = (l.mobile || l.phone || l.customer_mobile || '').toString().trim();
+    return {
+      ...l,
+      customer_name: bestName || l.customer_name,
+      full_name: bestName || l.full_name,
+      name: bestName || l.name,
+      mobile: bestMobile || l.mobile,
+      phone: bestMobile || l.phone,
+      customer_mobile: bestMobile || l.customer_mobile
+    };
+  });
+};
+
+export const exportLeadCSVData = (
+  leadsList: any[],
+  downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => void
+) => {
+  const rows = (leadsList || []).map((l: any) => ({
+    'Lead Tracking ID': l.lead_number || l.leadId || l.id || '',
+    'Customer ID': l.customer_number || l.customer_id || '',
+    'Customer Name': l.customer_name || l.name || l.full_name || '',
+    'Mobile Number': l.mobile || l.phone || '',
+    'Email Address': l.email || '',
+    'Source Channel': l.source || l.lead_source || '',
+    'Campaign ID': l.campaign_id || l.campaign || '',
+    'Preferred Location': l.preferred_location || l.preferredArea || '',
+    'Configuration (BHK)': l.bhk || l.configuration || '',
+    'Target Budget': l.budget || '',
+    'Priority': l.priority || 'HOT',
+    'Quality Score': l.quality_score || l.score || 80,
+    'Call Disposition': l.call_disposition || l.lead_status || 'NEW',
+    'Next Action Planned': l.next_action || '',
+    'Next Follow-Up Date & Time': l.next_followup || '',
+    'Assigned Sales Executive': l.assigned_employee_name || l.assigned_employee_id || '',
+    'Consultation Notes / Remarks': l.notes || l.remarks || '',
+    'Qualification Step Completed': l.last_completed_step || 1,
+    'Created Date': l.created_at || l.createdAt || ''
+  }));
+  downloadFormattedCSV(rows, 'Lead_Management_Export');
+};
+
+export interface UseLeadManagementDeps {
+  isLoggedIn: boolean;
+  activeTab: string;
+  getActiveSyncCount: () => number;
+  getBackendApiUrl: (endpoint: string) => string;
+  extractAllIdentifiers: (item: any) => Set<string>;
+  isItemInRecycledSet: (targetItem: any, recycledSet: Set<string>) => boolean;
+  setRecycledItems: React.Dispatch<React.SetStateAction<any[]>>;
+  customers: any[];
+  setCustomers: React.Dispatch<React.SetStateAction<any[]>>;
+  newCustomerForm: any;
+  setNewCustomerForm: React.Dispatch<React.SetStateAction<any>>;
+  setShowAddCustomerModal: React.Dispatch<React.SetStateAction<boolean>>;
+  generateNextCustomerCode: () => string;
+  getLoggedInExecutiveName: () => string;
+  normalizeBudgetUnit: (unit?: string, fallback?: 'Lakhs (L)' | 'Crore (Cr)') => 'Lakhs (L)' | 'Crore (Cr)';
+  formatBudgetSummaryText: (minVal: any, maxVal: any, minUnit?: string, maxUnit?: string, separator?: string) => string;
+  syncAllToMongoDB: (overrideData?: any) => Promise<any>;
+  downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => void;
+}
+
+export const useLeadManagement = (deps: UseLeadManagementDeps) => {
+  const {
+    isLoggedIn,
+    activeTab,
+    getActiveSyncCount,
+    getBackendApiUrl,
+    extractAllIdentifiers,
+    isItemInRecycledSet,
+    setRecycledItems,
+    customers,
+    setCustomers,
+    newCustomerForm,
+    setNewCustomerForm,
+    setShowAddCustomerModal,
+    generateNextCustomerCode,
+    getLoggedInExecutiveName,
+    normalizeBudgetUnit,
+    formatBudgetSummaryText,
+    syncAllToMongoDB,
+    downloadFormattedCSV
+  } = deps;
+
+  const [activeLeadSubTab, setActiveLeadSubTab] = useState<'lead_ingestion' | 'lead_ownership' | 'lead_transfer' | 'lead_scoring'>('lead_ingestion');
+  const [showLeadModal, setShowLeadModal] = useState(false);
+  const [leadIngestSuccessModal, setLeadIngestSuccessModal] = useState<any>(null);
+  const [leadIntakeStep, setLeadIntakeStep] = useState<number>(1);
+  const [activeEditingLeadId, setActiveEditingLeadId] = useState<string | null>(null);
+  const [leadsList, setLeadsList] = useState<any[]>([]);
+
+  const [leadInboxTab, setLeadInboxTab] = useState<string>('all');
+  const [leadSourceFilter, setLeadSourceFilter] = useState<string>('ALL');
+  const [leadPriorityFilter, setLeadPriorityFilter] = useState<string>('ALL');
+  const [leadStatusFilter, setLeadStatusFilter] = useState<string>('ALL');
+  const [leadViewMode, setLeadViewMode] = useState<'inbox' | 'pipeline' | 'calendar' | 'analytics'>('inbox');
+
+  const [showCallDispositionModal, setShowCallDispositionModal] = useState<{ open: boolean; lead: any } | null>(null);
+  const [callDispForm, setCallDispForm] = useState({
+    call_type: 'Outgoing',
+    duration_seconds: 60,
+    disposition: 'CONNECTED_INTERESTED',
+    next_action: 'Send Cost Sheet',
+    next_followup_date: new Date(Date.now() + 24 * 3600000).toISOString().split('T')[0],
+    next_followup_time: '11:00',
+    reason: '',
+    remarks: ''
+  });
+
+  const [showLead360Drawer, setShowLead360Drawer] = useState<{ open: boolean; lead: any; tab: string } | null>(null);
+  const [showTransferLeadModal, setShowTransferLeadModal] = useState<{ open: boolean; lead: any } | null>(null);
+  const [transferLeadForm, setTransferLeadForm] = useState({ newOwnerId: 'USR-07', reason: '' });
+
+  const [newLeadForm, setNewLeadForm] = useState<any>({
+    customer_name: '',
+    mobile: '',
+    alternate_mobile: '',
+    whatsapp_number: '',
+    email: '',
+    source: 'Direct',
+    campaign: '',
+    preferred_location: '',
+    preferred_project: '',
+    property_type: 'Flat / Apartment',
+    bhk: '3BHK',
+    budget_min: '',
+    budget_max: '',
+    purpose: 'Self Use',
+    possession_preference: 'Immediate (< 30 Days)',
+    loan_required: true,
+    occupation: 'IT Professional',
+    priority: 'HOT',
+    assigned_employee_id: 'USR-07',
+    remarks: ''
+  });
+  const [duplicateAlert, setDuplicateAlert] = useState<any>(null);
+
+  const [followupDate, setFollowupDate] = useState<string>(() => new Date(Date.now() + 24 * 3600000).toISOString().split('T')[0]);
+  const [followupTime, setFollowupTime] = useState<string>('11:00');
+  const [followupRemarks, setFollowupRemarks] = useState<string>('');
+
+  const handleOpenLeadModal = () => {
+    setActiveEditingLeadId(null);
+    const nextCode = generateNextCustomerCode();
+    setNewCustomerForm({
+      customer_number: nextCode,
+      name: '',
+      phone: '',
+      mobile: '',
+      whatsapp: '',
+      email: '',
+      city: 'Kolkata',
+      locality: '',
+      address: '',
+      pincode: '',
+      language: 'Bengali',
+      lead_source: 'Meta Ads',
+      sub_source: '',
+      campaign_id: '',
+      project_posting_id: '',
+      utm_source: '',
+      searched_property_code: '',
+      referral_name: '',
+      referral_source: '',
+      investment_purpose: 'BUY / OUTRIGHT PURCHASE',
+      property_type: '',
+      configuration: '2BHK',
+      preferredArea: '',
+      secondary_areas: '',
+      radius_km: 2,
+      floor_pref: '',
+      non_preferred_floor: '',
+      budget_min: '',
+      budget_max: '',
+      budget_unit: 'Lakhs (L)',
+      budget_min_unit: 'Lakhs (L)',
+      budget_max_unit: 'Lakhs (L)',
+      budget_flexibility: 'Strict Fixed (0% Stretch)',
+      carpet_area_min: '',
+      carpet_area_max: '',
+      area_unit: 'Sq.Ft.',
+      possession_status: 'Ready to Move',
+      purchase_timeline: 'Immediate (< 30 Days)',
+      facing: 'East Facing',
+      parking: 'Covered Slot',
+      amenities: '',
+      loan_required: 'Yes',
+      loan_amount: '',
+      loan_status: 'Pre-Approved',
+      decision_timeline: 'Immediate (< 30 Days)',
+      brokerage_rate: '2.0%',
+      brokerage_payer: 'CUSTOMER',
+      preferred_projects: '',
+      family_requirements: '',
+      assigned_employee_id: getLoggedInExecutiveName(),
+      assigned_employee_name: getLoggedInExecutiveName(),
+      team_leader_id: 'USR-06',
+      priority: 'HOT',
+      score: 85,
+      notes: ''
+    });
+    setNewLeadForm({
+      call_disposition: 'CONNECTED_INTERESTED',
+      brokerage_payer: 'CUSTOMER',
+      brokerage_rate: '2.0%'
+    } as any);
+    setFollowupDate(new Date().toISOString().split('T')[0]);
+    setFollowupTime('11:00');
+    setFollowupRemarks('');
+    setLeadIntakeStep(1);
+    setShowLeadModal(true);
+  };
+
+  const handleSaveQualificationDraft = async (overrideDisposition?: any) => {
+    const targetMobile = (newCustomerForm.mobile || newCustomerForm.phone || newLeadForm.mobile || '').replace(/[^0-9]/g, '');
+    const targetCustCode = newCustomerForm.customer_number;
+    const custName = newCustomerForm.name || newLeadForm.customer_name || 'Inbound Prospect Draft';
+    const cleanName = custName.trim().toLowerCase();
+
+    const existingLead = leadsList.find(l =>
+      (activeEditingLeadId && (l.id === activeEditingLeadId || l.lead_number === activeEditingLeadId)) ||
+      (targetCustCode && (l.customer_number === targetCustCode || l.customer_id === targetCustCode)) ||
+      (targetMobile && targetMobile.length >= 4 && ((l.mobile && l.mobile.replace(/[^0-9]/g, '').includes(targetMobile)) || (l.phone && l.phone.replace(/[^0-9]/g, '').includes(targetMobile)))) ||
+      (cleanName && cleanName.length >= 3 && cleanName !== 'inbound prospect draft' && (l.customer_name || l.name || '').trim().toLowerCase() === cleanName)
+    );
+
+    const existingCustomer = customers.find(c =>
+      (targetCustCode && c.customer_number === targetCustCode) ||
+      (targetMobile && targetMobile.length >= 4 && ((c.mobile && c.mobile.replace(/[^0-9]/g, '').includes(targetMobile)) || (c.phone && c.phone.replace(/[^0-9]/g, '').includes(targetMobile)))) ||
+      (cleanName && cleanName.length >= 3 && cleanName !== 'inbound prospect draft' && (c.name || '').trim().toLowerCase() === cleanName)
+    );
+
+    let leadNum = existingLead ? existingLead.lead_number : '';
+    if (!leadNum) {
+      try {
+        leadNum = await reserveNextCodeFromBackend('lead' as any);
+      } catch (_e) {
+        leadNum = '';
+      }
+      if (!leadNum) {
+        const maxSeq = (leadsList || []).reduce((max: number, l: any) => {
+          const m = String(l?.lead_number || '').match(/(\d+)$/);
+          const n = m ? parseInt(m[1], 10) : 0;
+          return n > max ? n : max;
+        }, 100);
+        leadNum = `SRM-LEAD-${new Date().getFullYear()}-${String(maxSeq + 1).padStart(6, '0')}`;
+      }
+    }
+    const previewCusCode = generateNextCustomerCode();
+    let finalCustomerCode = existingLead?.customer_number || existingCustomer?.customer_number || targetCustCode;
+    if (!finalCustomerCode || (!existingLead && !existingCustomer && finalCustomerCode === previewCusCode)) {
+      finalCustomerCode = await reserveNextCodeFromBackend('customer');
+    }
+    const todayStr = getLocalTodayDateStr();
+
+    const explicitDisp = typeof overrideDisposition === 'string' && overrideDisposition.trim()
+      ? overrideDisposition.trim()
+      : (leadIntakeStep === 2 && newLeadForm.call_disposition && newLeadForm.call_disposition !== 'CONNECTED_INTERESTED'
+          ? newLeadForm.call_disposition
+          : (existingLead?.call_disposition && existingLead.call_disposition !== 'QUALIFICATION_DRAFT'
+              ? existingLead.call_disposition
+              : 'QUALIFICATION_DRAFT'));
+
+    const resolvedDisp = resolveLeadDispositionUpdate(
+      explicitDisp,
+      followupDate,
+      followupTime,
+      followupRemarks,
+      existingLead?.next_followup
+    );
+
+    const mergedNotes = followupRemarks?.trim()
+      ? (newCustomerForm.notes && !String(newCustomerForm.notes).includes(followupRemarks.trim())
+          ? `${newCustomerForm.notes} | ${followupRemarks.trim()}`
+          : (newCustomerForm.notes || followupRemarks.trim()))
+      : (newCustomerForm.notes || existingLead?.notes || '');
+
+    const draftLeadObj = {
+      id: existingLead ? existingLead.id : `LD-DRAFT-${Date.now()}`,
+      lead_number: leadNum,
+      customer_number: finalCustomerCode,
+      customer_name: custName,
+      name: custName,
+      mobile: targetMobile || newCustomerForm.mobile || '',
+      phone: targetMobile || newCustomerForm.phone || '',
+      email: newCustomerForm.email || '',
+      city: newCustomerForm.city || 'Kolkata',
+      locality: newCustomerForm.locality || newCustomerForm.address || newCustomerForm.preferredArea || '',
+      address: newCustomerForm.address || newCustomerForm.locality || '',
+      pincode: newCustomerForm.pincode || '',
+      language: newCustomerForm.language || 'Bengali',
+      source: newCustomerForm.lead_source || newLeadForm.source || 'Direct Intake',
+      lead_source: newCustomerForm.lead_source || newLeadForm.source || 'Direct Intake',
+      lead_date: newCustomerForm.lead_date || newLeadForm.lead_date || todayStr,
+      campaign_id: newCustomerForm.campaign_id || newCustomerForm.project_posting_id || '',
+      project_posting_id: newCustomerForm.project_posting_id || newCustomerForm.campaign_id || '',
+      utm_source: newCustomerForm.utm_source || newCustomerForm.searched_property_code || '',
+      searched_property_code: newCustomerForm.searched_property_code || newCustomerForm.utm_source || '',
+      referral_name: newCustomerForm.referral_name || '',
+      referral_source: newCustomerForm.referral_source || newCustomerForm.referral_name || '',
+      investment_purpose: newCustomerForm.investment_purpose || '',
+      property_type: newCustomerForm.property_type || '',
+      configuration: newCustomerForm.configuration || '',
+      bhk: newCustomerForm.configuration || '',
+      preferredArea: newCustomerForm.preferredArea || '',
+      preferred_location: newCustomerForm.preferredArea || '',
+      preferredLat: (newCustomerForm as any).preferredLat,
+      preferredLng: (newCustomerForm as any).preferredLng,
+      secondary_areas: newCustomerForm.secondary_areas || '',
+      secondaryAreas: newCustomerForm.secondary_areas || '',
+      floor_pref: newCustomerForm.floor_pref || '',
+      floor_preference: newCustomerForm.floor_pref || '',
+      non_preferred_floor: newCustomerForm.non_preferred_floor || '',
+      avoided_floors: newCustomerForm.non_preferred_floor || '',
+      budget_min: newCustomerForm.budget_min || '',
+      budget_max: newCustomerForm.budget_max || '',
+      budget_unit: newCustomerForm.budget_unit || 'Lakhs (L)',
+      budget_min_unit: newCustomerForm.budget_min_unit || newCustomerForm.budget_unit || 'Lakhs (L)',
+      budget_max_unit: newCustomerForm.budget_max_unit || newCustomerForm.budget_unit || 'Lakhs (L)',
+      budget: newCustomerForm.budget_min ? formatBudgetSummaryText(newCustomerForm.budget_min, newCustomerForm.budget_max, newCustomerForm.budget_min_unit || newCustomerForm.budget_unit, newCustomerForm.budget_max_unit || newCustomerForm.budget_unit, '-') : '',
+      budget_flexibility: newCustomerForm.budget_flexibility || '',
+      carpet_area_min: newCustomerForm.carpet_area_min || '',
+      carpet_area_max: newCustomerForm.carpet_area_max || '',
+      area_unit: newCustomerForm.area_unit || 'Sq.Ft.',
+      possession_status: newCustomerForm.possession_status || '',
+      facing: newCustomerForm.facing || '',
+      parking: newCustomerForm.parking || '',
+      amenities: newCustomerForm.amenities || '',
+      brokerage_rate: newCustomerForm.brokerage_rate || '',
+      brokerage_payer: newCustomerForm.brokerage_payer || '',
+      assigned_employee_id: newCustomerForm.assigned_employee_id || getLoggedInExecutiveName(),
+      assigned_employee_name: newCustomerForm.assigned_employee_name || newCustomerForm.assigned_employee_id || getLoggedInExecutiveName(),
+      notes: mergedNotes,
+      lead_status: resolvedDisp.lead_status,
+      call_disposition: resolvedDisp.call_disposition,
+      is_pending_call: resolvedDisp.is_pending_call,
+      status: resolvedDisp.status,
+      next_followup: resolvedDisp.next_followup,
+      next_followup_time: resolvedDisp.next_followup_time,
+      next_action: resolvedDisp.next_action,
+      followup_remarks: resolvedDisp.followup_remarks,
+      last_completed_step: leadIntakeStep,
+      created_at: newCustomerForm.lead_date || (existingLead ? (existingLead.created_at || todayStr) : todayStr),
+      updated_at: new Date().toISOString()
+    };
+
+    const draftCustObj = {
+      id: existingCustomer ? existingCustomer.id : `CUS-${finalCustomerCode}`,
+      customer_number: finalCustomerCode,
+      name: custName,
+      phone: targetMobile || newCustomerForm.phone || '',
+      mobile: targetMobile || newCustomerForm.mobile || '',
+      whatsapp: newCustomerForm.whatsapp || targetMobile || '',
+      email: newCustomerForm.email || '',
+      city: newCustomerForm.city || 'Kolkata',
+      locality: newCustomerForm.locality || newCustomerForm.address || '',
+      address: newCustomerForm.address || newCustomerForm.locality || '',
+      pincode: newCustomerForm.pincode || '',
+      language: newCustomerForm.language || 'Bengali',
+      lead_source: newCustomerForm.lead_source || 'Direct Intake',
+      campaign_id: newCustomerForm.campaign_id || newCustomerForm.project_posting_id || '',
+      project_posting_id: newCustomerForm.project_posting_id || newCustomerForm.campaign_id || '',
+      utm_source: newCustomerForm.utm_source || newCustomerForm.searched_property_code || '',
+      searched_property_code: newCustomerForm.searched_property_code || newCustomerForm.utm_source || '',
+      referral_name: newCustomerForm.referral_name || '',
+      referral_source: newCustomerForm.referral_source || newCustomerForm.referral_name || '',
+      investment_purpose: newCustomerForm.investment_purpose || '',
+      property_type: newCustomerForm.property_type || '',
+      configuration: newCustomerForm.configuration || '',
+      preferredArea: newCustomerForm.preferredArea || '',
+      preferredLat: (newCustomerForm as any).preferredLat,
+      preferredLng: (newCustomerForm as any).preferredLng,
+      secondary_areas: newCustomerForm.secondary_areas || '',
+      secondaryAreas: newCustomerForm.secondary_areas || '',
+      floor_pref: newCustomerForm.floor_pref || '',
+      floor_preference: newCustomerForm.floor_pref || '',
+      non_preferred_floor: newCustomerForm.non_preferred_floor || '',
+      avoided_floors: newCustomerForm.non_preferred_floor || '',
+      budget_min: newCustomerForm.budget_min || '',
+      budget_max: newCustomerForm.budget_max || '',
+      budget_unit: newCustomerForm.budget_unit || 'Lakhs (L)',
+      budget_min_unit: newCustomerForm.budget_min_unit || newCustomerForm.budget_unit || 'Lakhs (L)',
+      budget_max_unit: newCustomerForm.budget_max_unit || newCustomerForm.budget_unit || 'Lakhs (L)',
+      budget: newCustomerForm.budget_min ? formatBudgetSummaryText(newCustomerForm.budget_min, newCustomerForm.budget_max, newCustomerForm.budget_min_unit || newCustomerForm.budget_unit, newCustomerForm.budget_max_unit || newCustomerForm.budget_unit, '-') : '',
+      budget_flexibility: newCustomerForm.budget_flexibility || '',
+      carpet_area_min: newCustomerForm.carpet_area_min || '',
+      carpet_area_max: newCustomerForm.carpet_area_max || '',
+      area_unit: newCustomerForm.area_unit || 'Sq.Ft.',
+      possession_status: newCustomerForm.possession_status || '',
+      facing: newCustomerForm.facing || '',
+      parking: newCustomerForm.parking || '',
+      amenities: newCustomerForm.amenities || '',
+      brokerage_rate: newCustomerForm.brokerage_rate || '',
+      brokerage_payer: newCustomerForm.brokerage_payer || '',
+      assigned_salesperson: newCustomerForm.assigned_employee_id || getLoggedInExecutiveName(),
+      created_at: existingCustomer ? (existingCustomer.created_at || todayStr) : todayStr,
+      updated_at: new Date().toISOString()
+    };
+
+    const updatedLeads = existingLead
+      ? leadsList.map(l => (l.lead_number === leadNum || l.id === existingLead.id) ? { ...l, ...draftLeadObj } : l)
+      : [draftLeadObj, ...leadsList];
+
+    setLeadsList(updatedLeads);
+
+    if (existingCustomer) {
+      const updatedCusts = customers.map(c => (c.customer_number === finalCustomerCode || c.id === existingCustomer.id) ? { ...c, ...draftCustObj } : c);
+      setCustomers(updatedCusts);
+      await syncAllToMongoDB({ customers: updatedCusts, leads: [draftLeadObj] });
+    } else {
+      await syncAllToMongoDB({ leads: [draftLeadObj] });
+    }
+
+    alert(`💾 LEAD SAVED SUCCESSFULLY!\n\n• Lead ID: ${leadNum}\n• Customer ID: ${finalCustomerCode}\n• Customer Name: ${custName}\n• Progress Saved: Step ${leadIntakeStep} of 9\n• Disposition / Status: ${resolvedDisp.call_disposition}${resolvedDisp.next_followup ? `\n• Next Follow-Up: ${resolvedDisp.next_followup}` : ''}\n\nYour progress has been permanently saved to the Central Lead Vault!`);
+
+    setShowLeadModal(false);
+    setShowAddCustomerModal(false);
+  };
+
+  const handleSaveBypassedLead = (disposition?: string) => {
+    handleSaveQualificationDraft(disposition || newLeadForm.call_disposition || 'CALL_BACK_LATER');
+  };
+
+  const handleOpenResumeQualification = (lead: any) => {
+    if (!lead) return;
+
+    setActiveEditingLeadId(lead.id || lead.lead_number || null);
+
+    const phoneVal = lead.mobile || lead.phone || '';
+    const whatsappVal = (lead.whatsapp && lead.whatsapp !== 'N/A') ? lead.whatsapp : phoneVal;
+
+    setNewCustomerForm({
+      customer_number: lead.customer_number || lead.customer_id || generateNextCustomerCode(),
+      name: lead.customer_name || lead.name || '',
+      phone: phoneVal,
+      mobile: phoneVal,
+      whatsapp: whatsappVal,
+      email: lead.email || '',
+      city: lead.city || 'Kolkata',
+      locality: lead.locality || lead.address || lead.preferred_location || '',
+      address: lead.address || lead.locality || lead.preferred_location || '',
+      pincode: lead.pincode || '',
+      language: lead.language || 'Bengali',
+      lead_source: lead.lead_source || lead.source || 'Facebook',
+      lead_date: lead.lead_date || (lead.created_at && /^\d{4}-\d{2}-\d{2}/.test(String(lead.created_at)) ? String(lead.created_at).slice(0, 10) : new Date().toISOString().split('T')[0]),
+      campaign_id: lead.campaign_id || lead.project_posting_id || lead.campaign || '',
+      project_posting_id: lead.project_posting_id || lead.campaign_id || lead.campaign || '',
+      utm_source: lead.utm_source || lead.searched_property_code || '',
+      searched_property_code: lead.searched_property_code || lead.utm_source || '',
+      referral_name: lead.referral_name || lead.referral_source || '',
+      referral_source: lead.referral_source || lead.referral_name || '',
+      investment_purpose: lead.investment_purpose || lead.purpose || '',
+      property_type: lead.property_type || '',
+      configuration: lead.configuration || lead.bhk || '',
+      preferredArea: lead.preferredArea || lead.preferred_location || lead.locality || '',
+      secondary_areas: lead.secondary_areas || lead.secondaryAreas || '',
+      secondaryAreas: lead.secondary_areas || lead.secondaryAreas || '',
+      floor_pref: lead.floor_pref || lead.floor_preference || '',
+      floor_preference: lead.floor_pref || lead.floor_preference || '',
+      non_preferred_floor: lead.non_preferred_floor || lead.avoided_floors || '',
+      avoided_floors: lead.non_preferred_floor || lead.avoided_floors || '',
+      radius_km: (lead.radius_km !== undefined && lead.radius_km !== null) ? lead.radius_km : ((lead.radiusKm !== undefined && lead.radiusKm !== null) ? lead.radiusKm : 2),
+      budget_min: lead.budget_min || '',
+      budget_max: lead.budget_max || '',
+      budget_unit: normalizeBudgetUnit(lead.budget_unit || lead.budget_min_unit || lead.budget_max_unit),
+      budget_min_unit: normalizeBudgetUnit(lead.budget_min_unit || lead.budget_unit),
+      budget_max_unit: normalizeBudgetUnit(lead.budget_max_unit || lead.budget_unit),
+      budget_flexibility: lead.budget_flexibility !== undefined && lead.budget_flexibility !== null ? lead.budget_flexibility : '',
+      carpet_area_min: lead.carpet_area_min !== undefined && lead.carpet_area_min !== null ? String(lead.carpet_area_min) : '',
+      carpet_area_max: lead.carpet_area_max !== undefined && lead.carpet_area_max !== null ? String(lead.carpet_area_max) : '',
+      area_unit: lead.area_unit || 'Sq.Ft.',
+      possession_status: lead.possession_status || lead.possession_preference || '',
+      facing: lead.facing || '',
+      parking: lead.parking || '',
+      amenities: lead.amenities || '',
+      loan_required: lead.loan_required !== undefined ? String(lead.loan_required) : 'Yes',
+      loan_status: lead.loan_status || 'Pre-Approved',
+      decision_timeline: lead.decision_timeline || 'Immediate (< 30 Days)',
+      brokerage_rate: lead.brokerage_rate !== undefined && lead.brokerage_rate !== null ? lead.brokerage_rate : '',
+      brokerage_payer: lead.brokerage_payer !== undefined && lead.brokerage_payer !== null ? lead.brokerage_payer : '',
+      assigned_employee_id: lead.assigned_employee_id || lead.assigned_employee_name || getLoggedInExecutiveName(),
+      assigned_employee_name: lead.assigned_employee_name || 'Avishek Das (Super Admin)',
+      notes: lead.notes || lead.remarks || lead.special_instructions || ''
+    });
+
+    setNewLeadForm({
+      ...newLeadForm,
+      customer_name: lead.customer_name || lead.name || '',
+      mobile: lead.mobile || lead.phone || '',
+      email: lead.email || '',
+      source: lead.source || 'Facebook',
+      call_disposition: lead.call_disposition || lead.lead_status || 'CONNECTED_INTERESTED',
+      preferred_location: lead.preferred_location || '',
+      property_type: (lead.property_type && lead.property_type !== 'N/A' && lead.property_type !== 'Flat / Apartment') ? lead.property_type : '',
+      bhk: lead.bhk || '',
+      budget_max: lead.budget_max || 0
+    });
+
+    if (lead.next_followup) {
+      const nf = String(lead.next_followup);
+      if (/^\d{4}-\d{2}-\d{2}/.test(nf)) setFollowupDate(nf.slice(0, 10));
+      if (nf.includes('T') && nf.split('T')[1]) setFollowupTime(nf.split('T')[1].slice(0, 5));
+    }
+    if (lead.followup_remarks) setFollowupRemarks(lead.followup_remarks);
+
+    const stepToOpen = lead.last_completed_step || 2;
+    setLeadIntakeStep(stepToOpen);
+    setShowLeadModal(true);
+  };
+
+  // Auto-refresh leads from MongoDB Atlas across open CRM tabs / live website enquiries (skipping while a write is in-flight)
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    let cancelled = false;
+    const refreshLiveLeads = async () => {
+      if (getActiveSyncCount() > 0) return;
+      try {
+        const res = await fetch(getBackendApiUrl(`/api/v1/crm/sync?scope=leads&_t=${Date.now()}`), {
+          credentials: 'include',
+          cache: 'no-store'
+        });
+        if (!res.ok || cancelled || getActiveSyncCount() > 0) return;
+        const result = await res.json();
+        if (result?.status !== 'SUCCESS' || !result?.data || !Array.isArray(result.data.leads) || cancelled || getActiveSyncCount() > 0) return;
+        const recSet = new Set<string>();
+        if (Array.isArray(result.data.recycled_items)) {
+          setRecycledItems(result.data.recycled_items);
+        }
+        (Array.isArray(result.data.recycled_items) ? result.data.recycled_items : []).forEach((r: any) => {
+          extractAllIdentifiers(r).forEach(id => recSet.add(id));
+        });
+        const cleanFresh = sanitizeLeadRecords(result.data.leads).filter((l: any) => !isItemInRecycledSet(l, recSet));
+        setLeadsList(cleanFresh);
+      } catch (_e) {}
+    };
+
+    if (activeTab === 'lead_management') {
+      refreshLiveLeads();
+    }
+    const intervalId = setInterval(refreshLiveLeads, 15000);
+    const onFocus = () => refreshLiveLeads();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [isLoggedIn, activeTab]);
+
+  const exportLeadCSV = () => exportLeadCSVData(leadsList, downloadFormattedCSV);
+
+  return {
+    activeLeadSubTab,
+    setActiveLeadSubTab,
+    showLeadModal,
+    setShowLeadModal,
+    leadIngestSuccessModal,
+    setLeadIngestSuccessModal,
+    leadIntakeStep,
+    setLeadIntakeStep,
+    activeEditingLeadId,
+    setActiveEditingLeadId,
+    leadsList,
+    setLeadsList,
+    leadInboxTab,
+    setLeadInboxTab,
+    leadSourceFilter,
+    setLeadSourceFilter,
+    leadPriorityFilter,
+    setLeadPriorityFilter,
+    leadStatusFilter,
+    setLeadStatusFilter,
+    leadViewMode,
+    setLeadViewMode,
+    showCallDispositionModal,
+    setShowCallDispositionModal,
+    callDispForm,
+    setCallDispForm,
+    showLead360Drawer,
+    setShowLead360Drawer,
+    showTransferLeadModal,
+    setShowTransferLeadModal,
+    transferLeadForm,
+    setTransferLeadForm,
+    newLeadForm,
+    setNewLeadForm,
+    duplicateAlert,
+    setDuplicateAlert,
+    followupDate,
+    setFollowupDate,
+    followupTime,
+    setFollowupTime,
+    followupRemarks,
+    setFollowupRemarks,
+    handleOpenLeadModal,
+    handleSaveQualificationDraft,
+    handleSaveBypassedLead,
+    handleOpenResumeQualification,
+    exportLeadCSV
+  };
+};
+
+export interface LeadIntakeModalsProps {
+  isLight: boolean;
+  windowWidth: number;
+  leadIngestSuccessModal: any;
+  setLeadIngestSuccessModal: React.Dispatch<React.SetStateAction<any>>;
+  setSelectedMatchingId: React.Dispatch<React.SetStateAction<any>>;
+  setActiveTab: React.Dispatch<React.SetStateAction<any>>;
+  showLeadModal: boolean;
+  setShowLeadModal: React.Dispatch<React.SetStateAction<boolean>>;
+  showAddCustomerModal: boolean;
+  setShowAddCustomerModal: React.Dispatch<React.SetStateAction<boolean>>;
+  leadIntakeStep: number;
+  setLeadIntakeStep: React.Dispatch<React.SetStateAction<number>>;
+  newCustomerForm: any;
+  setNewCustomerForm: React.Dispatch<React.SetStateAction<any>>;
+  newLeadForm: any;
+  setNewLeadForm: React.Dispatch<React.SetStateAction<any>>;
+  followupDate: string;
+  setFollowupDate: React.Dispatch<React.SetStateAction<string>>;
+  followupTime: string;
+  setFollowupTime: React.Dispatch<React.SetStateAction<string>>;
+  followupRemarks: string;
+  setFollowupRemarks: React.Dispatch<React.SetStateAction<string>>;
+  handleSaveQualificationDraft: (overrideDisposition?: any) => Promise<void>;
+  handleSaveBypassedLead: (disposition?: string) => void;
+  handleCreateCustomerSubmit: (e?: React.FormEvent) => Promise<void>;
+  getLoggedInExecutiveName: () => string;
+  MultiSelectFloorSelector: React.FC<any>;
+  LocationAutocompleteInput: React.FC<any>;
+  formatBudgetSummaryText: (minVal: any, maxVal: any, minUnit?: string, maxUnit?: string, separator?: string) => string;
+  normalizeBudgetUnit: (unit?: string, fallback?: 'Lakhs (L)' | 'Crore (Cr)') => 'Lakhs (L)' | 'Crore (Cr)';
+  dynamicSalesExecutives: any[];
+}
+
+export const LeadIntakeModals: React.FC<LeadIntakeModalsProps> = ({
+  isLight,
+  windowWidth,
+  leadIngestSuccessModal,
+  setLeadIngestSuccessModal,
+  setSelectedMatchingId,
+  setActiveTab,
+  showLeadModal,
+  setShowLeadModal,
+  showAddCustomerModal,
+  setShowAddCustomerModal,
+  leadIntakeStep,
+  setLeadIntakeStep,
+  newCustomerForm,
+  setNewCustomerForm,
+  newLeadForm,
+  setNewLeadForm,
+  followupDate,
+  setFollowupDate,
+  followupTime,
+  setFollowupTime,
+  followupRemarks,
+  setFollowupRemarks,
+  handleSaveQualificationDraft,
+  handleSaveBypassedLead,
+  handleCreateCustomerSubmit,
+  getLoggedInExecutiveName,
+  MultiSelectFloorSelector,
+  LocationAutocompleteInput,
+  formatBudgetSummaryText,
+  normalizeBudgetUnit,
+  dynamicSalesExecutives
+}) => {
+  return (
+    <>
+      {/* LEAD INGESTION SUCCESS POPUP MODAL WITH CANCEL BUTTON */}
+      {leadIngestSuccessModal && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 999999, background: 'rgba(15, 23, 42, 0.85)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
+          <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', maxWidth: '520px', width: '100%', padding: '24px', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            
+            {/* HEADER */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #334155', paddingBottom: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <span style={{ fontSize: '1.6rem' }}>🎉</span>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '900', color: '#22c55e' }}>
+                    INGESTED & UPDATED LEAD SUCCESSFULLY!
+                  </h3>
+                  <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8' }}>
+                    Real Estate CRM Qualification & Matching Handoff
+                  </span>
+                </div>
+              </div>
+              <button 
+                onClick={() => setLeadIngestSuccessModal(null)} 
+                style={{ background: 'transparent', border: 'none', color: isLight ? '#64748b' : '#94a3b8', fontSize: '1.3rem', cursor: 'pointer', padding: '4px' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* DETAILS CONTENT */}
+            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.85rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b', paddingBottom: '6px' }}>
+                <span style={{ color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>• Lead ID:</span>
+                <strong style={{ color: '#38bdf8', fontFamily: 'monospace', fontWeight: '800' }}>{leadIngestSuccessModal.leadNum}</strong>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b', paddingBottom: '6px' }}>
+                <span style={{ color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>• Customer ID:</span>
+                <strong style={{ color: '#fbbf24', fontFamily: 'monospace', fontWeight: '800' }}>{leadIngestSuccessModal.finalCustomerCode}</strong>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b', paddingBottom: '6px' }}>
+                <span style={{ color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>• Matching ID:</span>
+                <strong style={{ color: '#a855f7', fontFamily: 'monospace', fontWeight: '800' }}>{leadIngestSuccessModal.reqId}</strong>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b', paddingBottom: '6px' }}>
+                <span style={{ color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>• Dynamic Audit Score:</span>
+                <strong style={{ color: '#22c55e', fontWeight: '900' }}>{leadIngestSuccessModal.dynamicScore}%</strong>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b', paddingBottom: '6px' }}>
+                <span style={{ color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>• Assigned CRM Executive:</span>
+                <strong style={{ color: '#38bdf8', fontWeight: '800', textAlign: 'right', maxWidth: '240px', wordBreak: 'break-word' }}>
+                  {cleanExecutiveName(leadIngestSuccessModal.assignedExecutive)}
+                </strong>
+              </div>
+
+              {leadIngestSuccessModal.isDuplicateDetected && (
+                <div style={{ background: 'rgba(245, 158, 11, 0.12)', border: '1px solid #f59e0b', padding: '8px 10px', borderRadius: '8px', color: '#f59e0b', fontSize: '0.78rem', marginTop: '4px' }}>
+                  ⚠️ <strong>DUPLICATE MATCH DETECTED:</strong> Pre-existing lead/customer profile updated in place (No duplicate record created)!
+                </div>
+              )}
+            </div>
+
+            <div style={{ fontSize: '0.82rem', color: isLight ? '#64748b' : '#94a3b8', fontStyle: 'italic', textAlign: 'center' }}>
+              Navigating to Matching Management Engine...
+            </div>
+
+            {/* ACTION BUTTONS WITH CANCEL AND OK */}
+            <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', marginTop: '4px' }}>
+              <button 
+                type="button"
+                onClick={() => setLeadIngestSuccessModal(null)}
+                style={{ 
+                  flex: 1, 
+                  background: isLight ? '#cbd5e1' : '#334155', 
+                  color: isLight ? '#0f172a' : '#ffffff', 
+                  border: 'none', 
+                  padding: '10px 16px', 
+                  borderRadius: '8px', 
+                  fontWeight: '800', 
+                  fontSize: '0.88rem', 
+                  cursor: 'pointer' 
+                }}
+              >
+                ✕ Cancel
+              </button>
+              <button 
+                type="button"
+                onClick={() => {
+                  const reqId = leadIngestSuccessModal.reqId;
+                  setLeadIngestSuccessModal(null);
+                  setSelectedMatchingId(reqId);
+                  setShowLeadModal(false);
+                  setShowAddCustomerModal(false);
+                  setActiveTab('matching_management');
+                }}
+                style={{ 
+                  flex: 2, 
+                  background: 'linear-gradient(135deg, #22c55e 0%, #16a34a 100%)', 
+                  color: '#ffffff', 
+                  border: 'none', 
+                  padding: '10px 18px', 
+                  borderRadius: '8px', 
+                  fontWeight: '900', 
+                  fontSize: '0.88rem', 
+                  cursor: 'pointer',
+                  boxShadow: '0 4px 12px rgba(34, 197, 94, 0.3)'
+                }}
+              >
+                OK (Go to Matching Engine)
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CREATE NEW LEAD & CUSTOMER INTAKE QUALIFICATION WIZARD */}
+      {(showLeadModal || showAddCustomerModal) && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.88)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100000, padding: windowWidth <= 640 ? '10px' : '20px' }}>
+          <div style={{ background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', border: '2px solid #0284c7', width: '96vw', maxWidth: '840px', maxHeight: '92vh', borderRadius: '18px', padding: '0', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.85)' }}>
+            
+            {/* FIXED TOP CONTAINER: MODAL HEADER & STEPPER BAR */}
+            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', display: 'flex', flexDirection: 'column', flexShrink: 0, zIndex: 10 }}>
+              
+              {/* MODAL HEADER */}
+              <div style={{ padding: windowWidth <= 640 ? '12px 16px' : '14px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: windowWidth <= 640 ? '1.05rem' : '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span>🚀</span>
+                    <span>9-STEP ENTERPRISE LEAD INTAKE & QUALIFICATION WIZARD</span>
+                  </h3>
+                  <div style={{ fontSize: '0.74rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', marginTop: '2px' }}>
+                    Central Qualification Gate • Structured Customer Requirement Capture • Matching Handoff System
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                  <span style={{ background: '#0284c7', color: '#ffffff', padding: '4px 12px', borderRadius: '6px', fontSize: '0.78rem', fontWeight: '900', fontFamily: 'monospace', textTransform: 'uppercase' }}>
+                    STEP {leadIntakeStep} OF 9
+                  </span>
+                  <X size={22} color={isLight ? '#64748b' : '#94a3b8'} style={{ cursor: 'pointer' }} onClick={() => { setShowLeadModal(false); setShowAddCustomerModal(false); }} />
+                </div>
+              </div>
+
+              {/* STEP PROGRESS NAVIGATION BAR (STEPS 1 TO 9) */}
+              <div style={{ padding: '10px 16px', display: 'flex', flexDirection: 'column', gap: '8px', background: isLight ? '#f1f5f9' : '#0f172a' }}>
+                {/* SEGMENTED PROGRESS INDICATOR BAR */}
+                <div style={{ display: 'flex', gap: '6px', width: '100%' }}>
+                  {[1, 2, 3, 4, 5, 6, 7, 8, 9].map(num => (
+                    <div
+                      key={num}
+                      style={{
+                        flex: 1,
+                        height: '4px',
+                        borderRadius: '2px',
+                        background: num <= leadIntakeStep ? '#0284c7' : (isLight ? '#cbd5e1' : '#334155'),
+                        transition: 'all 0.2s ease-in-out'
+                      }}
+                    />
+                  ))}
+                </div>
+
+                {/* 9 STEP BUTTONS IN 2 ROWS */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '6px' }}>
+                    {[
+                      { step: 1, label: '1. Lead Source' },
+                      { step: 2, label: '2. Identity & Contact' },
+                      { step: 3, label: '3. Purpose & Type' },
+                      { step: 4, label: '4. BHK & Possession' },
+                      { step: 5, label: '5. Location & Radius' }
+                    ].map(st => (
+                      <button
+                        key={st.step}
+                        type="button"
+                        onClick={() => setLeadIntakeStep(st.step)}
+                        style={{
+                          padding: '6px 4px',
+                          borderRadius: '6px',
+                          fontSize: '0.72rem',
+                          fontWeight: '800',
+                          textAlign: 'center',
+                          cursor: 'pointer',
+                          background: leadIntakeStep === st.step ? '#0284c7' : (isLight ? '#ffffff' : '#1e293b'),
+                          color: leadIntakeStep === st.step ? '#ffffff' : (isLight ? '#475569' : '#94a3b8'),
+                          border: leadIntakeStep === st.step ? '1px solid #0284c7' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
+                          boxShadow: leadIntakeStep === st.step ? '0 2px 8px rgba(2, 132, 199, 0.4)' : 'none'
+                        }}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
+                    {[
+                      { step: 6, label: '6. Budget & Area' },
+                      { step: 7, label: '7. Parking & Amenities' },
+                      { step: 8, label: '8. Loan & Possession' },
+                      { step: 9, label: '9. Review & Send to Match' }
+                    ].map(st => (
+                      <button
+                        key={st.step}
+                        type="button"
+                        onClick={() => setLeadIntakeStep(st.step)}
+                        style={{
+                          padding: '6px 4px',
+                          borderRadius: '6px',
+                          fontSize: '0.72rem',
+                          fontWeight: '800',
+                          textAlign: 'center',
+                          cursor: 'pointer',
+                          background: leadIntakeStep === st.step ? '#0284c7' : (isLight ? '#ffffff' : '#1e293b'),
+                          color: leadIntakeStep === st.step ? '#ffffff' : (isLight ? '#475569' : '#94a3b8'),
+                          border: leadIntakeStep === st.step ? '1px solid #0284c7' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
+                          boxShadow: leadIntakeStep === st.step ? '0 2px 8px rgba(2, 132, 199, 0.4)' : 'none'
+                        }}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* MODAL FORM BODY (SCROLLABLE) */}
+            <form onSubmit={e => { e.preventDefault(); }} style={{ padding: windowWidth <= 640 ? '14px 16px' : '20px 24px', display: 'flex', flexDirection: 'column', gap: '16px', overflowY: 'auto', flex: 1 }}>
+
+              {/* STEP 1: LEAD SOURCE ATTRIBUTION & MARKETING DETAILS */}
+              {leadIntakeStep === 1 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <h4 style={{ color: '#38bdf8', fontWeight: '900', fontSize: '0.92rem', margin: 0, paddingBottom: '4px' }}>
+                    Step 1: Lead Source Attribution & Marketing Details
+                  </h4>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr 1fr 1fr', gap: '12px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Lead Source *</label>
+                      <select
+                        required
+                        value={newCustomerForm.lead_source || newLeadForm.lead_source || 'Meta / Facebook / Instagram'}
+                        onChange={e => {
+                          setNewCustomerForm({ ...newCustomerForm, lead_source: e.target.value });
+                          setNewLeadForm({ ...newLeadForm, lead_source: e.target.value });
+                        }}
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.86rem' }}
+                      >
+                        <option value="Meta / Facebook / Instagram">Meta / Facebook / Instagram</option>
+                        <option value="Google Search Ads">Google Search Ads</option>
+                        <option value="Direct Intake / Inbound Call">Direct Intake / Inbound Call</option>
+                        <option value="99acres">99acres</option>
+                        <option value="MagicBricks">MagicBricks</option>
+                        <option value="Housing.com">Housing.com</option>
+                        <option value="Customer / Partner Referral">Customer / Partner Referral</option>
+                        <option value="Walk-in Visitor">Walk-in Visitor</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Lead Date *</label>
+                      <input
+                        type="date"
+                        required
+                        value={newCustomerForm.lead_date || newLeadForm.lead_date || new Date().toISOString().split('T')[0]}
+                        onChange={e => {
+                          setNewCustomerForm({ ...newCustomerForm, lead_date: e.target.value });
+                          setNewLeadForm({ ...newLeadForm, lead_date: e.target.value });
+                        }}
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Project Posting ID</label>
+                      <input
+                        type="text"
+                        value={newCustomerForm.campaign_id || newCustomerForm.posting_id || ''}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, campaign_id: e.target.value, posting_id: e.target.value })}
+                        placeholder="e.g. PRJ-POST-1001 (Optional)"
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Searched Property Code</label>
+                      <input
+                        type="text"
+                        value={newCustomerForm.searched_property_code || newLeadForm.searched_property_code || ''}
+                        onChange={e => {
+                          setNewCustomerForm({ ...newCustomerForm, searched_property_code: e.target.value });
+                          setNewLeadForm({ ...newLeadForm, searched_property_code: e.target.value });
+                        }}
+                        placeholder="e.g. Property Code"
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: '#38bdf8', fontWeight: '800', fontSize: '0.86rem', fontFamily: 'monospace' }}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Referrer Name & Contact (If Applicable)</label>
+                    <input
+                      type="text"
+                      value={newCustomerForm.referrer || ''}
+                      onChange={e => setNewCustomerForm({ ...newCustomerForm, referrer: e.target.value })}
+                      placeholder="e.g. Dr. Rajesh Sharma (+91 98480 12345)"
+                      style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.86rem' }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 2: CUSTOMER IDENTITY, CONTACT & ENGAGEMENT STATUS */}
+              {leadIntakeStep === 2 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  <h4 style={{ color: '#38bdf8', fontWeight: '900', fontSize: '0.92rem', margin: 0, paddingBottom: '2px' }}>
+                    Step 2: Customer Identity, Contact & Engagement Status
+                  </h4>
+
+                  {/* DISPOSITION SELECTION BOX */}
+                  <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>
+                      <span>📞</span>
+                      <span>Initial Customer Engagement & Call Disposition Status *</span>
+                    </label>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr 1fr' : 'repeat(5, 1fr)', gap: '8px' }}>
+                      {[
+                        { id: 'CONNECTED_INTERESTED', label: '📞 Connected & Interested', color: '#10b981', bg: '#064e3b' },
+                        { id: 'NOT_INTERESTED', label: '❌ NOT INTERESTED', color: '#ef4444', bg: '#7f1d1d' },
+                        { id: 'NO_RESPONSE', label: '📵 NO RESPONSE / UNANSWERED', color: '#f59e0b', bg: '#78350f' },
+                        { id: 'CALL_BACK_LATER', label: '⏳ Call Back Later / Busy', color: '#f97316', bg: '#7c2d12' },
+                        { id: 'PENDING_CALL', label: '📞 Pending Call', color: '#0284c7', bg: '#0c4a6e' }
+                      ].map(disp => {
+                        const isSelected = (newLeadForm.call_disposition || 'CONNECTED_INTERESTED') === disp.id;
+                        return (
+                          <button
+                            key={disp.id}
+                            type="button"
+                            onClick={() => setNewLeadForm({ ...newLeadForm, call_disposition: disp.id })}
+                            style={{
+                              padding: '10px 8px',
+                              borderRadius: '8px',
+                              border: isSelected ? `2px solid ${disp.color}` : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
+                              background: isSelected ? disp.bg : (isLight ? '#ffffff' : '#1e293b'),
+                              color: isSelected ? '#ffffff' : (isLight ? '#64748b' : '#94a3b8'),
+                              fontWeight: isSelected ? '900' : '700',
+                              fontSize: '0.72rem',
+                              cursor: 'pointer',
+                              textAlign: 'center',
+                              boxShadow: isSelected ? `0 0 12px ${disp.color}80` : 'none',
+                              transition: 'all 0.15s ease-in-out'
+                            }}
+                          >
+                            {disp.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* DYNAMIC DISPOSITION STATUS BANNER */}
+                    <div style={{
+                      padding: '10px 14px',
+                      borderRadius: '8px',
+                      fontSize: '0.78rem',
+                      fontWeight: '800',
+                      lineHeight: '1.4',
+                      background: (newLeadForm.call_disposition || 'CONNECTED_INTERESTED') === 'CONNECTED_INTERESTED' ? '#064e3b' :
+                        (newLeadForm.call_disposition === 'NOT_INTERESTED' ? '#451a1a' :
+                        (newLeadForm.call_disposition === 'NO_RESPONSE' ? '#78350f' :
+                        (newLeadForm.call_disposition === 'CALL_BACK_LATER' ? '#7c2d12' : '#0c4a6e'))),
+                      border: `1px solid ${(newLeadForm.call_disposition || 'CONNECTED_INTERESTED') === 'CONNECTED_INTERESTED' ? '#10b981' : (newLeadForm.call_disposition === 'NOT_INTERESTED' ? '#ef4444' : (newLeadForm.call_disposition === 'NO_RESPONSE' ? '#f59e0b' : (newLeadForm.call_disposition === 'CALL_BACK_LATER' ? '#f97316' : '#0284c7')))}`,
+                      color: (newLeadForm.call_disposition || 'CONNECTED_INTERESTED') === 'CONNECTED_INTERESTED' ? '#ecfdf5' :
+                        (newLeadForm.call_disposition === 'NOT_INTERESTED' ? '#fef2f2' :
+                        (newLeadForm.call_disposition === 'NO_RESPONSE' ? '#fffbeb' :
+                        (newLeadForm.call_disposition === 'CALL_BACK_LATER' ? '#fff7ed' : '#f0f9ff'))),
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px'
+                    }}>
+                      {(newLeadForm.call_disposition || 'CONNECTED_INTERESTED') === 'CONNECTED_INTERESTED' && '⚠️ CONNECTED & INTERESTED SELECTED: Full requirement profiling (Steps 3–9) is UNLOCKED & ACTIVE. Click "Next Step (Step 3: Purpose & Type) →" below to capture property requirements step-by-step!'}
+                      {newLeadForm.call_disposition === 'NOT_INTERESTED' && '🚫 NOT INTERESTED SELECTED: Requirements profiling (Steps 3–9) is NOT APPLICABLE. Click "Save Lead & Exit" below to record this customer directly into the Not Interested Vault for future follow-up.'}
+                      {newLeadForm.call_disposition === 'NO_RESPONSE' && '⚠️ 📵 NO RESPONSE / UNANSWERED SELECTED: Requirements profiling (Steps 3–9) is NOT APPLICABLE. Click "Save Lead & Exit" below to record this customer into the No Response Queue for automated retry callbacks.'}
+                      {newLeadForm.call_disposition === 'CALL_BACK_LATER' && '⏳ CALL BACK LATER SELECTED: Customer requested callback. Set scheduled follow-up date & time below and click "Save Lead & Exit".'}
+                      {newLeadForm.call_disposition === 'PENDING_CALL' && '📞 PENDING CALL SELECTED: Call status pending. Queue follow-up date & time below.'}
+                    </div>
+                  </div>
+
+                  {/* SYSTEM CUSTOMER CODE HEADER BOX */}
+                  <div style={{ background: isLight ? '#f0f9ff' : '#0c4a6e', border: '1px solid #0284c7', borderRadius: '10px', padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div>
+                      <span style={{ fontSize: '0.66rem', fontWeight: '800', color: isLight ? '#0369a1' : '#38bdf8', textTransform: 'uppercase', letterSpacing: '0.5px' }}>SYSTEM CUSTOMER CODE (AUTO-GENERATED UNIQUE ID)</span>
+                      <div style={{ fontSize: '0.98rem', fontWeight: '900', color: '#38bdf8', fontFamily: 'monospace', marginTop: '2px' }}>
+                        {newCustomerForm.customer_number || 'SRM-CUS-2026-000196'}
+                      </div>
+                    </div>
+                    <span style={{ background: '#047857', color: '#ffffff', padding: '4px 10px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: '900' }}>
+                      ✓ 100% AUTO-GENERATED & UNIQUE
+                    </span>
+                  </div>
+
+                  {/* SCHEDULED FOLLOW-UP & CALL ALERT REMINDER BOX (SHOWN WHEN FOLLOW-UP DISPOSITION IS SELECTED) */}
+                  {newLeadForm.call_disposition && (newLeadForm.call_disposition === 'NO_RESPONSE' || newLeadForm.call_disposition === 'CALL_BACK_LATER' || newLeadForm.call_disposition === 'PENDING_CALL') && (
+                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1.5px solid #0284c7', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: '0.82rem', fontWeight: '900', color: '#38bdf8', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          🔔 SCHEDULED FOLLOW-UP & CALL ALERT REMINDER *
+                        </span>
+                        <span style={{ background: '#0284c7', color: '#ffffff', padding: '2px 8px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: '900' }}>
+                          AUTO-ALERT ENFORCED
+                        </span>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8', marginBottom: '4px' }}>📅 Next Follow-Up Date *</label>
+                          <input
+                            type="date"
+                            value={followupDate}
+                            onChange={e => setFollowupDate(e.target.value)}
+                            style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.84rem' }}
+                          />
+                        </div>
+
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8', marginBottom: '4px' }}>⏰ Next Follow-Up Time *</label>
+                          <input
+                            type="time"
+                            value={followupTime}
+                            onChange={e => setFollowupTime(e.target.value)}
+                            style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.84rem' }}
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8', marginBottom: '4px' }}>Call Purpose / Action Plan Remarks</label>
+                        <input
+                          type="text"
+                          value={followupRemarks}
+                          onChange={e => setFollowupRemarks(e.target.value)}
+                          placeholder="e.g. 1st Call Unanswered, retry callback scheduled"
+                          style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.84rem' }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* CUSTOMER IDENTITY & CONTACT GRID (3 COLUMNS ON DESKTOP) */}
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr 1fr', gap: '12px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Customer Full Name *</label>
+                      <input
+                        type="text"
+                        required
+                        value={newCustomerForm.name || ''}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, name: e.target.value })}
+                        placeholder="e.g. Full Name"
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Primary Mobile Phone *</label>
+                      <input
+                        type="text"
+                        required
+                        value={newCustomerForm.mobile || ''}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, mobile: e.target.value, phone: e.target.value })}
+                        placeholder="+91 00000 00000"
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: '#38bdf8', fontWeight: '800', fontSize: '0.86rem', fontFamily: 'monospace' }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Alternative Phone Number (Secondary Contact)</label>
+                      <input
+                        type="text"
+                        value={newCustomerForm.alternate_mobile || newCustomerForm.phone_alt || ''}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, alternate_mobile: e.target.value, phone_alt: e.target.value })}
+                        placeholder="e.g. +91 70442 93951"
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.86rem', fontFamily: 'monospace' }}
+                      />
+                    </div>
+
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                        <label style={{ fontSize: '0.76rem', fontWeight: '800' }}>WhatsApp Number</label>
+                        <button
+                          type="button"
+                          onClick={() => setNewCustomerForm({ ...newCustomerForm, whatsapp: newCustomerForm.mobile || '' })}
+                          style={{ background: 'none', border: 'none', color: '#0284c7', fontSize: '0.7rem', fontWeight: '800', cursor: 'pointer', textDecoration: 'underline', padding: 0 }}
+                        >
+                          Same as Mobile
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={newCustomerForm.whatsapp || ''}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, whatsapp: e.target.value })}
+                        placeholder="+91 00000 00000"
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: '#22c55e', fontWeight: '800', fontSize: '0.86rem', fontFamily: 'monospace' }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Email Address</label>
+                      <input
+                        type="email"
+                        value={newCustomerForm.email || ''}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, email: e.target.value })}
+                        placeholder="e.g. user@example.com"
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Preferred Language</label>
+                      <select
+                        value={newCustomerForm.language || 'Bengali'}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, language: e.target.value })}
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.86rem' }}
+                      >
+                        <option value="Bengali">Bengali</option>
+                        <option value="English">English</option>
+                        <option value="Hindi">Hindi</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>City</label>
+                      <input
+                        type="text"
+                        value={newCustomerForm.city || 'Kolkata'}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, city: e.target.value })}
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Current Residential Locality</label>
+                      <input
+                        type="text"
+                        value={newCustomerForm.locality || ''}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, locality: e.target.value, address: e.target.value })}
+                        placeholder="e.g. Madhyamgram, Kolkata"
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>PIN Code</label>
+                      <input
+                        type="text"
+                        value={newCustomerForm.pin_code || newCustomerForm.pincode || ''}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, pin_code: e.target.value, pincode: e.target.value })}
+                        placeholder="e.g. 700129"
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.86rem', fontFamily: 'monospace' }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 3: INVESTMENT PURPOSE & PROPERTY CATEGORY */}
+              {leadIntakeStep === 3 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div style={{ color: isLight ? '#0284c7' : '#38bdf8', fontWeight: '900', fontSize: '0.92rem', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                    Step 3: Property Purchase Purpose & Category Type
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+                      Property Transaction Purpose *
+                    </label>
+                    <select
+                      value={newCustomerForm.investment_purpose || 'BUY / OUTRIGHT PURCHASE'}
+                      onChange={e => setNewCustomerForm({ ...newCustomerForm, investment_purpose: e.target.value })}
+                      style={{
+                        width: '100%',
+                        padding: '10px 14px',
+                        borderRadius: '8px',
+                        border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                        background: isLight ? '#ffffff' : '#0f172a',
+                        color: isLight ? '#0f172a' : '#22c55e',
+                        fontWeight: '900',
+                        fontSize: '0.88rem'
+                      }}
+                    >
+                      <option value="BUY / OUTRIGHT PURCHASE">🏠 BUY / OUTRIGHT PURCHASE</option>
+                      <option value="RESIDENTIAL RENT / LEASE">🔑 RESIDENTIAL RENT / LEASE</option>
+                      <option value="COMMERCIAL LEASE / RENT">🏢 COMMERCIAL LEASE / RENT</option>
+                      <option value="INVESTMENT (Capital Appreciation)">📈 INVESTMENT (Capital Appreciation)</option>
+                      <option value="RENTAL YIELD INVESTOR">💰 RENTAL YIELD INVESTOR</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+                      Property Category Type (Multi-Select Allowed – Click Checkboxes to Select Multiple) *
+                    </label>
+
+                    {(() => {
+                      const currentSelected: string[] = Array.isArray(newCustomerForm.selected_property_types)
+                        ? newCustomerForm.selected_property_types
+                        : (newCustomerForm.property_type ? newCustomerForm.property_type.split(', ').filter(Boolean) : []);
+
+                      return (
+                        <>
+                          <div style={{
+                            background: isLight ? '#ffffff' : '#0b1329',
+                            border: isLight ? '1px solid #cbd5e1' : '1px solid #1e293b',
+                            borderRadius: '10px',
+                            maxHeight: '260px',
+                            overflowY: 'auto',
+                            display: 'flex',
+                            flexDirection: 'column'
+                          }}>
+                            {[
+                              { label: 'Flat / Apartment (New / Builder)', icon: '🏢' },
+                              { label: 'Flat / Apartment (Resale)', icon: '🔄' },
+                              { label: 'Flat / Apartment (For Rent)', icon: '🔑' },
+                              { label: 'Semi Complex (New / Builder)', icon: '🏙️' },
+                              { label: 'Semi Complex (Resale)', icon: '🔄' },
+                              { label: 'Semi Complex (For Rent)', icon: '🔑' },
+                              { label: 'Gated Villa (New / Builder)', icon: '🏰' },
+                              { label: 'Gated Villa (Resale)', icon: '🔄' },
+                              { label: 'Gated Villa (For Rent)', icon: '🔑' },
+                              { label: 'Independent House / Bungalow (New / Builder)', icon: '🏡' },
+                              { label: 'Independent House (Resale)', icon: '🔄' },
+                              { label: 'Independent House (For Rent)', icon: '🔑' },
+                              { label: 'Commercial Space (New / Builder)', icon: '🏢' },
+                              { label: 'Commercial Space (Resale)', icon: '🔄' },
+                              { label: 'Commercial Space (For Lease / Rent)', icon: '🔑' },
+                              { label: 'Commercial Shop / Showroom', icon: '🏬' },
+                              { label: 'Commercial Office Space', icon: '🏢' },
+                              { label: 'PG / Co-Living Space (For Rent)', icon: '🛌' },
+                              { label: 'Open Plot / Land (New / Builder)', icon: '📐' },
+                              { label: 'Open Plot / Land (Resale)', icon: '📐' },
+                              { label: 'Industrial Land / Warehouse', icon: '🏭' },
+                            ].map((item, idx, arr) => {
+                              const isChecked = currentSelected.includes(item.label);
+
+                              return (
+                                <div
+                                  key={item.label}
+                                  onClick={() => {
+                                    const updated = isChecked
+                                      ? currentSelected.filter((t: string) => t !== item.label)
+                                      : [...currentSelected, item.label];
+                                    setNewCustomerForm({
+                                      ...newCustomerForm,
+                                      selected_property_types: updated,
+                                      property_type: updated.join(', ')
+                                    });
+                                  }}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '12px',
+                                    padding: '10px 14px',
+                                    borderBottom: idx === arr.length - 1 ? 'none' : (isLight ? '1px solid #f1f5f9' : '1px solid #1e293b'),
+                                    background: isChecked ? (isLight ? '#f0f9ff' : 'rgba(2, 132, 199, 0.12)') : 'transparent',
+                                    cursor: 'pointer',
+                                    transition: 'background 0.15s ease'
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => {}}
+                                    style={{ width: '18px', height: '18px', cursor: 'pointer', accentColor: '#0284c7' }}
+                                  />
+                                  <span style={{ fontSize: '0.86rem', fontWeight: isChecked ? '800' : '600', color: isChecked ? (isLight ? '#0369a1' : '#38bdf8') : (isLight ? '#1e293b' : '#cbd5e1') }}>
+                                    {item.icon} {item.label}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div style={{ marginTop: '8px', fontSize: '0.78rem', fontWeight: '800', color: '#22c55e' }}>
+                            ✓ Selected Categories: {currentSelected.length > 0 ? currentSelected.join(', ') : 'None Selected'}
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 4: BHK CONFIGURATION, POSSESSION STATUS & FLOOR PREFERENCE */}
+              {leadIntakeStep === 4 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  <div style={{ color: isLight ? '#0284c7' : '#38bdf8', fontWeight: '900', fontSize: '0.92rem', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                    Step 4: Required BHK Configuration, Possession Status & Floor Preference
+                  </div>
+
+                  {/* TOP ROW: BHK & POSSESSION STATUS */}
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '14px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+                        BHK Configuration *
+                      </label>
+                      <select
+                        value={newCustomerForm.configuration || '2 BHK'}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, configuration: e.target.value })}
+                        style={{
+                          width: '100%',
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          background: isLight ? '#ffffff' : '#0f172a',
+                          color: isLight ? '#0f172a' : '#ffffff',
+                          fontWeight: '900',
+                          fontSize: '0.88rem'
+                        }}
+                      >
+                        <option value="1 BHK">1 BHK</option>
+                        <option value="2 BHK">2 BHK</option>
+                        <option value="3 BHK">3 BHK</option>
+                        <option value="4 BHK">4 BHK</option>
+                        <option value="4+ BHK / Duplex">4+ BHK / Duplex</option>
+                        <option value="Studio Apartment">Studio Apartment</option>
+                        <option value="Commercial">Commercial</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+                        Possession Status *
+                      </label>
+                      <select
+                        value={newCustomerForm.possession_status || newCustomerForm.property_condition || 'Ready to Move'}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, property_condition: e.target.value, possession_status: e.target.value })}
+                        style={{
+                          width: '100%',
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          background: isLight ? '#ffffff' : '#0f172a',
+                          color: '#22c55e',
+                          fontWeight: '900',
+                          fontSize: '0.88rem'
+                        }}
+                      >
+                        <option value="Ready to Move">Ready to Move</option>
+                        <option value="Under Construction">Under Construction</option>
+                        <option value="New Launch / Soft Launch">New Launch / Soft Launch</option>
+                        <option value="Resale Property">Resale Property</option>
+                        <option value="Any Condition">Any Condition</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* BOTTOM ROW: FLOOR NUMBER PREFERENCE & AVOIDED FLOORS */}
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '14px' }}>
+                    <MultiSelectFloorSelector
+                      isLight={isLight}
+                      value={Array.isArray(newCustomerForm.preferred_floors) ? newCustomerForm.preferred_floors.join(', ') : (newCustomerForm.preferred_floors || '')}
+                      onChange={(val: any) => {
+                        const updated = val ? val.split(', ').map((s: any) => s.trim()).filter(Boolean) : [];
+                        setNewCustomerForm({ ...newCustomerForm, preferred_floors: updated });
+                      }}
+                      label="🏢 Floor Number (Unit Floor) *"
+                      placeholder="Click to select Floor Numbers (Multi-Select Supported)..."
+                    />
+
+                    <MultiSelectFloorSelector
+                      isLight={isLight}
+                      isExclude={true}
+                      value={Array.isArray(newCustomerForm.avoided_floors) ? newCustomerForm.avoided_floors.join(', ') : (newCustomerForm.avoided_floors || '')}
+                      onChange={(val: any) => {
+                        const updated = val ? val.split(', ').map((s: any) => s.trim()).filter(Boolean) : [];
+                        setNewCustomerForm({ ...newCustomerForm, avoided_floors: updated });
+                      }}
+                      label="🚫 Non-Preferred / Avoided Floors (Unit Floor Exclude) *"
+                      placeholder="Click to select Excluded Floors (Multi-Select Supported)..."
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 5: LOCATION REQUIREMENTS, SECONDARY LOCALITIES & MAP RADIUS */}
+              {leadIntakeStep === 5 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  <div style={{ color: isLight ? '#0284c7' : '#38bdf8', fontWeight: '900', fontSize: '0.92rem', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                    Step 5: Location Requirements, Secondary Localities & Map Radius
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '14px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+                        Primary Preferred Locality *
+                      </label>
+                      <LocationAutocompleteInput
+                        isLight={isLight}
+                        value={newCustomerForm.preferredArea || ''}
+                        onChange={(val: any) => setNewCustomerForm({ ...newCustomerForm, preferredArea: val, preferredLat: undefined, preferredLng: undefined } as any)}
+                        onSelectLocation={(loc: any) => setNewCustomerForm((prev: any) => ({ ...prev, preferredArea: loc.fullText, preferredLat: loc.lat, preferredLng: loc.lng }))}
+                        placeholder="e.g. Enter preferred locality or sector"
+                        required={true}
+                        style={{
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          background: isLight ? '#ffffff' : '#0f172a',
+                          color: isLight ? '#0f172a' : '#ffffff',
+                          fontWeight: '700',
+                          fontSize: '0.88rem'
+                        }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+                        Secondary Preferred Localities
+                      </label>
+                      <LocationAutocompleteInput
+                        isLight={isLight}
+                        isMulti={true}
+                        value={newCustomerForm.secondary_areas || ''}
+                        onChange={(val: any) => setNewCustomerForm({ ...newCustomerForm, secondary_areas: val })}
+                        placeholder="e.g. Hitec City, Barasat, Sodepur"
+                        style={{
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          background: isLight ? '#ffffff' : '#0f172a',
+                          color: isLight ? '#0f172a' : '#ffffff',
+                          fontWeight: '700',
+                          fontSize: '0.88rem'
+                        }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+                        Maximum Map Radius Distance (KM)
+                      </label>
+                      <select
+                        value={newCustomerForm.radius_km || 2}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, radius_km: Number(e.target.value) })}
+                        style={{
+                          width: '100%',
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          background: isLight ? '#ffffff' : '#0f172a',
+                          color: isLight ? '#0f172a' : '#ffffff',
+                          fontWeight: '800',
+                          fontSize: '0.88rem'
+                        }}
+                      >
+                        <option value={1}>Within 1 KM Radius</option>
+                        <option value={2}>Within 2 KM Radius</option>
+                        <option value={5}>Within 5 KM Radius</option>
+                        <option value={10}>Within 10 KM Radius</option>
+                        <option value={15}>Within 15+ KM Radius</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+                        Vastu Facing Preference
+                      </label>
+                      <select
+                        value={newCustomerForm.facing || 'East Facing (Poorva)'}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, facing: e.target.value })}
+                        style={{
+                          width: '100%',
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          background: isLight ? '#ffffff' : '#0f172a',
+                          color: isLight ? '#0f172a' : '#ffffff',
+                          fontWeight: '800',
+                          fontSize: '0.88rem'
+                        }}
+                      >
+                        <option value="East Facing (Poorva)">East Facing (Poorva)</option>
+                        <option value="North-East Facing (Ishan)">North-East Facing (Ishan)</option>
+                        <option value="North Facing (Uttara)">North Facing (Uttara)</option>
+                        <option value="South-East Facing (Agneya)">South-East Facing (Agneya)</option>
+                        <option value="West Facing (Pashchima)">West Facing (Pashchima)</option>
+                        <option value="South Facing (Dakshina)">South Facing (Dakshina)</option>
+                        <option value="Open / Any Facing">Open / Any Facing</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 6: FINANCIAL BUDGET & AREA DIMENSIONS PROFILING */}
+              {leadIntakeStep === 6 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  {/* SECTION HEADER BAR */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '8px' }}>
+                    <div>
+                      <div style={{ color: isLight ? '#0284c7' : '#38bdf8', fontWeight: '900', fontSize: '0.94rem' }}>
+                        Step 6: Financial Budget & Area Dimensions Profiling
+                      </div>
+                      <div style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.74rem', marginTop: '2px' }}>
+                        Define target investment range, flexibility stretch %, and minimum/maximum area limits
+                      </div>
+                    </div>
+                    <span style={{
+                      background: isLight ? '#e0f2fe' : 'rgba(2, 132, 199, 0.15)',
+                      color: isLight ? '#0369a1' : '#38bdf8',
+                      border: '1px solid #0284c7',
+                      padding: '4px 10px',
+                      borderRadius: '6px',
+                      fontSize: '0.68rem',
+                      fontWeight: '900',
+                      letterSpacing: '0.5px'
+                    }}>
+                      FINANCIAL & SPATIAL PROFILE
+                    </span>
+                  </div>
+
+                  {/* SECTION 1: INVESTMENT BUDGET RANGE & FLEXIBILITY LIMIT */}
+                  <div style={{
+                    background: isLight ? '#f8fafc' : '#0b1329',
+                    border: isLight ? '1px solid #cbd5e1' : '1px solid #1e293b',
+                    borderRadius: '10px',
+                    padding: '14px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '12px'
+                  }}>
+                    {/* CARD HEADER */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: '900', color: '#fbbf24', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        💰 INVESTMENT BUDGET RANGE & FLEXIBILITY LIMIT
+                      </span>
+                      <span style={{ fontSize: '0.75rem', fontWeight: '800', color: '#4ade80' }}>
+                        Current: {formatBudgetSummaryText(newCustomerForm.budget_min, newCustomerForm.budget_max, newCustomerForm.budget_min_unit || newCustomerForm.budget_unit, newCustomerForm.budget_max_unit || newCustomerForm.budget_unit, 'to')} ({newCustomerForm.budget_flexibility || 'Strict Fixed'})
+                      </span>
+                    </div>
+
+                    {/* QUICK BUDGET PRESET BUTTONS */}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                      {[
+                        { label: '⚡ ₹15 L – ₹20 L', min: '15', max: '20', minUnit: 'Lakhs (L)' as const, maxUnit: 'Lakhs (L)' as const },
+                        { label: '⚡ ₹20 L – ₹25 L', min: '20', max: '25', minUnit: 'Lakhs (L)' as const, maxUnit: 'Lakhs (L)' as const },
+                        { label: '⚡ ₹25 L – ₹35 L', min: '25', max: '35', minUnit: 'Lakhs (L)' as const, maxUnit: 'Lakhs (L)' as const },
+                        { label: '⚡ ₹35 L – ₹50 L', min: '35', max: '50', minUnit: 'Lakhs (L)' as const, maxUnit: 'Lakhs (L)' as const },
+                        { label: '⚡ ₹50 L – ₹75 L', min: '50', max: '75', minUnit: 'Lakhs (L)' as const, maxUnit: 'Lakhs (L)' as const },
+                        { label: '⚡ ₹75 L – ₹1 Cr', min: '75', max: '1', minUnit: 'Lakhs (L)' as const, maxUnit: 'Crore (Cr)' as const },
+                        { label: '⚡ ₹1.20 Cr – ₹1.80 Cr', min: '1.20', max: '1.80', minUnit: 'Crore (Cr)' as const, maxUnit: 'Crore (Cr)' as const },
+                        { label: '⚡ ₹1.80 Cr – ₹3 Cr', min: '1.80', max: '3.00', minUnit: 'Crore (Cr)' as const, maxUnit: 'Crore (Cr)' as const },
+                        { label: '⚡ Above ₹3 Cr', min: '3.00', max: '10.00', minUnit: 'Crore (Cr)' as const, maxUnit: 'Crore (Cr)' as const },
+                      ].map(preset => {
+                        const currentMinUnit = normalizeBudgetUnit(newCustomerForm.budget_min_unit || newCustomerForm.budget_unit, 'Lakhs (L)');
+                        const currentMaxUnit = normalizeBudgetUnit(newCustomerForm.budget_max_unit || newCustomerForm.budget_unit, 'Lakhs (L)');
+                        const isSelected =
+                          newCustomerForm.budget_min === preset.min &&
+                          newCustomerForm.budget_max === preset.max &&
+                          currentMinUnit === preset.minUnit &&
+                          currentMaxUnit === preset.maxUnit;
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => setNewCustomerForm({
+                              ...newCustomerForm,
+                              budget_min: preset.min,
+                              budget_max: preset.max,
+                              budget_unit: preset.minUnit,
+                              budget_min_unit: preset.minUnit,
+                              budget_max_unit: preset.maxUnit
+                            })}
+                            style={{
+                              background: isSelected ? (isLight ? '#e0f2fe' : 'rgba(2, 132, 199, 0.25)') : (isLight ? '#ffffff' : '#0f172a'),
+                              color: isSelected ? (isLight ? '#0369a1' : '#38bdf8') : (isLight ? '#475569' : '#94a3b8'),
+                              border: isSelected ? '1.5px solid #0284c7' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
+                              padding: '6px 12px',
+                              borderRadius: '6px',
+                              fontSize: '0.74rem',
+                              fontWeight: '800',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* BUDGET INPUTS GRID */}
+                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr 1.2fr', gap: '12px' }}>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '4px' }}>
+                          Minimum Budget Limit *
+                        </label>
+                        <div style={{ display: 'flex', gap: '4px' }}>
+                          <input
+                            type="text"
+                            value={newCustomerForm.budget_min || ''}
+                            onChange={e => setNewCustomerForm({ ...newCustomerForm, budget_min: e.target.value })}
+                            placeholder="e.g. 1.20 or 50"
+                            style={{
+                              flex: 1,
+                              padding: '8px 12px',
+                              borderRadius: '6px',
+                              border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                              background: isLight ? '#ffffff' : '#0f172a',
+                              color: '#22c55e',
+                              fontWeight: '900',
+                              fontSize: '0.86rem'
+                            }}
+                          />
+                          <select
+                            value={normalizeBudgetUnit(newCustomerForm.budget_min_unit || newCustomerForm.budget_unit, 'Lakhs (L)')}
+                            onChange={e => setNewCustomerForm({
+                              ...newCustomerForm,
+                              budget_unit: e.target.value,
+                              budget_min_unit: e.target.value
+                            })}
+                            style={{
+                              width: '110px',
+                              padding: '8px 8px',
+                              borderRadius: '6px',
+                              border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                              background: isLight ? '#ffffff' : '#0f172a',
+                              color: '#38bdf8',
+                              fontWeight: '800',
+                              fontSize: '0.78rem'
+                            }}
+                          >
+                            <option value="Lakhs (L)">Lakhs (L)</option>
+                            <option value="Crore (Cr)">Crore (Cr)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '4px' }}>
+                          Maximum Budget Limit *
+                        </label>
+                        <div style={{ display: 'flex', gap: '4px' }}>
+                          <input
+                            type="text"
+                            value={newCustomerForm.budget_max || ''}
+                            onChange={e => setNewCustomerForm({ ...newCustomerForm, budget_max: e.target.value })}
+                            placeholder="e.g. 1.80 or 75"
+                            style={{
+                              flex: 1,
+                              padding: '8px 12px',
+                              borderRadius: '6px',
+                              border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                              background: isLight ? '#ffffff' : '#0f172a',
+                              color: '#22c55e',
+                              fontWeight: '900',
+                              fontSize: '0.86rem'
+                            }}
+                          />
+                          <select
+                            value={normalizeBudgetUnit(newCustomerForm.budget_max_unit || newCustomerForm.budget_unit, 'Lakhs (L)')}
+                            onChange={e => setNewCustomerForm({
+                              ...newCustomerForm,
+                              budget_max_unit: e.target.value,
+                              budget_unit: newCustomerForm.budget_min_unit || e.target.value
+                            })}
+                            style={{
+                              width: '110px',
+                              padding: '8px 8px',
+                              borderRadius: '6px',
+                              border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                              background: isLight ? '#ffffff' : '#0f172a',
+                              color: '#38bdf8',
+                              fontWeight: '800',
+                              fontSize: '0.78rem'
+                            }}
+                          >
+                            <option value="Lakhs (L)">Lakhs (L)</option>
+                            <option value="Crore (Cr)">Crore (Cr)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '4px' }}>
+                          Budget Flexibility Stretch
+                        </label>
+                        <select
+                          value={newCustomerForm.budget_flexibility || '🔒 Strict Fixed (0% Stretch)'}
+                          onChange={e => setNewCustomerForm({ ...newCustomerForm, budget_flexibility: e.target.value })}
+                          style={{
+                            width: '100%',
+                            padding: '9px 12px',
+                            borderRadius: '6px',
+                            border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                            background: isLight ? '#ffffff' : '#0f172a',
+                            color: '#fbbf24',
+                            fontWeight: '800',
+                            fontSize: '0.84rem'
+                          }}
+                        >
+                          <option value="🔒 Strict Fixed (0% Stretch)">🔒 Strict Fixed (0% Stretch)</option>
+                          <option value="⚡ Flexible (± 5% Stretch)">⚡ Flexible (± 5% Stretch)</option>
+                          <option value="📈 Stretchable (± 10% Stretch)">📈 Stretchable (± 10% Stretch)</option>
+                          <option value="🚀 Highly Flexible (± 15%+ Stretch)">🚀 Highly Flexible (± 15%+ Stretch)</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* SECTION 2: SUPER BUILT-UP AREA */}
+                  <div style={{
+                    background: isLight ? '#f8fafc' : '#0b1329',
+                    border: isLight ? '1px solid #cbd5e1' : '1px solid #1e293b',
+                    borderRadius: '10px',
+                    padding: '14px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '12px'
+                  }}>
+                    {/* CARD HEADER */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: '900', color: '#fbbf24', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        📐 Super Built-up Area
+                      </span>
+                      <span style={{ fontSize: '0.75rem', fontWeight: '800', color: '#38bdf8' }}>
+                        Current: {newCustomerForm.carpet_area_min || '0'} to {newCustomerForm.carpet_area_max || '0'} {newCustomerForm.area_unit?.split(' ')[0] || 'Sq.Ft.'}
+                      </span>
+                    </div>
+
+                    {/* QUICK AREA PRESET BUTTONS */}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                      {[
+                        { label: '📐 500 – 1,000 Sq.Ft.', min: '500', max: '1000' },
+                        { label: '📐 1,000 – 1,500 Sq.Ft.', min: '1000', max: '1500' },
+                        { label: '📐 1,400 – 2,200 Sq.Ft.', min: '1400', max: '2200' },
+                        { label: '📐 2,200 – 3,500 Sq.Ft.', min: '2200', max: '3500' },
+                        { label: '📐 3,500+ Sq.Ft.', min: '3500', max: '6000' },
+                      ].map(preset => {
+                        const isSelected = newCustomerForm.carpet_area_min === preset.min && newCustomerForm.carpet_area_max === preset.max;
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => setNewCustomerForm({
+                              ...newCustomerForm,
+                              carpet_area_min: preset.min,
+                              carpet_area_max: preset.max
+                            })}
+                            style={{
+                              background: isSelected ? (isLight ? '#e0f2fe' : 'rgba(2, 132, 199, 0.25)') : (isLight ? '#ffffff' : '#0f172a'),
+                              color: isSelected ? (isLight ? '#0369a1' : '#38bdf8') : (isLight ? '#475569' : '#94a3b8'),
+                              border: isSelected ? '1.5px solid #0284c7' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
+                              padding: '6px 12px',
+                              borderRadius: '6px',
+                              fontSize: '0.74rem',
+                              fontWeight: '800',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* AREA INPUTS GRID */}
+                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr 1.2fr', gap: '12px' }}>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '4px' }}>
+                          Min Area Dimension *
+                        </label>
+                        <input
+                          type="text"
+                          value={newCustomerForm.carpet_area_min || ''}
+                          onChange={e => setNewCustomerForm({ ...newCustomerForm, carpet_area_min: e.target.value })}
+                          placeholder="e.g. 1,400"
+                          style={{
+                            width: '100%',
+                            padding: '9px 12px',
+                            borderRadius: '6px',
+                            border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                            background: isLight ? '#ffffff' : '#0f172a',
+                            color: isLight ? '#0f172a' : '#ffffff',
+                            fontWeight: '800',
+                            fontSize: '0.86rem'
+                          }}
+                        />
+                      </div>
+
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '4px' }}>
+                          Max Area Dimension *
+                        </label>
+                        <input
+                          type="text"
+                          value={newCustomerForm.carpet_area_max || ''}
+                          onChange={e => setNewCustomerForm({ ...newCustomerForm, carpet_area_max: e.target.value })}
+                          placeholder="e.g. 2,200"
+                          style={{
+                            width: '100%',
+                            padding: '9px 12px',
+                            borderRadius: '6px',
+                            border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                            background: isLight ? '#ffffff' : '#0f172a',
+                            color: isLight ? '#0f172a' : '#ffffff',
+                            fontWeight: '800',
+                            fontSize: '0.86rem'
+                          }}
+                        />
+                      </div>
+
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '4px' }}>
+                          Area Measurement Unit *
+                        </label>
+                        <select
+                          value={newCustomerForm.area_unit || 'Sq.Ft. (Square Feet)'}
+                          onChange={e => setNewCustomerForm({ ...newCustomerForm, area_unit: e.target.value })}
+                          style={{
+                            width: '100%',
+                            padding: '9px 12px',
+                            borderRadius: '6px',
+                            border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                            background: isLight ? '#ffffff' : '#0f172a',
+                            color: '#38bdf8',
+                            fontWeight: '800',
+                            fontSize: '0.84rem'
+                          }}
+                        >
+                          <option value="Sq.Ft. (Square Feet)">Sq.Ft. (Square Feet)</option>
+                          <option value="Sq.M. (Square Meters)">Sq.M. (Square Meters)</option>
+                          <option value="Katha (West Bengal)">Katha (West Bengal Standard)</option>
+                          <option value="Bigha">Bigha</option>
+                          <option value="Acre">Acre</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* TARGET PROFILING SUMMARY BANNER */}
+                  <div style={{
+                    background: isLight ? '#dcfce7' : 'rgba(6, 78, 59, 0.3)',
+                    border: '1px solid #059669',
+                    borderRadius: '8px',
+                    padding: '10px 14px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    fontSize: '0.8rem',
+                    fontWeight: '800',
+                    color: isLight ? '#15803d' : '#34d399'
+                  }}>
+                    <span>
+                      📊 TARGET PROFILING: Budget = {formatBudgetSummaryText(newCustomerForm.budget_min, newCustomerForm.budget_max, newCustomerForm.budget_min_unit || newCustomerForm.budget_unit, newCustomerForm.budget_max_unit || newCustomerForm.budget_unit, '–')} ({newCustomerForm.budget_flexibility || '± 10% Flexible'}) • Area = {newCustomerForm.carpet_area_min || '0'} – {newCustomerForm.carpet_area_max || '0'} {newCustomerForm.area_unit?.split(' ')[0] || 'Sq.Ft.'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 7: PARKING REQUIREMENTS & GATED AMENITIES MULTI-SELECT */}
+              {leadIntakeStep === 7 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  <div style={{ color: isLight ? '#0284c7' : '#38bdf8', fontWeight: '900', fontSize: '0.92rem', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                    Step 7: Parking Requirements & Gated Amenities Multi-Select
+                  </div>
+
+                  {/* PARKING TYPE SELECTION */}
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+                      Parking Type Required *
+                    </label>
+                    <select
+                      value={newCustomerForm.parking || 'Required'}
+                      onChange={e => setNewCustomerForm({ ...newCustomerForm, parking: e.target.value })}
+                      style={{
+                        width: '100%',
+                        padding: '10px 14px',
+                        borderRadius: '8px',
+                        border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                        background: isLight ? '#ffffff' : '#0f172a',
+                        color: isLight ? '#0f172a' : '#ffffff',
+                        fontWeight: '800',
+                        fontSize: '0.88rem'
+                      }}
+                    >
+                      <option value="Required">Required</option>
+                      <option value="Not Required">Not Required</option>
+                    </select>
+                  </div>
+
+                  {/* GATED AMENITIES MULTI-SELECT GRID */}
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                      <label style={{ fontSize: '0.78rem', fontWeight: '900', color: isLight ? '#0284c7' : '#38bdf8' }}>
+                        Required Gated Amenities & Infrastructure Features ({
+                          (Array.isArray(newCustomerForm.amenities) ? newCustomerForm.amenities : (newCustomerForm.amenities ? newCustomerForm.amenities.split(', ').filter(Boolean) : [])).length
+                        } Selected)
+                      </label>
+
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const allAmenities = [
+                              '24/7 Power Backup', 'Water Supply (24 Hours)', '24/7 Security Guard', 'CCTV Cameras',
+                              'High-Speed Elevators', 'Backup Power Generator', 'Fire Safety System', 'Fitness Gymnasium',
+                              'Swimming Pool', 'Luxury Clubhouse', "Children's Play Area", 'Multi-Sports Courts',
+                              'Jogging / Walking Track', 'Landscaped Gardens', 'Waste Management & STP', 'EV Charging Stations'
+                            ];
+                            setNewCustomerForm({
+                              ...newCustomerForm,
+                              amenities: allAmenities,
+                              amenities_summary: allAmenities.join(', ')
+                            });
+                          }}
+                          style={{
+                            background: '#0284c7',
+                            color: '#ffffff',
+                            border: 'none',
+                            padding: '4px 10px',
+                            borderRadius: '4px',
+                            fontSize: '0.72rem',
+                            fontWeight: '800',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Select All (16)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewCustomerForm({
+                              ...newCustomerForm,
+                              amenities: [],
+                              amenities_summary: ''
+                            });
+                          }}
+                          style={{
+                            background: isLight ? '#cbd5e1' : '#334155',
+                            color: isLight ? '#0f172a' : '#ffffff',
+                            border: 'none',
+                            padding: '4px 10px',
+                            borderRadius: '4px',
+                            fontSize: '0.72rem',
+                            fontWeight: '800',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Clear All
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 4-COLUMN AMENITIES GRID */}
+                    <div style={{
+                      display: 'grid',
+                      gridTemplateColumns: windowWidth <= 640 ? '1fr 1fr' : 'repeat(4, 1fr)',
+                      gap: '8px'
+                    }}>
+                      {[
+                        { label: '24/7 Power Backup', icon: '⚡' },
+                        { label: 'Water Supply (24 Hours)', icon: '🚰' },
+                        { label: '24/7 Security Guard', icon: '🛡️' },
+                        { label: 'CCTV Cameras', icon: '📹' },
+                        { label: 'High-Speed Elevators', icon: '🛗' },
+                        { label: 'Backup Power Generator', icon: '⚡' },
+                        { label: 'Fire Safety System', icon: '🧯' },
+                        { label: 'Fitness Gymnasium', icon: '🏋️' },
+                        { label: 'Swimming Pool', icon: '🏊' },
+                        { label: 'Luxury Clubhouse', icon: '🏛️' },
+                        { label: "Children's Play Area", icon: '🛝' },
+                        { label: 'Multi-Sports Courts', icon: '🎾' },
+                        { label: 'Jogging / Walking Track', icon: '🏃' },
+                        { label: 'Landscaped Gardens', icon: '🌳' },
+                        { label: 'Waste Management & STP', icon: '♻️' },
+                        { label: 'EV Charging Stations', icon: '🔌' },
+                      ].map(item => {
+                        const selectedList = Array.isArray(newCustomerForm.amenities)
+                          ? newCustomerForm.amenities
+                          : (newCustomerForm.amenities ? newCustomerForm.amenities.split(', ').filter(Boolean) : []);
+                        const isChecked = selectedList.includes(item.label);
+
+                        return (
+                          <div
+                            key={item.label}
+                            onClick={() => {
+                              const updated = isChecked
+                                ? selectedList.filter((a: string) => a !== item.label)
+                                : [...selectedList, item.label];
+                              setNewCustomerForm({
+                                ...newCustomerForm,
+                                amenities: updated,
+                                amenities_summary: updated.join(', ')
+                              });
+                            }}
+                            style={{
+                              background: isChecked
+                                ? (isLight ? '#f0f9ff' : 'rgba(2, 132, 199, 0.2)')
+                                : (isLight ? '#f8fafc' : '#1e293b'),
+                              border: isChecked
+                                ? '1.5px solid #0284c7'
+                                : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
+                              borderRadius: '6px',
+                              padding: '8px 10px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '8px',
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease'
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => {}}
+                              style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: '#0284c7' }}
+                            />
+                            <span style={{
+                              fontSize: '0.75rem',
+                              fontWeight: isChecked ? '800' : '600',
+                              color: isChecked ? (isLight ? '#0369a1' : '#38bdf8') : (isLight ? '#475569' : '#cbd5e1'),
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis'
+                            }}>
+                              {item.icon} {item.label}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* AMENITIES SUMMARY / ADDITIONAL CUSTOM REQUIREMENTS */}
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '4px' }}>
+                      Selected Amenities Summary / Additional Custom Requirements
+                    </label>
+                    <input
+                      type="text"
+                      value={newCustomerForm.amenities_summary || ''}
+                      onChange={e => setNewCustomerForm({ ...newCustomerForm, amenities_summary: e.target.value })}
+                      placeholder="e.g. Swimming Pool, Clubhouse, EV Charging Stations..."
+                      style={{
+                        width: '100%',
+                        padding: '9px 12px',
+                        borderRadius: '6px',
+                        border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                        background: isLight ? '#ffffff' : '#0f172a',
+                        color: isLight ? '#0f172a' : '#ffffff',
+                        fontWeight: '700',
+                        fontSize: '0.84rem'
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 8: HOME LOAN READINESS, POSSESSION TIMELINE & BROKERAGE TERMS */}
+              {leadIntakeStep === 8 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  <div style={{ color: isLight ? '#0284c7' : '#38bdf8', fontWeight: '900', fontSize: '0.92rem', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                    Step 8: Home Loan Readiness, Possession Timeline & Channel Partner Brokerage Terms
+                  </div>
+
+                  {/* TOP ROW: LOAN REQUIRED, PRE-APPROVAL STATUS, EXPECTED DECISION TIMELINE */}
+                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr 1fr', gap: '12px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+                        Bank Loan Required *
+                      </label>
+                      <select
+                        value={newCustomerForm.loan_required || 'Yes'}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, loan_required: e.target.value })}
+                        style={{
+                          width: '100%',
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          background: isLight ? '#ffffff' : '#0f172a',
+                          color: isLight ? '#0f172a' : '#ffffff',
+                          fontWeight: '800',
+                          fontSize: '0.88rem'
+                        }}
+                      >
+                        <option value="Yes">Yes</option>
+                        <option value="No">No (Self Funded Outright)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+                        Loan Pre-Approval Status
+                      </label>
+                      <select
+                        value={newCustomerForm.loan_status || '🟢 Pre-Approved'}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, loan_status: e.target.value })}
+                        style={{
+                          width: '100%',
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          background: isLight ? '#ffffff' : '#0f172a',
+                          color: isLight ? '#0f172a' : '#ffffff',
+                          fontWeight: '800',
+                          fontSize: '0.88rem'
+                        }}
+                      >
+                        <option value="🟢 Pre-Approved">🟢 Pre-Approved</option>
+                        <option value="🟡 In Process / Applied">🟡 In Process / Applied</option>
+                        <option value="⚪ Not Applied Yet">⚪ Not Applied Yet</option>
+                        <option value="🔴 Loan Ineligible / Rejected">🔴 Loan Ineligible / Rejected</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+                        Expected Decision Timeline
+                      </label>
+                      <select
+                        value={newCustomerForm.possession_status || '🔥 Immediate (< 30 Days)'}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, possession_status: e.target.value })}
+                        style={{
+                          width: '100%',
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          background: isLight ? '#ffffff' : '#0f172a',
+                          color: '#fbbf24',
+                          fontWeight: '900',
+                          fontSize: '0.88rem'
+                        }}
+                      >
+                        <option value="🔥 Immediate (< 30 Days)">🔥 Immediate (&lt; 30 Days)</option>
+                        <option value="⚡ 1-3 Months">⚡ 1-3 Months</option>
+                        <option value="⏳ 3-6 Months">⏳ 3-6 Months</option>
+                        <option value="🗓️ 6+ Months / Long Term">🗓️ 6+ Months / Long Term</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* BROKERAGE CHARGE & BILLING TERMS CARD */}
+                  <div style={{
+                    background: isLight ? '#f0fdf4' : '#0b1329',
+                    border: '1.5px solid #10b981',
+                    borderRadius: '10px',
+                    padding: '14px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '12px'
+                  }}>
+                    {/* CARD HEADER */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: '0.82rem', fontWeight: '900', color: '#22c55e', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        💰 Agreed Channel Partner Brokerage Charge & Billing Terms *
+                      </span>
+                      <span style={{
+                        background: isLight ? '#dcfce7' : 'rgba(6, 78, 59, 0.4)',
+                        border: '1px solid #10b981',
+                        color: isLight ? '#15803d' : '#34d399',
+                        padding: '3px 10px',
+                        borderRadius: '6px',
+                        fontSize: '0.7rem',
+                        fontWeight: '900'
+                      }}>
+                        ✓ Auto-Calculates in Billing, Cost Sheet & Agreements
+                      </span>
+                    </div>
+
+                    {/* INPUTS GRID */}
+                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '4px' }}>
+                          Agreed Brokerage Rate (%) *
+                        </label>
+                        <select
+                          value={newCustomerForm.brokerage_rate || '2.0% (Standard Channel Partner Brokerage)'}
+                          onChange={e => setNewCustomerForm({ ...newCustomerForm, brokerage_rate: e.target.value })}
+                          style={{
+                            width: '100%',
+                            padding: '10px 14px',
+                            borderRadius: '8px',
+                            border: '1.5px solid #10b981',
+                            background: isLight ? '#ffffff' : '#0f172a',
+                            color: '#22c55e',
+                            fontWeight: '900',
+                            fontSize: '0.88rem'
+                          }}
+                        >
+                          <option value="0.0% (Zero Brokerage for Buyer)">0.0% (Zero Brokerage for Buyer)</option>
+                          <option value="1.0% (Discounted Brokerage)">1.0% (Discounted Brokerage)</option>
+                          <option value="2.0% (Standard Channel Partner Brokerage)">2.0% (Standard Channel Partner Brokerage)</option>
+                          <option value="3.0% (Premium Service Brokerage)">3.0% (Premium Service Brokerage)</option>
+                          <option value="4.0%+ (Commercial / Exclusive Mandate)">4.0%+ (Commercial / Exclusive Mandate)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '4px' }}>
+                          Payer & Billing Channel *
+                        </label>
+                        <select
+                          value={newCustomerForm.billing_channel || '👨‍💼 Billed to Customer Buyer (B2C Consultancy Fee)'}
+                          onChange={e => setNewCustomerForm({ ...newCustomerForm, billing_channel: e.target.value })}
+                          style={{
+                            width: '100%',
+                            padding: '10px 14px',
+                            borderRadius: '8px',
+                            border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                            background: isLight ? '#ffffff' : '#0f172a',
+                            color: isLight ? '#0f172a' : '#ffffff',
+                            fontWeight: '800',
+                            fontSize: '0.88rem'
+                          }}
+                        >
+                          <option value="👨‍💼 Billed to Customer Buyer (B2C Consultancy Fee)">👨‍💼 Billed to Customer Buyer (B2C Consultancy Fee)</option>
+                          <option value="🏗️ Billed to Builder / Developer (B2B Commission)">🏗️ Billed to Builder / Developer (B2B Commission)</option>
+                          <option value="🤝 Split Brokerage (50% Buyer / 50% Builder)">🤝 Split Brokerage (50% Buyer / 50% Builder)</option>
+                          <option value="🚫 Zero Fee / Direct Transaction">🚫 Zero Fee / Direct Transaction</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 9: REQUIREMENT COMPLETENESS AUDIT & MATCHING HANDOFF */}
+              {leadIntakeStep === 9 && (() => {
+                const auditItems = [
+                  { key: 'name', label: 'Customer Name', value: newCustomerForm.name, step: 2 },
+                  { key: 'mobile', label: 'Mobile Phone', value: newCustomerForm.mobile || newCustomerForm.phone, step: 2 },
+                  { key: 'lead_source', label: 'Lead Source', value: newCustomerForm.lead_source || newLeadForm.lead_source || 'Meta Ads', step: 1 },
+                  { key: 'investment_purpose', label: 'Transaction Purpose', value: newCustomerForm.investment_purpose || 'BUY / OUTRIGHT PURCHASE', step: 3 },
+                  { key: 'property_type', label: 'Property Type', value: newCustomerForm.property_type, step: 3 },
+                  { key: 'configuration', label: 'BHK Config', value: newCustomerForm.configuration || '2BHK', step: 4 },
+                  { key: 'preferredArea', label: 'Preferred Locality', value: newCustomerForm.preferredArea, step: 5 },
+                  { key: 'budget_min', label: 'Budget Limit', value: newCustomerForm.budget_min || newCustomerForm.budget_max, step: 6 },
+                  { key: 'possession_status', label: 'Possession Status', value: newCustomerForm.possession_status || newCustomerForm.property_condition || 'Ready to Move', step: 4 },
+                  { key: 'facing', label: 'Vastu Facing', value: newCustomerForm.facing || 'East Facing', step: 5 },
+                  { key: 'parking', label: 'Parking Facility', value: newCustomerForm.parking || 'Covered Slot', step: 7 },
+                  { key: 'assigned_exec', label: 'Assigned Executive', value: newCustomerForm.assigned_employee_name || newCustomerForm.assigned_employee_id || 'Priya Nair (Sales Exec)', step: 9 }
+                ];
+
+                const filledItems = auditItems.filter(item => Boolean(item.value && String(item.value).trim()));
+                const missingItems = auditItems.filter(item => !Boolean(item.value && String(item.value).trim()));
+                const scorePercent = Math.round((filledItems.length / auditItems.length) * 100);
+
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: windowWidth <= 640 ? '12px' : '16px', width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box' }}>
+
+                    {/* 1. REQUIREMENT COMPLETENESS AUDIT SCORE CARD */}
+                    <div style={{
+                      background: isLight ? '#fef2f2' : 'rgba(239, 68, 68, 0.08)',
+                      border: '1.5px solid #ef4444',
+                      borderRadius: '12px',
+                      padding: windowWidth <= 640 ? '12px 14px' : '16px',
+                      display: 'flex',
+                      flexDirection: windowWidth <= 640 ? 'column' : 'row',
+                      justifyContent: 'space-between',
+                      alignItems: windowWidth <= 640 ? 'flex-start' : 'center',
+                      gap: '12px',
+                      width: '100%',
+                      maxWidth: '100%',
+                      minWidth: 0,
+                      boxSizing: 'border-box'
+                    }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <span style={{ fontSize: windowWidth <= 640 ? '0.68rem' : '0.72rem', fontWeight: '900', color: scorePercent >= 80 ? '#22c55e' : '#ef4444', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                          REQUIREMENT COMPLETENESS AUDIT SCORE
+                        </span>
+                        <div style={{ fontSize: windowWidth <= 640 ? '1.5rem' : '1.85rem', fontWeight: '900', color: scorePercent >= 80 ? '#22c55e' : scorePercent >= 50 ? (isLight ? '#0f172a' : '#ffffff') : '#ef4444', lineHeight: 1.1, marginTop: '2px' }}>
+                          {scorePercent}% COMPLETE
+                        </div>
+                        <div style={{ fontSize: windowWidth <= 640 ? '0.7rem' : '0.74rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '4px', lineHeight: '1.4' }}>
+                          {scorePercent >= 80 
+                            ? 'High quality profile ready for instant AI & property matching handoff.'
+                            : 'Partial qualification profile. Fill missing BHK, Location, or Budget details for higher match accuracy.'}
+                        </div>
+                      </div>
+
+                      <span style={{
+                        background: scorePercent >= 80 ? '#22c55e' : '#ef4444',
+                        color: '#ffffff',
+                        fontWeight: '900',
+                        fontSize: windowWidth <= 640 ? '0.72rem' : '0.78rem',
+                        padding: windowWidth <= 640 ? '5px 12px' : '6px 14px',
+                        borderRadius: '20px',
+                        letterSpacing: '0.5px',
+                        boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                        alignSelf: windowWidth <= 640 ? 'flex-start' : 'center'
+                      }}>
+                        {scorePercent >= 80 ? 'HIGH ACCURACY INTAKE' : 'BASIC INTAKE'}
+                      </span>
+                    </div>
+
+                    {/* 2. REQUIREMENT COMPLETENESS AUDIT BREAKDOWN */}
+                    <div style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px',
+                      width: '100%',
+                      maxWidth: '100%',
+                      minWidth: 0,
+                      boxSizing: 'border-box'
+                    }}>
+                      <div style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: windowWidth <= 540 ? 'flex-start' : 'center',
+                        flexDirection: windowWidth <= 540 ? 'column' : 'row',
+                        gap: '8px',
+                        width: '100%',
+                        boxSizing: 'border-box'
+                      }}>
+                        <span style={{ fontSize: windowWidth <= 640 ? '0.76rem' : '0.82rem', fontWeight: '900', color: isLight ? '#0284c7' : '#38bdf8', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          📊 REQUIREMENT COMPLETENESS AUDIT BREAKDOWN
+                        </span>
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                          <span style={{ background: isLight ? '#dcfce7' : '#064e3b', color: isLight ? '#15803d' : '#34d399', padding: '3px 8px', borderRadius: '12px', fontSize: '0.68rem', fontWeight: '900', whiteSpace: 'nowrap' }}>
+                            ✓ {filledItems.length} Filled
+                          </span>
+                          <span style={{ background: isLight ? '#fee2e2' : '#7f1d1d', color: isLight ? '#b91c1c' : '#f87171', padding: '3px 8px', borderRadius: '12px', fontSize: '0.68rem', fontWeight: '900', whiteSpace: 'nowrap' }}>
+                            ⚠️ {missingItems.length} Needs Filling
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* 2-COLUMN AUDIT ITEMS GRID */}
+                      <div style={{
+                        display: 'grid',
+                        gridTemplateColumns: windowWidth <= 720 ? '1fr' : 'repeat(2, minmax(0, 1fr))',
+                        gap: '8px',
+                        width: '100%',
+                        maxWidth: '100%',
+                        minWidth: 0,
+                        boxSizing: 'border-box'
+                      }}>
+                        {auditItems.map(item => {
+                          const isFilled = Boolean(item.value && String(item.value).trim());
+
+                          return (
+                            <div
+                              key={item.key}
+                              style={{
+                                background: isFilled ? (isLight ? '#f8fafc' : '#0f172a') : (isLight ? '#fef2f2' : 'rgba(239, 68, 68, 0.08)'),
+                                border: isFilled ? (isLight ? '1px solid #cbd5e1' : '1px solid #1e293b') : '1.5px solid #0284c7',
+                                borderRadius: '8px',
+                                padding: '8px 10px',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '3px',
+                                minWidth: 0,
+                                maxWidth: '100%',
+                                boxSizing: 'border-box',
+                                overflow: 'hidden'
+                              }}
+                            >
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                                <span style={{
+                                  fontSize: '0.71rem',
+                                  fontWeight: '800',
+                                  color: isLight ? '#64748b' : '#94a3b8',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                  minWidth: 0,
+                                  flex: '1 1 auto'
+                                }}>
+                                  {item.label}
+                                </span>
+                                <span style={{
+                                  fontSize: '0.66rem',
+                                  fontWeight: '900',
+                                  color: isFilled ? '#22c55e' : '#ef4444',
+                                  background: isFilled ? (isLight ? 'rgba(34, 197, 94, 0.12)' : 'rgba(34, 197, 94, 0.18)') : (isLight ? 'rgba(239, 68, 68, 0.12)' : 'rgba(239, 68, 68, 0.18)'),
+                                  padding: '1px 6px',
+                                  borderRadius: '4px',
+                                  flexShrink: 0,
+                                  whiteSpace: 'nowrap'
+                                }}>
+                                  {isFilled ? '✓ Filled' : '⚠️ Missing'}
+                                </span>
+                              </div>
+
+                              {isFilled ? (
+                                <div
+                                  style={{
+                                    fontSize: '0.82rem',
+                                    fontWeight: '800',
+                                    color: isLight ? '#0f172a' : '#ffffff',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                    minWidth: 0,
+                                    lineHeight: '1.3'
+                                  }}
+                                  title={String(item.value)}
+                                >
+                                  {String(item.value)}
+                                </div>
+                              ) : (
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ fontSize: '0.76rem', fontWeight: '800', color: '#fbbf24', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    Pending (Step {item.step})
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setLeadIntakeStep(item.step)}
+                                    style={{
+                                      width: '100%',
+                                      marginTop: '4px',
+                                      background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
+                                      color: '#ffffff',
+                                      border: 'none',
+                                      padding: '5px 8px',
+                                      borderRadius: '6px',
+                                      fontSize: '0.72rem',
+                                      fontWeight: '900',
+                                      cursor: 'pointer',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      gap: '4px',
+                                      boxShadow: '0 2px 6px rgba(2, 132, 199, 0.3)',
+                                      boxSizing: 'border-box',
+                                      whiteSpace: 'nowrap',
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis'
+                                    }}
+                                  >
+                                    ✍️ Go to Step {item.step} to Fill
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* 3. CUSTOMER SNAPSHOT BAR */}
+                    <div style={{
+                      background: isLight ? '#f1f5f9' : '#0b1329',
+                      border: isLight ? '1px solid #cbd5e1' : '1px solid #1e293b',
+                      borderRadius: '10px',
+                      padding: windowWidth <= 640 ? '10px 12px' : '12px 14px',
+                      display: 'grid',
+                      gridTemplateColumns: windowWidth <= 520 
+                        ? '1fr' 
+                        : windowWidth <= 768 
+                        ? 'repeat(2, minmax(0, 1fr))' 
+                        : windowWidth <= 1024 
+                        ? 'repeat(3, minmax(0, 1fr))' 
+                        : 'repeat(6, minmax(0, 1fr))',
+                      gap: '8px',
+                      fontSize: '0.72rem',
+                      width: '100%',
+                      maxWidth: '100%',
+                      minWidth: 0,
+                      boxSizing: 'border-box'
+                    }}>
+                      <div style={{ minWidth: 0, overflow: 'hidden' }}>
+                        <span style={{ color: isLight ? '#64748b' : '#94a3b8', display: 'block', fontSize: '0.68rem' }}>Customer Name:</span>
+                        <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.8rem', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={newCustomerForm.name || '-'}>{newCustomerForm.name || '-'}</strong>
+                      </div>
+                      <div style={{ minWidth: 0, overflow: 'hidden' }}>
+                        <span style={{ color: isLight ? '#64748b' : '#94a3b8', display: 'block', fontSize: '0.68rem' }}>Mobile Phone:</span>
+                        <strong style={{ color: '#38bdf8', fontFamily: 'monospace', fontSize: '0.8rem', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{newCustomerForm.mobile || '-'}</strong>
+                      </div>
+                      <div style={{ minWidth: 0, overflow: 'hidden' }}>
+                        <span style={{ color: isLight ? '#64748b' : '#94a3b8', display: 'block', fontSize: '0.68rem' }}>Assigned Exec:</span>
+                        <strong style={{ color: '#38bdf8', fontSize: '0.8rem', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={newCustomerForm.assigned_employee_name || 'Priya Nair (Sales Exec)'}>{newCustomerForm.assigned_employee_name || 'Priya Nair (Sales Exec)'}</strong>
+                      </div>
+                      <div style={{ minWidth: 0, overflow: 'hidden' }}>
+                        <span style={{ color: isLight ? '#64748b' : '#94a3b8', display: 'block', fontSize: '0.68rem' }}>Budget Range:</span>
+                        <strong style={{ color: '#22c55e', fontSize: '0.8rem', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{newCustomerForm.budget_min ? formatBudgetSummaryText(newCustomerForm.budget_min, newCustomerForm.budget_max, newCustomerForm.budget_min_unit || newCustomerForm.budget_unit, newCustomerForm.budget_max_unit || newCustomerForm.budget_unit, '-') : '-'}</strong>
+                      </div>
+                      <div style={{ minWidth: 0, overflow: 'hidden' }}>
+                        <span style={{ color: isLight ? '#64748b' : '#94a3b8', display: 'block', fontSize: '0.68rem' }}>Preferred Area:</span>
+                        <strong style={{ color: '#fbbf24', fontSize: '0.8rem', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={newCustomerForm.preferredArea || '(2BHK)'}>{newCustomerForm.preferredArea || '(2BHK)'}</strong>
+                      </div>
+                      <div style={{ minWidth: 0, overflow: 'hidden' }}>
+                        <span style={{ color: isLight ? '#64748b' : '#94a3b8', display: 'block', fontSize: '0.68rem' }}>Agreed Brokerage:</span>
+                        <strong style={{ color: '#22c55e', fontSize: '0.8rem', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>💰 {newCustomerForm.brokerage_rate || '2.0% (CUSTOMER)'}</strong>
+                      </div>
+                    </div>
+
+                    {/* 4. ASSIGN SALES EXECUTIVE / CRM BOX */}
+                    <div style={{
+                      background: isLight ? '#f0f9ff' : '#0b1329',
+                      border: '1.5px solid #0284c7',
+                      borderRadius: '10px',
+                      padding: windowWidth <= 640 ? '10px 12px' : '14px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                      width: '100%',
+                      maxWidth: '100%',
+                      minWidth: 0,
+                      boxSizing: 'border-box'
+                    }}>
+                      <label style={{ fontSize: windowWidth <= 640 ? '0.74rem' : '0.78rem', fontWeight: '900', color: '#38bdf8', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        👤 ASSIGN SALES EXECUTIVE / CLIENT RELATIONSHIP MANAGER *
+                      </label>
+                      <select
+                        value={newCustomerForm.assigned_employee_id || getLoggedInExecutiveName()}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, assigned_employee_id: e.target.value, assigned_employee_name: e.target.value })}
+                        style={{
+                          width: '100%',
+                          maxWidth: '100%',
+                          boxSizing: 'border-box',
+                          padding: windowWidth <= 640 ? '8px 10px' : '10px 14px',
+                          borderRadius: '8px',
+                          border: '1px solid #0284c7',
+                          background: isLight ? '#ffffff' : '#0f172a',
+                          color: '#38bdf8',
+                          fontWeight: '900',
+                          fontSize: windowWidth <= 640 ? '0.8rem' : '0.88rem',
+                          minWidth: 0
+                        }}
+                      >
+                        {dynamicSalesExecutives.map((exec: any) => (
+                          <option key={exec.id || exec.name} value={exec.name}>
+                            👤 {exec.name} — {exec.designation || 'Managing Director & Founder (Head Office (Kolkata))'}
+                          </option>
+                        ))}
+                      </select>
+                      <div style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>
+                        📌 Assign the designated Sales Executive / CRM for property matching hand-off and client relationship management.
+                      </div>
+                    </div>
+
+                    {/* 5. NOTES / SPECIAL INSTRUCTIONS */}
+                    <div style={{
+                      background: isLight ? '#f8fafc' : '#0b1329',
+                      border: isLight ? '1.5px solid #cbd5e1' : '1.5px solid #334155',
+                      borderRadius: '10px',
+                      padding: windowWidth <= 640 ? '10px 12px' : '14px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                      width: '100%',
+                      maxWidth: '100%',
+                      minWidth: 0,
+                      boxSizing: 'border-box'
+                    }}>
+                      <label style={{ fontSize: windowWidth <= 640 ? '0.74rem' : '0.78rem', fontWeight: '900', color: isLight ? '#334155' : '#e2e8f0', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        📝 NOTES / SPECIAL INSTRUCTIONS (OPTIONAL)
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={newCustomerForm.notes || ''}
+                        onChange={e => setNewCustomerForm({ ...newCustomerForm, notes: e.target.value })}
+                        placeholder="Enter key consultation notes, specific customer requirements, site visit timings, or instructions for the sales executive..."
+                        style={{
+                          width: '100%',
+                          maxWidth: '100%',
+                          boxSizing: 'border-box',
+                          padding: windowWidth <= 640 ? '8px 10px' : '10px 14px',
+                          borderRadius: '8px',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          background: isLight ? '#ffffff' : '#0f172a',
+                          color: isLight ? '#0f172a' : '#f8fafc',
+                          fontSize: windowWidth <= 640 ? '0.8rem' : '0.85rem',
+                          fontFamily: 'inherit',
+                          lineHeight: '1.4',
+                          outline: 'none',
+                          resize: 'vertical',
+                          minHeight: '75px'
+                        }}
+                      />
+                      <div style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>
+                        📌 These notes will be saved with the lead profile and matching request for CRM tracking and executive briefing.
+                      </div>
+                    </div>
+
+                  </div>
+                );
+              })()}
+
+              {/* MODAL FOOTER ACTION BAR */}
+              <div style={{
+                display: 'flex',
+                gap: '10px',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                paddingTop: '14px',
+                marginTop: '10px',
+                flexWrap: 'wrap',
+                width: '100%',
+                maxWidth: '100%',
+                minWidth: 0,
+                boxSizing: 'border-box'
+              }}>
+                <div style={{
+                  display: 'flex',
+                  gap: '8px',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  width: windowWidth <= 640 ? '100%' : 'auto'
+                }}>
+                  <button
+                    type="button"
+                    onClick={() => { setShowLeadModal(false); setShowAddCustomerModal(false); }}
+                    style={{
+                      background: isLight ? '#e2e8f0' : '#334155',
+                      color: isLight ? '#0f172a' : '#ffffff',
+                      border: 'none',
+                      padding: '8px 14px',
+                      borderRadius: '8px',
+                      fontWeight: '800',
+                      fontSize: '0.8rem',
+                      whiteSpace: 'nowrap',
+                      cursor: 'pointer',
+                      flex: windowWidth <= 640 ? '1 1 auto' : 'initial'
+                    }}
+                  >
+                    ✕ Cancel
+                  </button>
+
+                  {leadIntakeStep > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setLeadIntakeStep(leadIntakeStep - 1)}
+                      style={{
+                        background: isLight ? '#f1f5f9' : '#0f172a',
+                        color: isLight ? '#0f172a' : '#ffffff',
+                        border: isLight ? '1px solid #cbd5e1' : '1px solid #475569',
+                        padding: '8px 14px',
+                        borderRadius: '8px',
+                        fontWeight: '800',
+                        fontSize: '0.8rem',
+                        whiteSpace: 'nowrap',
+                        cursor: 'pointer',
+                        flex: windowWidth <= 640 ? '1 1 auto' : 'initial'
+                      }}
+                    >
+                      ← Previous Step
+                    </button>
+                  )}
+                </div>
+
+                <div style={{
+                  display: 'flex',
+                  gap: '8px',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  justifyContent: windowWidth <= 768 ? 'stretch' : 'flex-end',
+                  flex: windowWidth <= 768 ? '1 1 100%' : 'initial',
+                  width: windowWidth <= 640 ? '100%' : 'auto'
+                }}>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveQualificationDraft()}
+                    style={{
+                      background: isLight ? '#f59e0b' : '#d97706',
+                      color: '#0f172a',
+                      border: 'none',
+                      padding: '8px 14px',
+                      borderRadius: '8px',
+                      fontWeight: '900',
+                      fontSize: '0.8rem',
+                      whiteSpace: 'nowrap',
+                      cursor: 'pointer',
+                      flex: windowWidth <= 640 ? '1 1 100%' : 'initial'
+                    }}
+                  >
+                    💾 Save Draft (Step {leadIntakeStep})
+                  </button>
+
+                  {leadIntakeStep === 2 && newLeadForm.call_disposition && newLeadForm.call_disposition !== 'CONNECTED_INTERESTED' ? (
+                    <button
+                      type="button"
+                      onClick={() => handleSaveBypassedLead(newLeadForm.call_disposition)}
+                      style={{
+                        background: 'linear-gradient(135deg, #22c55e 0%, #16a34a 100%)',
+                        color: '#ffffff',
+                        border: 'none',
+                        padding: '8px 16px',
+                        borderRadius: '8px',
+                        fontWeight: '900',
+                        fontSize: '0.82rem',
+                        whiteSpace: 'nowrap',
+                        cursor: 'pointer',
+                        boxShadow: '0 4px 12px rgba(34, 197, 94, 0.4)',
+                        flex: windowWidth <= 640 ? '1 1 100%' : 'initial'
+                      }}
+                    >
+                      💾 Save Lead & Exit (Bypass Steps 3-9)
+                    </button>
+                  ) : leadIntakeStep < 9 ? (
+                    <button
+                      key="btn-step-next"
+                      type="button"
+                      onClick={() => setLeadIntakeStep(leadIntakeStep + 1)}
+                      style={{
+                        background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
+                        color: '#ffffff',
+                        border: 'none',
+                        padding: '8px 16px',
+                        borderRadius: '8px',
+                        fontWeight: '900',
+                        fontSize: '0.82rem',
+                        whiteSpace: 'nowrap',
+                        cursor: 'pointer',
+                        boxShadow: '0 4px 12px rgba(2, 132, 199, 0.4)',
+                        flex: windowWidth <= 640 ? '1 1 auto' : 'initial'
+                      }}
+                    >
+                      Next Step →
+                    </button>
+                  ) : (
+                    <button
+                      key="btn-step-submit"
+                      type="button"
+                      onClick={handleCreateCustomerSubmit}
+                      style={{
+                        background: 'linear-gradient(135deg, #22c55e 0%, #16a34a 100%)',
+                        color: '#ffffff',
+                        border: 'none',
+                        padding: windowWidth <= 640 ? '10px 14px' : '9px 18px',
+                        borderRadius: '8px',
+                        fontWeight: '900',
+                        fontSize: windowWidth <= 640 ? '0.78rem' : '0.84rem',
+                        cursor: 'pointer',
+                        boxShadow: '0 4px 14px rgba(34, 197, 94, 0.4)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '6px',
+                        flex: windowWidth <= 768 ? '1 1 100%' : 'initial',
+                        textAlign: 'center',
+                        whiteSpace: windowWidth <= 640 ? 'normal' : 'nowrap',
+                        lineHeight: '1.25',
+                        maxWidth: '100%',
+                        boxSizing: 'border-box'
+                      }}
+                    >
+                      🚀 GENERATE MATCHING ID & SEND TO MATCHING MANAGEMENT
+                    </button>
+                  )}
+                </div>
+              </div>
+
+            </form>
+
+          </div>
+        </div>
+      )}
+    </>
   );
 };

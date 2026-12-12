@@ -15,8 +15,8 @@ interface RoleManagementViewProps {
   setShowCustomRoleModal: (val: boolean) => void;
   setShowBranchModal: (val: boolean) => void;
   setShowTeamModal: (val: boolean) => void;
-  activeRoleSubTab: string;
-  setActiveRoleSubTab: (val: string) => void;
+  activeRoleSubTab?: string;
+  setActiveRoleSubTab?: (val: string) => void;
   customRoles: any[];
   setCustomRoles?: React.Dispatch<React.SetStateAction<any[]>>;
   rolePermissions?: any[];
@@ -57,7 +57,92 @@ interface RoleManagementViewProps {
   loggedInUser?: any;
 }
 
-export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
+export function useRoleManagement(loggedInUser?: any) {
+  const [currentRole, setCurrentRole] = React.useState<string>('SUPER_ADMIN');
+  const isSuperAdmin = currentRole === 'SUPER_ADMIN' || currentRole === 'OWNER' || currentRole?.includes('SUPER_ADMIN') || currentRole?.includes('OWNER');
+
+  React.useEffect(() => {
+    if (loggedInUser && loggedInUser.role) {
+      const isUserSuperAdmin = (loggedInUser.role === 'SUPER_ADMIN' || loggedInUser.role === 'OWNER');
+      if (!isUserSuperAdmin && currentRole !== loggedInUser.role) {
+        setCurrentRole(loggedInUser.role);
+      }
+    }
+  }, [loggedInUser]);
+
+  const [rolePermissions, setRolePermissions] = React.useState<any[]>([
+    { role_key: 'SUPER_ADMIN', role_code: 'SUPER_ADMIN', role_name: 'OWNER / SUPER ADMIN', data_scope: 'ALL_DATA', view: true, create: true, edit: true, delete: true, export: true, approve: true, price_change: true, owner_change: true, brokerage: true },
+    { role_key: 'ADMIN', role_code: 'ADMIN', role_name: 'ADMIN', data_scope: 'ALL_DATA', view: true, create: true, edit: true, delete: false, export: true, approve: true, price_change: false, owner_change: true, brokerage: false },
+    { role_key: 'BRANCH_MANAGER', role_code: 'BRANCH_MANAGER', role_name: 'BRANCH MANAGER', data_scope: 'OWN_BRANCH', view: true, create: true, edit: true, delete: false, export: true, approve: true, price_change: false, owner_change: false, brokerage: true },
+    { role_key: 'TELECALLER', role_code: 'TELECALLER', role_name: 'TELECALLER', data_scope: 'ASSIGNED_ONLY', view: true, create: true, edit: true, delete: false, export: false, approve: false, price_change: false, owner_change: false, brokerage: false },
+    { role_key: 'PROPERTY_MANAGEMENT', role_code: 'PROPERTY_MANAGEMENT', role_name: 'PROPERTY MANAGEMENT', data_scope: 'ALL_DATA', view: true, create: true, edit: true, delete: false, export: true, approve: false, price_change: true, owner_change: true, brokerage: false },
+    { role_key: 'SALES_MANAGEMENT', role_code: 'SALES_MANAGEMENT', role_name: 'SALES MANAGEMENT', data_scope: 'OWN_TEAM', view: true, create: true, edit: true, delete: false, export: true, approve: false, price_change: false, owner_change: false, brokerage: true },
+    { role_key: 'SALES_EMPLOYEE', role_code: 'SALES_EMPLOYEE', role_name: 'SALES EMPLOYEE', data_scope: 'ASSIGNED_ONLY', view: true, create: true, edit: true, delete: false, export: false, approve: false, price_change: false, owner_change: false, brokerage: false }
+  ]);
+
+  const [customRoles, setCustomRoles] = React.useState<any[]>([
+    { key: 'SUPER_ADMIN', name: 'OWNER / SUPER ADMIN', level: 'Level 5 (Highest)', scope: 'Universal All-Data Access', desc: 'Full administrative control, universal read/write/delete rights, emergency lockdown switch, and system configuration governance.', color: '#0284c7', iconName: 'ShieldCheck' },
+    { key: 'ADMIN', name: 'ADMIN', level: 'Level 4 (High)', scope: 'Company-Wide Operations', desc: 'Executive management access to view/create/edit all properties, customer leads, and employee user accounts across branches.', color: '#38bdf8', iconName: 'Shield' },
+    { key: 'BRANCH_MANAGER', name: 'BRANCH MANAGER', level: 'Level 3 (Branch Level)', scope: 'Assigned Branch Data', desc: 'Manages branch inventory, team leaders, site visits, cost sheets, and localized sales performance reporting.', color: '#10b981', iconName: 'Building2' },
+    { key: 'TELECALLER', name: 'TELECALLER', level: 'Level 2 (Executive Desk)', scope: 'Assigned Calling Queue', desc: 'Inbound and outbound customer call logging, requirement profiling, follow-up scheduling, and lead status updates.', color: '#f59e0b', iconName: 'PhoneCall' },
+    { key: 'PROPERTY_MANAGEMENT', name: 'PROPERTY MANAGEMENT', level: 'Level 3 (Inventory Unit)', scope: 'Tower Unit Board & Stock', desc: 'Live tower unit board management, pricing updates, inventory ingestion, floor plan attachments, and amenity tagging.', color: '#ec4899', iconName: 'Building' },
+    { key: 'SALES_MANAGEMENT', name: 'SALES MANAGEMENT', level: 'Level 3 (Sales Unit)', scope: 'Sales Team & Pipeline', desc: 'Oversees 13-stage sales funnel, deal closures, site visit assignments, customer negotiation overrides, and booking sheets.', color: '#8b5cf6', iconName: 'Zap' },
+    { key: 'SALES_EMPLOYEE', name: 'SALES EMPLOYEE', level: 'Level 2 (Executive Desk)', scope: 'Sales team member', desc: 'Property sales execution, customer site visits, lead follow-ups, and negotiation updates.', color: '#06b6d4', iconName: 'Users' }
+  ]);
+
+  const [editingBranchId, setEditingBranchId] = React.useState<string | null>(null);
+  const [branches, setBranches] = React.useState<any[]>([
+    { id: 'BR-01', branch_name: 'Head Office (Kolkata)', city: 'Kolkata', manager_name: 'Avishek Das (Super Admin)', address: '4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, Madhyamgram, Kolkata - 700129', target_revenue: '₹15,00,00,000', teams: ['Corporate Leadership Squad'], created_at: '2026-01-15' },
+    { id: 'BR-02', branch_name: 'Kolkata Branch', city: 'Kolkata', manager_name: 'Abinash Roy (Admin)', address: 'Park Street, Kolkata - 700016', target_revenue: '₹5,00,00,000', teams: ['Kolkata Expansion Team'], created_at: '2026-03-10' }
+  ]);
+
+  const [editingTeamId, setEditingTeamId] = React.useState<string | null>(null);
+  const [teams, setTeams] = React.useState<any[]>([
+    { id: 'TEAM-01', team_name: 'Corporate Leadership Squad', branch_name: 'Head Office (Kolkata)', department: 'Executive Board', leader_name: 'Avishek Das (SUPER_ADMIN)', monthly_target: '50 Property Units', created_at: '2026-01-15' },
+    { id: 'TEAM-02', team_name: 'Kolkata Expansion Team', branch_name: 'Kolkata Branch', department: 'Sales Operations', leader_name: 'Abinash Roy (Admin)', monthly_target: '25 Property Units', created_at: '2026-03-10' },
+    { id: 'TEAM-03', team_name: 'General Operations Squad', branch_name: 'Head Office (Kolkata)', department: 'System Admin', leader_name: 'Avishek Das (SUPER_ADMIN)', monthly_target: '15 Property Units', created_at: '2026-04-01' },
+    { id: 'TEAM-04', team_name: 'Kolkata Admin & Technical Squad', branch_name: 'Kolkata Branch', department: 'System Admin', leader_name: 'Abinash Roy (Admin)', monthly_target: '20 Property Units', created_at: '2026-08-27' }
+  ]);
+
+  const [isLockdown, setIsLockdown] = React.useState(false);
+  const [showUserModal, setShowUserModal] = React.useState(false);
+  const [showCustomRoleModal, setShowCustomRoleModal] = React.useState(false);
+  const [showBranchModal, setShowBranchModal] = React.useState<boolean>(false);
+  const [showTeamModal, setShowTeamModal] = React.useState<boolean>(false);
+  const [showUserModalPassword, setShowUserModalPassword] = React.useState<boolean>(false);
+
+  return {
+    currentRole,
+    setCurrentRole,
+    isSuperAdmin,
+    rolePermissions,
+    setRolePermissions,
+    customRoles,
+    setCustomRoles,
+    editingBranchId,
+    setEditingBranchId,
+    branches,
+    setBranches,
+    editingTeamId,
+    setEditingTeamId,
+    teams,
+    setTeams,
+    isLockdown,
+    setIsLockdown,
+    showUserModal,
+    setShowUserModal,
+    showCustomRoleModal,
+    setShowCustomRoleModal,
+    showBranchModal,
+    setShowBranchModal,
+    showTeamModal,
+    setShowTeamModal,
+    showUserModalPassword,
+    setShowUserModalPassword
+  };
+}
+
+export const RoleManagementView: React.FC<RoleManagementViewProps> = React.memo(({
   isLockdown,
   setIsLockdown,
   isLight,
@@ -66,7 +151,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
   setShowCustomRoleModal,
   setShowBranchModal,
   setShowTeamModal,
-  activeRoleSubTab,
+  activeRoleSubTab = 'user_directory',
   setActiveRoleSubTab,
   customRoles = [],
   setCustomRoles,
@@ -165,10 +250,12 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
   }, [activeRoleSubTab]);
 
   const handleSwitchSubTab = (tab: string) => {
-    setCurrentSubTab(tab);
-    if (setActiveRoleSubTab) {
-      setActiveRoleSubTab(tab);
-    }
+    React.startTransition(() => {
+      setCurrentSubTab(tab);
+      if (setActiveRoleSubTab) {
+        setActiveRoleSubTab(tab);
+      }
+    });
   };
 
   // Helper to filter out any legacy demo branch records
@@ -910,95 +997,11 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
   const [auditSearchQuery, setAuditSearchQuery] = React.useState('');
   const [auditCategoryFilter, setAuditCategoryFilter] = React.useState('ALL');
 
-  const getInitialAuditRecords = (userObj: any) => {
-    const uname = userObj?.full_name || userObj?.username || 'Avishek Das';
-    const urole = userObj?.role || 'SUPER_ADMIN';
-    const ubranch = userObj?.branch_name || (localBranches[0]?.branch_name || 'Head Office (Kolkata)');
-    const udept = userObj?.department || 'Executive Board';
-    const now = new Date();
-
-    return [
-      {
-        id: 'AUD-001',
-        timestamp: now.toLocaleString(),
-        action: 'SECURITY_AUDIT_INSPECTION',
-        category: 'SECURITY',
-        resource: 'USER_PROFILE',
-        ip: '127.0.0.1 (Localhost)',
-        device: 'Chrome 127.0 / Windows 11 Enterprise',
-        details: `Dynamic security audit inspection performed for ${uname} (${urole}).`,
-        status: 'VERIFIED',
-        risk_level: 'LOW'
-      },
-      {
-        id: 'AUD-002',
-        timestamp: '23/10/2026, 10:15:32',
-        action: 'LOGIN_AUTHENTICATION',
-        category: 'AUTHENTICATION',
-        resource: 'CRM_PORTAL',
-        ip: '127.0.0.1 (Localhost)',
-        device: 'Chrome 127.0 / Windows 11 Enterprise',
-        details: `Successful hardware key 2FA authentication for ${uname}. Active session token issued.`,
-        status: 'SUCCESS',
-        risk_level: 'LOW'
-      },
-      {
-        id: 'AUD-003',
-        timestamp: '22/10/2026, 17:45:12',
-        action: 'CUSTOMER_DATA_QUERY',
-        category: 'DATABASE',
-        resource: 'CUSTOMER_VAULT',
-        ip: '127.0.0.1 (Localhost)',
-        device: 'Chrome 127.0 / Windows 11 Enterprise',
-        details: `Queried active customer portfolio records assigned to branch ${ubranch}.`,
-        status: 'VERIFIED',
-        risk_level: 'LOW'
-      },
-      {
-        id: 'AUD-004',
-        timestamp: '20/10/2026, 11:30:20',
-        action: 'RBAC_PRIVILEGE_CHECK',
-        category: 'ACCESS_CONTROL',
-        resource: 'SECURITY_MATRIX',
-        ip: '127.0.0.1 (Localhost)',
-        device: 'Chrome 127.0 / Windows 11 Enterprise',
-        details: `Privilege scope level evaluated for ${urole} in ${udept}. All permissions verified.`,
-        status: 'PASSED',
-        risk_level: 'LOW'
-      },
-      {
-        id: 'AUD-005',
-        timestamp: '18/10/2026, 16:20:00',
-        action: 'ENTERPRISE_USER_PROVISIONED',
-        category: 'USER_MANAGEMENT',
-        resource: 'EMPLOYEE_DIRECTORY',
-        ip: '127.0.0.1 (Localhost)',
-        device: 'Chrome 127.0 / Windows 11 Enterprise',
-        details: `User account (${userObj.id || 'USR-01'}) provisioned for ${ubranch} under ${udept}.`,
-        status: 'COMPLIANT',
-        risk_level: 'LOW'
-      },
-      {
-        id: 'AUD-006',
-        timestamp: '15/10/2026, 14:10:45',
-        action: 'DATA_ENCRYPTION_CHECK',
-        category: 'SECURITY',
-        resource: 'SYSTEM_SETTINGS',
-        ip: '127.0.0.1 (Localhost)',
-        device: 'Chrome 127.0 / Windows 11 Enterprise',
-        details: '256-Bit SSL/TLS Encryption and field-level phone masking policy enforced.',
-        status: 'SECURE',
-        risk_level: 'LOW'
-      }
-    ];
-  };
-
   const handleOpenSecurityAudit = (u: any) => {
     const targetUser = u || (users && users[0]) || { username: 'Avishek Das', role: 'SUPER_ADMIN' };
     setAuditSearchQuery('');
     setAuditCategoryFilter('ALL');
-    const defaultList = getInitialAuditRecords(targetUser);
-    setAuditLogs(defaultList);
+    setAuditLogs([]);
     setSecurityAuditModal({ open: true, user: targetUser });
     fetchLiveAuditLogs(targetUser);
   };
@@ -1594,7 +1597,8 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
     }
   };
 
-    const searchQuery = userRoleScopeSearchQuery ?? internalSearchQuery;
+  const searchQuery = userRoleScopeSearchQuery ?? internalSearchQuery;
+  const deferredSearchQuery = React.useDeferredValue(searchQuery);
   const setSearchQuery = setUserRoleScopeSearchQuery ?? setInternalSearchQuery;
 
   const filterCategory = userRoleFilterCategory ?? internalFilterCategory;
@@ -2000,7 +2004,21 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
               </p>
             </div>
           </div>
-          <button onClick={() => setIsLockdown(false)} style={{ background: '#ffffff', color: '#dc2626', border: 'none', padding: '8px 16px', borderRadius: '8px', fontWeight: '900', fontSize: '0.8rem', cursor: 'pointer', boxShadow: '0 2px 8px rgba(0,0,0,0.2)' }}>
+          <button
+            onClick={() => {
+              setIsLockdown(false);
+              const apiUrl = (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'))
+                ? `http://${window.location.hostname}:5000/api/v1/security/lockdown`
+                : '/api/v1/security/lockdown';
+              fetch(apiUrl, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ is_locked: false })
+              }).catch(() => {});
+            }}
+            style={{ background: '#ffffff', color: '#dc2626', border: 'none', padding: '8px 16px', borderRadius: '8px', fontWeight: '900', fontSize: '0.8rem', cursor: 'pointer', boxShadow: '0 2px 8px rgba(0,0,0,0.2)' }}
+          >
             🔓 Lift Lockdown Now
           </button>
         </div>
@@ -2044,6 +2062,15 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
             onClick={() => {
               const nextState = !isLockdown;
               setIsLockdown(nextState);
+              const apiUrl = (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'))
+                ? `http://${window.location.hostname}:5000/api/v1/security/lockdown`
+                : '/api/v1/security/lockdown';
+              fetch(apiUrl, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ is_locked: nextState })
+              }).catch(() => {});
               alert(nextState ? '🚨 EMERGENCY LOCKDOWN ACTIVATED! Non-admin access restricted.' : '🟢 EMERGENCY LOCKDOWN LIFTED! Standard operations restored.');
             }} 
             style={{ 
@@ -2298,7 +2325,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               {visibleUsers
                 .filter(u => filterCategory === 'ALL' || u.role === filterCategory)
-                .filter(u => !searchQuery || JSON.stringify(u).toLowerCase().includes(searchQuery.toLowerCase()))
+                .filter(u => !deferredSearchQuery || JSON.stringify(u).toLowerCase().includes(deferredSearchQuery.toLowerCase()))
                 .map((u: any) => (
                   <div 
                     key={u.id}
@@ -2388,7 +2415,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
                 <tbody>
                   {visibleUsers
                     .filter(u => filterCategory === 'ALL' || u.role === filterCategory)
-                    .filter(u => !searchQuery || JSON.stringify(u).toLowerCase().includes(searchQuery.toLowerCase()))
+                    .filter(u => !deferredSearchQuery || JSON.stringify(u).toLowerCase().includes(deferredSearchQuery.toLowerCase()))
                     .map((u: any) => (
                       <tr key={u.id} style={{ borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #334155' }}>
                         <td style={{ padding: '10px 14px' }}>
@@ -2781,7 +2808,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
           {/* ADVISORS GRID */}
           <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 768 ? '1fr' : 'repeat(2, 1fr)', gap: '16px' }}>
             {propertyAdvisorsList
-              .filter(adv => !searchQuery || JSON.stringify(adv).toLowerCase().includes(searchQuery.toLowerCase()))
+              .filter(adv => !deferredSearchQuery || JSON.stringify(adv).toLowerCase().includes(deferredSearchQuery.toLowerCase()))
               .map((adv: any) => (
                 <div key={adv.id} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '16px' }}>
                   <div>
@@ -4756,4 +4783,4 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
 
     </div>
   );
-};
+});

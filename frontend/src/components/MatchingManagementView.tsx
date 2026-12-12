@@ -2,6 +2,16 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Zap, Search, X, SearchCode, Eye, FileText, Trash2, ChevronDown } from 'lucide-react';
 import { computeTotalBaseWithOtherCharges } from './ProjectManagementView';
 import { reverseGeocodeCoords } from '../utils/googleMapsLoader';
+import { previewNextCode } from '../utils/sequenceService';
+import { PaginationControls, getPaginationSlice } from './PaginationControls';
+
+// Module-level caches so switching tabs (unmount/remount) preserves computed match scores
+const globalMatchEvalCache: {
+  sig: string;
+  map: Map<string, { isMatched: boolean; matchCount: number; topScore: number }>;
+} = { sig: '', map: new Map() };
+
+const propertyPriceLakhsCache = new WeakMap<object, number>();
 
 interface MatchingManagementViewProps {
   isLight: boolean;
@@ -590,6 +600,8 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
   // RESPONSIVE VIEW MODE TOGGLES (DEFAULT TO CARDS ON MOBILE & TABLET FOR 100% VISIBILITY)
   const [vaultViewMode, setVaultViewMode] = useState<'cards' | 'table'>(windowWidth <= 1024 ? 'cards' : 'table');
   const [matchedPropViewMode, setMatchedPropViewMode] = useState<'cards' | 'table'>(windowWidth <= 1024 ? 'cards' : 'table');
+  const [matchedPropPageSize, setMatchedPropPageSize] = useState<number>(20);
+  const [matchedPropCurrentPage, setMatchedPropCurrentPage] = useState<number>(1);
   const [isMismatchPanelClosed, setIsMismatchPanelClosed] = useState<boolean>(true);
   const [lastQuickSelectedCode, setLastQuickSelectedCode] = useState<string>('');
   const [isQuickDropdownOpen, setIsQuickDropdownOpen] = useState<boolean>(false);
@@ -601,6 +613,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
     setLastQuickSelectedCode('');
     setIsQuickDropdownOpen(false);
     setQuickDropdownSearch('');
+    setMatchedPropCurrentPage(1);
   }, [selectedMatchingId]);
 
   useEffect(() => {
@@ -623,6 +636,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
 
   useEffect(() => {
     setIsMismatchPanelClosed(propertySearchQuery.trim().length === 0);
+    setMatchedPropCurrentPage(1);
   }, [propertySearchQuery]);
 
   // HANDLE CONFIRM MOVE TO PROPERTY SOURCING REQUEST DESK
@@ -808,57 +822,48 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
         });
       }
 
-      let nextMatches: any[] = [];
+      const nextMatches = (matchingRequestsQueue || []).filter(r => {
+        const rId = (r.requestId || r.id || '').toString().trim();
+        const rCustNum = (r.customerNumber || r.customerId || '').toString().trim();
+        const rName = (r.customerName || r.name || '').toString().trim();
+        const rMob = (r.mobile || '').toString().replace(/\D/g, '');
+
+        if (reqId && rId && rId.toLowerCase() === reqId.toLowerCase()) return false;
+        if (custNum && rCustNum && rCustNum.toLowerCase() === custNum.toLowerCase()) return false;
+        if (mobile && rMob && mobile.length >= 7 && rMob === mobile) return false;
+        if (custName && custName.toLowerCase() !== 'customer' && rName && rName.toLowerCase() === custName.toLowerCase()) return false;
+        return true;
+      });
       if (setMatchingRequestsQueue) {
-        setMatchingRequestsQueue(prev => {
-          nextMatches = (prev || []).filter(r => {
-            const rId = (r.requestId || r.id || '').toString().trim();
-            const rCustNum = (r.customerNumber || r.customerId || '').toString().trim();
-            const rName = (r.customerName || r.name || '').toString().trim();
-            const rMob = (r.mobile || '').toString().replace(/\D/g, '');
-
-            if (reqId && rId && rId.toLowerCase() === reqId.toLowerCase()) return false;
-            if (custNum && rCustNum && rCustNum.toLowerCase() === custNum.toLowerCase()) return false;
-            if (mobile && rMob && mobile.length >= 7 && rMob === mobile) return false;
-            if (custName && rName && rName.toLowerCase() === custName.toLowerCase()) return false;
-            return true;
-          });
-          return nextMatches;
-        });
+        setMatchingRequestsQueue(nextMatches);
       }
 
-      let nextCusts: any[] = [];
+      const nextCusts = (customers || []).filter(c => {
+        const cNum = (c.customer_number || c.customerNumber || c.customerId || c.id || '').toString().trim();
+        const cName = (c.name || c.full_name || '').toString().trim();
+        const cMob = (c.mobile || c.phone || '').toString().replace(/\D/g, '');
+
+        if (custNum && cNum && cNum.toLowerCase() === custNum.toLowerCase()) return false;
+        if (mobile && cMob && mobile.length >= 7 && cMob === mobile) return false;
+        if (custName && custName.toLowerCase() !== 'customer' && cName && cName.toLowerCase() === custName.toLowerCase()) return false;
+        return true;
+      });
       if (setCustomers) {
-        setCustomers(prev => {
-          nextCusts = (prev || []).filter(c => {
-            const cNum = (c.customer_number || c.customerNumber || c.customerId || c.id || '').toString().trim();
-            const cName = (c.name || c.full_name || '').toString().trim();
-            const cMob = (c.mobile || c.phone || '').toString().replace(/\D/g, '');
-
-            if (custNum && cNum && cNum.toLowerCase() === custNum.toLowerCase()) return false;
-            if (mobile && cMob && mobile.length >= 7 && cMob === mobile) return false;
-            if (custName && cName && cName.toLowerCase() === custName.toLowerCase()) return false;
-            return true;
-          });
-          return nextCusts;
-        });
+        setCustomers(nextCusts);
       }
 
-      let nextLeads: any[] = [];
-      if (setLeadsList) {
-        setLeadsList(prev => {
-          nextLeads = (prev || []).filter(l => {
-            const lNum = (l.customer_number || l.lead_number || l.id || '').toString().trim();
-            const lName = (l.customer_name || l.name || '').toString().trim();
-            const lMob = (l.mobile || '').toString().replace(/\D/g, '');
+      const nextLeads = (leadsList || []).filter(l => {
+        const lNum = (l.customer_number || l.lead_number || l.id || '').toString().trim();
+        const lName = (l.customer_name || l.name || '').toString().trim();
+        const lMob = (l.mobile || '').toString().replace(/\D/g, '');
 
-            if (custNum && lNum && lNum.toLowerCase() === custNum.toLowerCase()) return false;
-            if (mobile && lMob && mobile.length >= 7 && lMob === mobile) return false;
-            if (custName && lName && lName.toLowerCase() === custName.toLowerCase()) return false;
-            return true;
-          });
-          return nextLeads;
-        });
+        if (custNum && lNum && lNum.toLowerCase() === custNum.toLowerCase()) return false;
+        if (mobile && lMob && mobile.length >= 7 && lMob === mobile) return false;
+        if (custName && custName.toLowerCase() !== 'customer' && lName && lName.toLowerCase() === custName.toLowerCase()) return false;
+        return true;
+      });
+      if (setLeadsList) {
+        setLeadsList(nextLeads);
       }
 
       if (syncAllToMongoDB) {
@@ -1323,11 +1328,24 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
           };
         };
 
-        // Evaluate Dynamic Property Matching for Each Inbound Request against Inventory
+        // Evaluate Dynamic Property Matching for Each Inbound Request against Inventory (module-level cache survives tab switches)
+        const evalDataSig = `${availableInventory.length}|${(customers || []).length}|${activeIndividualCostSheets.length}|${(costSheetShares || []).length}|${(scheduledVisits || []).length}|${(leadsList || []).length}|${(matchingRequestsQueue || []).length}`;
+        if (globalMatchEvalCache.sig !== evalDataSig) {
+          globalMatchEvalCache.sig = evalDataSig;
+          globalMatchEvalCache.map.clear();
+        }
         const evaluateRequestMatches = (req: any) => {
           if (!availableInventory.length || typeof calculatePropertyMatchScore !== 'function') {
             return { isMatched: false, matchCount: 0, topScore: 0 };
           }
+          // Skip heavy scoring for already-converted requests unless viewing ALL in vault
+          const isConverted = Boolean(req?.costSheetId || req?.status === 'COST_SHEET_CREATED' || req?.status === 'CONVERTED_TO_VISIT');
+          if (isConverted && matchingVaultFilter !== 'ALL') {
+            return { isMatched: false, matchCount: 0, topScore: 0 };
+          }
+          const reqCacheKey = `${req?.requestId || req?.id || ''}|${req?.updatedAt || ''}|${req?.status || ''}|${req?.budget || ''}|${req?.budget_min || ''}|${req?.budget_max || ''}|${req?.preferredArea || ''}|${req?.configuration || ''}|${req?.radiusKm ?? req?.radius_km ?? ''}`;
+          const cached = globalMatchEvalCache.map.get(reqCacheKey);
+          if (cached) return cached;
 
           const custContext = buildCustomerMatchContext(req, false);
           const usedProps = getCustomerUsedPropertyCodes(
@@ -1356,7 +1374,9 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
               }
             } catch (e) {}
           }
-          return { isMatched: count > 0, matchCount: count, topScore };
+          const result = { isMatched: count > 0, matchCount: count, topScore };
+          globalMatchEvalCache.map.set(reqCacheKey, result);
+          return result;
         };
 
         const allMatchingRequestsEnriched = allMatchingRequests.map(req => {
@@ -2228,6 +2248,46 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        if (selectedPropertyIds.length === 0) {
+                          alert('⚠️ Please select at least one property using the checkboxes to create individual Cost Sheets.');
+                          return;
+                        }
+                        if (selectedPropertyIds.length === 1) {
+                          const targetCodeUpper = String(selectedPropertyIds[0] || '').trim().toUpperCase();
+                          const singleProp = properties.find(p =>
+                            String(p.property_code || '').trim().toUpperCase() === targetCodeUpper ||
+                            String(p.id || '').trim().toUpperCase() === targetCodeUpper
+                          );
+                          if (singleProp) {
+                            handleRowLevelCreateCostSheet(singleProp);
+                          } else {
+                            handleBulkCreateCostSheets();
+                          }
+                        } else {
+                          handleBulkCreateCostSheets();
+                        }
+                      }}
+                      style={{
+                        background: 'linear-gradient(135deg, #fbbf24 0%, #d97706 100%)',
+                        color: '#0f172a',
+                        border: 'none',
+                        padding: windowWidth <= 640 ? '6px 12px' : '6px 14px',
+                        borderRadius: '8px',
+                        fontWeight: '900',
+                        fontSize: windowWidth <= 640 ? '0.74rem' : '0.78rem',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        boxShadow: '0 4px 12px rgba(251, 191, 36, 0.35)',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      📄 CREATE INDIVIDUAL COST SHEETS ({selectedPropertyIds.length} SELECTED) & SEND TO SHARING
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         setSelectedMatchingId('');
                         setPropertySearchQuery('');
                       }}
@@ -3036,10 +3096,27 @@ const matchedPropsList = evaluatedPropsList
                 );
               };
 
+              const { startIndex: mpStart, endIndex: mpEnd } = getPaginationSlice(matchedPropsList.length, matchedPropPageSize, matchedPropCurrentPage);
+              const paginatedMatchedPropsList = matchedPropsList.slice(mpStart, mpEnd);
+
               if (matchedPropViewMode === 'cards') {
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                    {matchedPropsList.map((p) => {
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                      <span style={{ fontSize: '0.78rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8' }}>
+                        Showing {matchedPropsList.length === 0 ? 0 : mpStart + 1}–{mpEnd} of {matchedPropsList.length} Matched Properties
+                      </span>
+                      <PaginationControls
+                        totalItems={matchedPropsList.length}
+                        pageSize={matchedPropPageSize}
+                        onPageSizeChange={setMatchedPropPageSize}
+                        currentPage={matchedPropCurrentPage}
+                        onPageChange={setMatchedPropCurrentPage}
+                        isLight={isLight}
+                        pageSizeOptions={[10, 20, 30, 40, 60]}
+                      />
+                    </div>
+                    {paginatedMatchedPropsList.map((p) => {
                       const pct = p.matchTotal;
                       const pCodeUpper = String(p.property_code || '').trim().toUpperCase();
                       const isChecked = selectedCodesUpperSet.has(pCodeUpper);
@@ -3239,6 +3316,20 @@ const matchedPropsList = evaluatedPropsList
 
               return (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                    <span style={{ fontSize: '0.78rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8' }}>
+                      Showing {matchedPropsList.length === 0 ? 0 : mpStart + 1}–{mpEnd} of {matchedPropsList.length} Matched Properties
+                    </span>
+                    <PaginationControls
+                      totalItems={matchedPropsList.length}
+                      pageSize={matchedPropPageSize}
+                      onPageSizeChange={setMatchedPropPageSize}
+                      currentPage={matchedPropCurrentPage}
+                      onPageChange={setMatchedPropCurrentPage}
+                      isLight={isLight}
+                      pageSizeOptions={[10, 20, 30, 40, 60]}
+                    />
+                  </div>
                   <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
                     <table style={{ width: '100%', minWidth: '950px', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
                     <thead>
@@ -3254,7 +3345,7 @@ const matchedPropsList = evaluatedPropsList
                       </tr>
                     </thead>
                     <tbody>
-                      {matchedPropsList.map((p) => {
+                      {paginatedMatchedPropsList.map((p) => {
                         const pct = p.matchTotal;
                         const pCodeUpper = String(p.property_code || '').trim().toUpperCase();
                         const isChecked = selectedCodesUpperSet.has(pCodeUpper);
@@ -3525,50 +3616,6 @@ const matchedPropsList = evaluatedPropsList
               )}
             </div>
 
-            {/* SELECTION ACTION BUTTON - ONE PROPERTY = ONE COST SHEET */}
-            <div style={{ borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: windowWidth <= 1024 ? '10px' : '12px', display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center' }}>
-              <button 
-                onClick={() => {
-                  if (selectedPropertyIds.length === 0) {
-                    alert('⚠️ Please select at least one property using the checkboxes to create individual Cost Sheets.');
-                    return;
-                  }
-                  if (selectedPropertyIds.length === 1) {
-                    const targetCodeUpper = String(selectedPropertyIds[0] || '').trim().toUpperCase();
-                    const singleProp = properties.find(p =>
-                      String(p.property_code || '').trim().toUpperCase() === targetCodeUpper ||
-                      String(p.id || '').trim().toUpperCase() === targetCodeUpper
-                    );
-                    if (singleProp) {
-                      handleRowLevelCreateCostSheet(singleProp);
-                    } else {
-                      handleBulkCreateCostSheets();
-                    }
-                  } else {
-                    handleBulkCreateCostSheets();
-                  }
-                }} 
-                style={{ 
-                  width: windowWidth <= 1024 ? '100%' : 'auto', 
-                  justifyContent: 'center', 
-                  background: 'linear-gradient(135deg, #fbbf24 0%, #d97706 100%)', 
-                  color: '#0f172a', 
-                  border: 'none', 
-                  padding: windowWidth <= 640 ? '10px 14px' : windowWidth <= 1024 ? '11px 18px' : '12px 24px', 
-                  borderRadius: '10px', 
-                  fontWeight: '900', 
-                  fontSize: windowWidth <= 640 ? '0.78rem' : windowWidth <= 1024 ? '0.84rem' : '0.9rem', 
-                  cursor: 'pointer', 
-                  display: 'flex', 
-                  alignItems: 'center', 
-                  gap: '8px', 
-                  boxShadow: '0 4px 14px rgba(251, 191, 36, 0.4)',
-                  textAlign: 'center'
-                }}
-              >
-                📄 CREATE INDIVIDUAL COST SHEETS ({selectedPropertyIds.length} SELECTED) & SEND TO SHARING
-              </button>
-            </div>
           </div>
           </>
         )}
@@ -3802,4 +3849,1348 @@ const matchedPropsList = evaluatedPropsList
       )}
     </div>
   );
+};
+
+// ============================================================================
+// SHIFT TO MATCHING MODAL & MATCHING ENGINE HOOK/HELPERS
+// ============================================================================
+export function ShiftToMatchingModal({
+  isLight = false,
+  modalData,
+  onClose,
+  onConfirm
+}: {
+  isLight?: boolean;
+  modalData: any;
+  onClose: () => void;
+  onConfirm: (modalData: any, note: string) => void;
+}) {
+  const item = modalData?.item || {};
+  const custName = modalData?.customerName || item.customerName || item.customerSnapshot?.customerName || 'Valued Customer';
+  const custNum = modalData?.customerNumber || item.customerNumber || item.customerId || item.customerSnapshot?.customerNumber || '';
+  const custMobile = modalData?.mobile || item.mobile || item.customerSnapshot?.mobile || 'N/A';
+  const cleanMob = custMobile.replace(/\D/g, '');
+  const matchId = modalData?.matchId || item.matchId || item.matchingId || item.parentMatchingId || (cleanMob ? `SRM-MAT-2026-${cleanMob.slice(-6)}` : 'SRM-MAT-2026-988588');
+  const propTitle = modalData?.propertyTitle || item.propertyTitle || item.propertySnapshot?.propertyTitle || 'Current Property Matches';
+
+  const [note, setNote] = useState<string>(modalData?.note || '');
+  const [selectedTag, setSelectedTag] = useState<string>('');
+
+  const reasonTags = [
+    '💰 Over Budget - Need Cheaper Options',
+    '📍 Location Preference Changed',
+    '📐 Configuration Mismatch (Needs 2BHK/3BHK)',
+    '🚫 Disliked Visited Project',
+    '⏳ Possession Timeline Mismatch',
+    '🔍 Comparing Other Builder Inventory'
+  ];
+
+  const handleSelectTag = (tag: string) => {
+    setSelectedTag(tag);
+    if (!note) {
+      setNote(tag);
+    } else if (!note.includes(tag)) {
+      setNote(prev => `${prev}\n• ${tag}`);
+    }
+  };
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0, 0, 0, 0.82)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2500, padding: '16px' }}>
+      <div style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', border: '2px solid #0284c7', width: '96vw', maxWidth: '640px', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', boxShadow: '0 25px 50px -12px rgba(2, 132, 199, 0.4)', maxHeight: '92vh', overflowY: 'auto' }}>
+        
+        {/* HEADER */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #334155', paddingBottom: '14px' }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span style={{ background: '#0284c7', color: '#ffffff', padding: '3px 10px', borderRadius: '6px', fontSize: '0.78rem', fontWeight: '900', fontFamily: 'monospace' }}>
+                MATCH ID: {matchId}
+              </span>
+              <span style={{ background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', border: '1px solid #38bdf8', padding: '2px 8px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: '900' }}>
+                STATUS ➔ PENDING
+              </span>
+            </div>
+            <h3 style={{ fontSize: '1.25rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: '8px 0 2px 0', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span>⚡</span>
+              <span>SHIFT TO MATCHING MANAGEMENT</span>
+            </h3>
+            <p style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', margin: 0 }}>
+              Queue customer back to Smart AI Matching Engine to explore & recommend other properties.
+            </p>
+          </div>
+          <button 
+            onClick={onClose}
+            style={{ background: 'transparent', border: 'none', color: isLight ? '#64748b' : '#94a3b8', cursor: 'pointer', padding: '4px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+            title="Close"
+          >
+            <X size={22} />
+          </button>
+        </div>
+
+        {/* CUSTOMER & SOURCE IDENTITY SUMMARY */}
+        <div style={{ background: isLight ? '#f8fafc' : '#1e293b', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '12px', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.82rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '8px', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #334155', paddingBottom: '8px' }}>
+            <div>
+              <span style={{ color: '#0284c7', fontWeight: '900', fontSize: '0.74rem' }}>CUSTOMER DETAILS</span>
+              <div style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '900', fontSize: '1rem', marginTop: '1px' }}>{custName}</div>
+              <div style={{ color: '#22c55e', fontWeight: '800', fontFamily: 'monospace', fontSize: '0.78rem', marginTop: '2px' }}>
+                📞 {custMobile} • ID: {custNum}
+              </div>
+            </div>
+            <div style={{ textAlign: 'right' }}>
+              <span style={{ color: '#d97706', fontWeight: '900', fontSize: '0.74rem' }}>CURRENT RECORD</span>
+              <div style={{ color: isLight ? '#334155' : '#cbd5e1', fontWeight: '800', fontSize: '0.82rem', marginTop: '2px' }}>
+                {propTitle}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ fontSize: '0.75rem', color: isLight ? '#475569' : '#94a3b8', display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
+            <span>ℹ️</span>
+            <span>Customer requirement profile will be reactivated in the pending matching workspace.</span>
+          </div>
+        </div>
+
+        {/* HANDOFF REASON & NOTES */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <label style={{ fontSize: '0.82rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>
+              📝 Reason for Shift / Handoff Note:
+            </label>
+            <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>Optional but recommended</span>
+          </div>
+
+          {/* QUICK REASON TAG PILLS */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+            {reasonTags.map((tag, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => handleSelectTag(tag)}
+                style={{
+                  background: selectedTag === tag ? '#0284c7' : (isLight ? '#e2e8f0' : '#1e293b'),
+                  color: selectedTag === tag ? '#ffffff' : (isLight ? '#334155' : '#cbd5e1'),
+                  border: isLight ? '1px solid #cbd5e1' : '1px solid #475569',
+                  padding: '4px 9px',
+                  borderRadius: '6px',
+                  fontSize: '0.72rem',
+                  fontWeight: '800',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                {tag}
+              </button>
+            ))}
+          </div>
+
+          <textarea
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Type reason or special requirements for Matching Management (e.g. Customer budget is capped at ₹30 Lakhs, needs 2BHK in Barasat or Madhyamgram)..."
+            rows={3}
+            style={{
+              width: '100%',
+              boxSizing: 'border-box',
+              background: isLight ? '#f8fafc' : '#1e293b',
+              color: isLight ? '#0f172a' : '#ffffff',
+              border: isLight ? '1px solid #cbd5e1' : '1px solid #475569',
+              borderRadius: '8px',
+              padding: '10px 12px',
+              fontSize: '0.82rem',
+              outline: 'none',
+              resize: 'vertical'
+            }}
+          />
+        </div>
+
+        {/* WORKSPACE REDIRECTION EXPLANATION BANNER */}
+        <div style={{ background: 'rgba(2, 132, 199, 0.08)', border: '1px solid rgba(2, 132, 199, 0.3)', borderRadius: '8px', padding: '10px 12px', fontSize: '0.76rem', color: isLight ? '#0369a1' : '#38bdf8', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span style={{ fontSize: '1rem' }}>🚀</span>
+          <div>
+            Clicking <strong>"Confirm & Shift to Matching"</strong> will queue this customer as <strong>PENDING</strong> in Matching Management and immediately switch your active view to the Smart AI Property Matcher.
+          </div>
+        </div>
+
+        {/* ACTION BUTTONS */}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', borderTop: isLight ? '1px solid #e2e8f0' : '1px solid #334155', paddingTop: '14px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={onClose}
+            style={{ background: isLight ? '#e2e8f0' : '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '9px 18px', borderRadius: '8px', fontWeight: '800', fontSize: '0.82rem', cursor: 'pointer' }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => onConfirm(modalData, note)}
+            style={{
+              background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
+              color: '#ffffff',
+              border: '1px solid #38bdf8',
+              padding: '9px 22px',
+              borderRadius: '8px',
+              fontWeight: '900',
+              fontSize: '0.84rem',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              boxShadow: '0 4px 12px rgba(2, 132, 199, 0.35)'
+            }}
+          >
+            <span>⚡</span>
+            <span>Confirm & Shift to Matching</span>
+          </button>
+        </div>
+
+      </div>
+    </div>
+  );
+}
+
+const normalizeBudgetUnitLocal = (unit?: string, fallback: 'Lakhs (L)' | 'Crore (Cr)' = 'Lakhs (L)'): 'Lakhs (L)' | 'Crore (Cr)' => {
+  const u = String(unit || '').toLowerCase();
+  if (u.includes('cr') || u.includes('crore')) return 'Crore (Cr)';
+  if (u.includes('lakh') || u.includes('(l)')) return 'Lakhs (L)';
+  return fallback;
+};
+
+const UMBRELLA_LOC_TOKENS = new Set([
+  'kolkata', 'greater kolkata', 'west bengal', 'bengal', 'india',
+  'north 24 parganas', 'south 24 parganas', 'radius', 'hub', 'city'
+]);
+
+const LOCALITY_COORDS: Record<string, { lat: number; lng: number }> = {
+  'barasat': { lat: 22.7248, lng: 88.4789 },
+  'champadali': { lat: 22.7241, lng: 88.4810 },
+  'dakbangla': { lat: 22.7190, lng: 88.4770 },
+  'dakbanglow': { lat: 22.7190, lng: 88.4770 },
+  'colony': { lat: 22.7250, lng: 88.4750 },
+  'hela battala': { lat: 22.7260, lng: 88.4840 },
+  'madhyamgram': { lat: 22.6980, lng: 88.4637 },
+  'hridaypur': { lat: 22.7077, lng: 88.4744 },
+  'banamalipur': { lat: 22.7210, lng: 88.4880 },
+  'new barrackpore': { lat: 22.6899, lng: 88.4496 },
+  'barrackpore': { lat: 22.7674, lng: 88.3883 },
+  'sodepur': { lat: 22.6983, lng: 88.3895 },
+  'panihati': { lat: 22.6902, lng: 88.4026 },
+  'agarpara': { lat: 22.6833, lng: 88.3847 },
+  'khardaha': { lat: 22.7243, lng: 88.3782 },
+  'belgharia': { lat: 22.6606, lng: 88.3849 },
+  'dunlop': { lat: 22.6518, lng: 88.3765 },
+  'birati': { lat: 22.6584, lng: 88.4267 },
+  'nimta': { lat: 22.6660, lng: 88.4140 },
+  'durganagar': { lat: 22.6462, lng: 88.4272 },
+  'dum dum': { lat: 22.6290, lng: 88.4190 },
+  'rajarhat': { lat: 22.6109, lng: 88.5015 },
+  'new town': { lat: 22.5867, lng: 88.4752 },
+  'salt lake': { lat: 22.5867, lng: 88.4171 },
+  'kestopur': { lat: 22.5966, lng: 88.4317 },
+  'teghoria': { lat: 22.6213, lng: 88.4375 },
+  'lake town': { lat: 22.6054, lng: 88.4038 },
+  'ultadanga': { lat: 22.5936, lng: 88.3879 },
+  'garia': { lat: 22.4660, lng: 88.3928 },
+  'tollygunge': { lat: 22.4989, lng: 88.3454 },
+  'behala': { lat: 22.4981, lng: 88.3106 },
+  'jadavpur': { lat: 22.4955, lng: 88.3709 },
+  'sonarpur': { lat: 22.4398, lng: 88.4240 },
+  'narendrapur': { lat: 22.4416, lng: 88.4017 },
+  'howrah': { lat: 22.5958, lng: 88.2636 },
+  'dankuni': { lat: 22.6777, lng: 88.2943 },
+  'habra': { lat: 22.8427, lng: 88.6531 },
+  'kolkata': { lat: 22.5726, lng: 88.3639 },
+  'madhapur': { lat: 17.4483, lng: 78.3915 },
+  'gachibowli': { lat: 17.4401, lng: 78.3489 },
+  'hitec city': { lat: 17.4435, lng: 78.3772 },
+  'kondapur': { lat: 17.4622, lng: 78.3568 },
+  'jubilee hills': { lat: 17.4326, lng: 78.4071 },
+  'banjara hills': { lat: 17.4156, lng: 78.4347 },
+  'kokapet': { lat: 17.3886, lng: 78.3324 },
+  'financial district': { lat: 17.4126, lng: 78.3422 },
+  'tellapur': { lat: 17.4561, lng: 78.2932 }
+};
+
+const LOCALITY_COORD_ENTRIES = Object.entries(LOCALITY_COORDS);
+
+export const calculatePropertyMatchScore = (customer: any, property: any) => {
+    let breakdown = {
+      bud: 0,                 // 1. Min-Max Budget Range (20%)
+      loc: 0,                 // 2. Location & Locality Hub (20%)
+      bhk: 0,                 // 3. BHK Configuration (15%)
+      sqft: 0,                // 4. Square Feet Area (10%)
+      possession_facing: 0,   // 5. Possession & Vastu Facing (10%)
+      floor_pref: 0,          // 6. Floor Preference (5%)
+      type: 0,                // 7. Property Category Type (5%)
+      condition: 0,           // 8. Property Condition & Furnishing (5%)
+      parking: 0              // 9. Parking Requirement (10%)
+    };
+    let isStrictMatch = true;
+    const mismatchReasons: string[] = [];
+
+    const parseSingleValToLakhs = (valStr: any): number => {
+      if (valStr === undefined || valStr === null || valStr === '') return 0;
+      if (typeof valStr === 'number') {
+        if (valStr >= 100000) return valStr / 100000;
+        return valStr;
+      }
+      const s = String(valStr).trim().toLowerCase();
+      if (!s) return 0;
+      
+      const cleanNum = parseFloat(s.replace(/[^0-9.]/g, ''));
+      if (isNaN(cleanNum) || cleanNum <= 0) return 0;
+
+      if (s.includes('crore') || s.includes('cr')) {
+        return cleanNum * 100;
+      }
+      if (cleanNum >= 100000) {
+        return cleanNum / 100000;
+      }
+      return cleanNum;
+    };
+
+    const parseBudgetRangeInLakhs = (customerObj: any): { min: number; max: number } => {
+      const parseWithUnit = (val: any, unit?: string): number => {
+        const s = String(val ?? '').toLowerCase();
+        if (s.includes('crore') || s.includes('cr')) return parseSingleValToLakhs(val);
+        const base = parseSingleValToLakhs(val);
+        if (base > 0 && base < 1000 && normalizeBudgetUnitLocal(unit) === 'Crore (Cr)') {
+          return base * 100;
+        }
+        return base;
+      };
+      let minBud = parseWithUnit(customerObj?.budget_min, customerObj?.budget_min_unit || customerObj?.budget_unit);
+      let maxBud = parseWithUnit(customerObj?.budget_max, customerObj?.budget_max_unit || customerObj?.budget_unit);
+
+      if (minBud > 0 && maxBud > 0 && minBud <= maxBud) {
+        return { min: minBud, max: maxBud };
+      }
+
+      const bStr = customerObj?.budget ? String(customerObj.budget).trim() : '';
+      if (!bStr) return { min: 0, max: 99999 };
+
+      const parts = bStr.split(/[-–—]|(?:\s+to\s+)|(?:\s*\/\s*)/i).map(s => s.trim()).filter(Boolean);
+
+      if (parts.length >= 2) {
+        let p1 = parseSingleValToLakhs(parts[0]);
+        let p2 = parseSingleValToLakhs(parts[1]);
+
+        const part2Raw = parts[1].toLowerCase();
+        if ((part2Raw.includes('crore') || part2Raw.includes('cr')) && p1 > 0 && p1 < 10) {
+          p1 = p1 * 100;
+        }
+
+        minBud = Math.min(p1, p2);
+        maxBud = Math.max(p1, p2);
+      } else if (parts.length === 1) {
+        const p1 = parseSingleValToLakhs(parts[0]);
+        if (p1 > 0) {
+          minBud = p1 * 0.7;
+          maxBud = p1 * 1.3;
+        }
+      }
+
+      return { min: minBud || 0, max: maxBud || 99999 };
+    };
+
+    // --- 1. BUDGET CHECK (20%) ---
+    const totalBaseWithOthersStr = computeTotalBaseWithOtherCharges(property);
+    const totalBaseRawNum = parseFloat(String(totalBaseWithOthersStr || '').replace(/[^0-9.]/g, '')) || 0;
+    const propPriceLakhs = parseSingleValToLakhs(
+      totalBaseWithOthersStr && totalBaseWithOthersStr !== '₹0' && totalBaseRawNum >= 1000
+        ? totalBaseWithOthersStr
+        : (property?.total_base_with_others || property?.total_base_price_with_other_charges || property?.final_price || property?.base_price || property?.AskingPrice || property?.price || '')
+    );
+    const { min: minBud, max: maxBud } = parseBudgetRangeInLakhs(customer);
+
+    if (propPriceLakhs > 0) {
+      if (minBud > 0 || maxBud < 99999) {
+        let flexPct = 0.05;
+        const flexStr = (customer?.budget_flexibility || '').toLowerCase();
+        if (flexStr.includes('strict') || flexStr.includes('0%')) flexPct = 0.00;
+        else if (flexStr.includes('5%')) flexPct = 0.05;
+        else if (flexStr.includes('10%')) flexPct = 0.10;
+        else if (flexStr.includes('15%')) flexPct = 0.15;
+        else if (flexStr.includes('open') || flexStr.includes('no limit')) flexPct = 0.50;
+
+        const effectiveMin = minBud > 0 ? minBud * (1 - flexPct) : 0;
+        const effectiveMax = maxBud < 99999 ? maxBud * (1 + flexPct) : 99999;
+
+        if (propPriceLakhs >= minBud && propPriceLakhs <= maxBud) {
+          breakdown.bud = 20;
+        } else if (flexPct > 0 && propPriceLakhs >= effectiveMin && propPriceLakhs <= effectiveMax) {
+          breakdown.bud = 14;
+        } else {
+          breakdown.bud = 0;
+          isStrictMatch = false;
+          mismatchReasons.push(`Budget Mismatch: Property ₹${propPriceLakhs.toFixed(2)}L outside ₹${minBud}L–₹${maxBud}L`);
+        }
+      } else {
+        breakdown.bud = 20;
+      }
+    } else {
+      breakdown.bud = 0;
+      isStrictMatch = false;
+      mismatchReasons.push('Budget Mismatch: Property price unavailable');
+    }
+
+    // --- 2. LOCATION CHECK & RADIUS (20%) ---
+    const normalizeLoc = (val: string) =>
+      String(val || '')
+        .toLowerCase()
+        .replace(/barrackpur/g, 'barrackpore')
+        .replace(/madhamgram/g, 'madhyamgram')
+        .replace(/ch?amp?adali|chapadali/g, 'champadali')
+        .replace(/dumdum/g, 'dum dum')
+        .replace(/bidhan\s*nagar|salt\s*lake/g, 'salt lake')
+        .replace(/rajarhat\s*new\s*town/g, 'new town')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const calcHaversineKm = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+      const R = 6371;
+      const dLat = (lat2 - lat1) * Math.PI / 180;
+      const dLng = (lng2 - lng1) * Math.PI / 180;
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+        Math.sin(dLng / 2) * Math.sin(dLng / 2);
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    };
+
+    const resolveTextCoords = (text: string): { lat: number; lng: number } | null => {
+      const norm = normalizeLoc(text);
+      if (!norm) return null;
+      for (const [key, coords] of LOCALITY_COORD_ENTRIES) {
+        if (key !== 'kolkata' && norm.includes(key)) return coords;
+      }
+      if (norm.includes('kolkata')) return LOCALITY_COORDS['kolkata'];
+      return null;
+    };
+
+    const extractLocTokens = (raw: string): string[] => {
+      const tokens = String(raw || '')
+        .split(/[\/,–—|]\s*|\s+to\s+/)
+        .map(s => normalizeLoc(s.replace(/\(.*?\)/g, '')))
+        .filter(s => s.length >= 2 && s !== 'radius:');
+      const specific = tokens.filter(t => !UMBRELLA_LOC_TOKENS.has(t));
+      return specific.length > 0 ? specific : tokens;
+    };
+
+    const primaryLocRaw = customer?.preferredArea || customer?.preferred_location || customer?.locality || '';
+    const secondaryLocRaw = [customer?.secondary_areas, customer?.secondaryAreas].filter(Boolean).join(', ');
+    const primaryTokens = extractLocTokens(primaryLocRaw);
+    const secondaryTokens = extractLocTokens(secondaryLocRaw).filter(t => !primaryTokens.includes(t));
+
+    // Extract customer radius in KM (supports numeric radiusKm / radius_km or "(Radius: X KM)" inside preferred string)
+    const inlineRadiusMatch = String(primaryLocRaw || '').match(/radius\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:km)?/i);
+    const parsedRadius = Number(customer?.radiusKm ?? customer?.radius_km ?? (inlineRadiusMatch ? inlineRadiusMatch[1] : NaN));
+    const radiusKm = Number.isFinite(parsedRadius) && parsedRadius > 0 ? parsedRadius : 2;
+
+    const propLocClean = normalizeLoc(String(property?.locality || '').replace(/greater kolkata/gi, ''));
+    const propAddrClean = normalizeLoc(String(property?.full_address || property?.address || '').replace(/greater kolkata/gi, ''));
+    const propSearchClean = normalizeLoc(String(property?.resolvedSearchText || ''));
+    const propTitleClean = normalizeLoc(String(property?.title || ''));
+    const combinedPropLoc = [propLocClean, propAddrClean, propSearchClean, propTitleClean].filter(Boolean).join(' ');
+
+    // Check explicit GPS coordinates on property vs customer preferred hub
+    const rawLat = Number(property?.latitude ?? property?.lat);
+    const rawLng = Number(property?.longitude ?? property?.lng ?? property?.lon);
+    const hasRealPropCoords = Number.isFinite(rawLat) && Number.isFinite(rawLng) && Math.abs(rawLat) > 1 && Math.abs(rawLng) > 1;
+    const propCenter = hasRealPropCoords
+      ? { lat: rawLat, lng: rawLng }
+      : resolveTextCoords([propLocClean, propAddrClean, propSearchClean].filter(Boolean).join(' '));
+
+    const resolveTokenCenter = (tokens: string[]): { lat: number; lng: number } | null => {
+      for (const tok of tokens) {
+        const c = resolveTextCoords(tok);
+        if (c) return c;
+      }
+      return resolveTextCoords(tokens.join(' '));
+    };
+
+    const primaryCenter = resolveTokenCenter(primaryTokens);
+    const secondaryCenter = resolveTokenCenter(secondaryTokens);
+
+    if (primaryTokens.length > 0 || secondaryTokens.length > 0) {
+      const tokenMatchesProp = (tok: string) =>
+        combinedPropLoc.includes(tok) ||
+        (propLocClean.length >= 3 && !UMBRELLA_LOC_TOKENS.has(propLocClean) && tok.includes(propLocClean));
+
+      const textMatchesPrimary = primaryTokens.some(tokenMatchesProp);
+      const textMatchesSecondary = secondaryTokens.some(tokenMatchesProp);
+
+      const primaryDistKm = (primaryCenter && propCenter)
+        ? calcHaversineKm(primaryCenter.lat, primaryCenter.lng, propCenter.lat, propCenter.lng)
+        : null;
+      const secondaryDistKm = (secondaryCenter && propCenter)
+        ? calcHaversineKm(secondaryCenter.lat, secondaryCenter.lng, propCenter.lat, propCenter.lng)
+        : null;
+
+      // Radius evaluation:
+      // 1) If property has explicit GPS coords and we know the target hub coords: enforce distKm <= radiusKm.
+      // 2) If property lacks explicit GPS coords: text match qualifies, or fallback hub-to-hub distance <= radiusKm qualifies.
+      const primaryRadiusOk = primaryDistKm !== null ? primaryDistKm <= radiusKm : false;
+      const secondaryRadiusOk = secondaryDistKm !== null ? secondaryDistKm <= radiusKm : false;
+
+      const matchesPrimary = hasRealPropCoords && primaryCenter
+        ? primaryRadiusOk
+        : (textMatchesPrimary || primaryRadiusOk);
+      const matchesSecondary = hasRealPropCoords && secondaryCenter
+        ? secondaryRadiusOk
+        : (textMatchesSecondary || secondaryRadiusOk);
+
+      if (matchesPrimary) {
+        breakdown.loc = 20;
+      } else if (matchesSecondary) {
+        breakdown.loc = 14;
+      } else {
+        breakdown.loc = 0;
+        isStrictMatch = false;
+        if (hasRealPropCoords && primaryCenter && primaryDistKm !== null && textMatchesPrimary) {
+          mismatchReasons.push(`Outside ${radiusKm} KM Radius (${primaryDistKm.toFixed(1)} KM from ${primaryTokens.join(', ')})`);
+        } else if (hasRealPropCoords && primaryCenter && primaryDistKm !== null) {
+          mismatchReasons.push(`Location & Radius Mismatch: ${primaryDistKm.toFixed(1)} KM away (Max ${radiusKm} KM from ${primaryTokens.join(', ')})`);
+        } else {
+          mismatchReasons.push(`Location Mismatch: Requested ${primaryTokens.join(', ') || secondaryTokens.join(', ')}, Property is ${property?.locality || property?.full_address || 'Unknown'}`);
+        }
+      }
+    } else {
+      breakdown.loc = 20;
+    }
+
+    // --- 3. BHK CONFIGURATION CHECK (15%) ---
+    let isBhkMatch = true;
+    const custBhkStr = (customer?.configuration || customer?.bhk || '').toUpperCase().replace(/\s+/g, '');
+    const propBhkStr = (property?.configuration || property?.bhk || '').toUpperCase().replace(/\s+/g, '');
+    const isAnyBhk = !custBhkStr || custBhkStr.includes('ANY') || custBhkStr.includes('ALL') || custBhkStr.includes('OPEN');
+
+    if (!isAnyBhk) {
+      if (propBhkStr.trim().length > 0) {
+        const requestedBhks = custBhkStr.split(/[\/,|]/).map((b: string) => b.trim()).filter(Boolean);
+
+        const matchesBhk = requestedBhks.some((reqBhk: string) => {
+          if (!reqBhk) return false;
+          const reqNum = reqBhk.match(/(\d+)/)?.[1];
+          const propNum = propBhkStr.match(/(\d+)/)?.[1];
+          if (reqNum && propNum) {
+            return reqNum === propNum && reqBhk.includes('RK') === propBhkStr.includes('RK');
+          }
+          return propBhkStr === reqBhk || propBhkStr.includes(reqBhk) || reqBhk.includes(propBhkStr);
+        });
+
+        if (matchesBhk) {
+          breakdown.bhk = 15;
+        } else {
+          breakdown.bhk = 0;
+          isStrictMatch = false;
+          isBhkMatch = false;
+          mismatchReasons.push(`BHK Mismatch: Customer requested ${custBhkStr}, Property is ${propBhkStr}`);
+        }
+      } else {
+        breakdown.bhk = 0;
+        isStrictMatch = false;
+        isBhkMatch = false;
+        mismatchReasons.push(`BHK Mismatch: Customer requested ${custBhkStr}, Property BHK not specified`);
+      }
+    } else {
+      breakdown.bhk = 15;
+    }
+
+    // --- 4. SQUARE FEET AREA MATCH (10%) ---
+    const parseAreaNum = (v: any): number => {
+      if (v === undefined || v === null || v === '') return 0;
+      const num = parseFloat(String(v).replace(/,/g, '').replace(/[^0-9.]/g, ''));
+      return isNaN(num) || num <= 0 ? 0 : num;
+    };
+    let reqMinArea = parseAreaNum(customer?.super_builtup_area_min || customer?.carpet_area_min);
+    let reqMaxArea = parseAreaNum(customer?.super_builtup_area_max || customer?.carpet_area_max);
+    if (reqMinArea === 0 && reqMaxArea === 0 && customer?.carpetArea) {
+      const areaParts = String(customer.carpetArea).split(/[-–—]|to/i).map(parseAreaNum).filter(n => n > 0);
+      if (areaParts.length >= 2) {
+        reqMinArea = Math.min(...areaParts);
+        reqMaxArea = Math.max(...areaParts);
+      } else if (areaParts.length === 1) {
+        reqMinArea = areaParts[0] * 0.85;
+        reqMaxArea = areaParts[0] * 1.15;
+      }
+    }
+    const propSuperArea = parseAreaNum(property?.super_builtup_area || property?.built_up_area_sqft || property?.area_sqft);
+    const propCarpetArea = parseAreaNum(property?.carpet_area);
+    const propArea = propSuperArea || propCarpetArea;
+
+    if (reqMinArea > 0 || reqMaxArea > 0) {
+      const low = reqMinArea > 0 ? reqMinArea : 0;
+      const high = reqMaxArea > 0 ? reqMaxArea : 999999;
+      if (propArea > 0) {
+        const inExactRange =
+          (propSuperArea > 0 && propSuperArea >= low && propSuperArea <= high) ||
+          (propCarpetArea > 0 && propCarpetArea >= low && propCarpetArea <= high);
+        const tolLow = low * 0.85;
+        const tolHigh = high < 999999 ? high * 1.15 : 999999;
+        const inTolRange =
+          (propSuperArea > 0 && propSuperArea >= tolLow && propSuperArea <= tolHigh) ||
+          (propCarpetArea > 0 && propCarpetArea >= tolLow && propCarpetArea <= tolHigh);
+
+        if (inExactRange) {
+          breakdown.sqft = 10;
+        } else if (inTolRange) {
+          breakdown.sqft = 6;
+        } else {
+          breakdown.sqft = 0;
+          isStrictMatch = false;
+          mismatchReasons.push(`Area Mismatch: Requested ${low}–${high} Sq.Ft, Property is ${propArea} Sq.Ft`);
+        }
+      } else {
+        breakdown.sqft = 5;
+      }
+    } else {
+      breakdown.sqft = 10;
+    }
+
+    // --- 5. POSSESSION & VASTU FACING MATCH (10% = 5% Possession + 5% Facing) ---
+    let possScore = 5;
+    const custPoss = String(customer?.possessionStatus || customer?.possession_status || '').toLowerCase().trim();
+    const propPoss = String(property?.possession_status || property?.possession || '').toLowerCase().trim();
+    if (custPoss && !custPoss.includes('any') && !custPoss.includes('all') && propPoss) {
+      const isCustReady = custPoss.includes('ready') || custPoss.includes('rtm') || custPoss.includes('immediate');
+      const isPropReady = propPoss.includes('ready') || propPoss.includes('rtm') || propPoss.includes('immediate');
+      const isCustUC = custPoss.includes('construction') || custPoss.includes('upcoming');
+      const isPropUC = propPoss.includes('construction') || propPoss.includes('upcoming');
+      if ((isCustReady && isPropReady) || (isCustUC && isPropUC) || custPoss === propPoss) {
+        possScore = 5;
+      } else {
+        possScore = 0;
+      }
+    }
+
+    let facingScore = 5;
+    const custFacing = String(customer?.facing || '').toLowerCase().replace(/facing/g, '').trim();
+    const propFacing = String(property?.facing || '').toLowerCase().replace(/facing/g, '').trim();
+    if (custFacing && !custFacing.includes('any') && !custFacing.includes('open') && propFacing) {
+      if (propFacing === custFacing || propFacing.includes(custFacing) || custFacing.includes(propFacing)) {
+        facingScore = 5;
+      } else {
+        const dirs = ['north', 'south', 'east', 'west'];
+        const sharedDir = dirs.some(d => custFacing.includes(d) && propFacing.includes(d));
+        facingScore = sharedDir ? 3 : 0;
+      }
+    }
+    breakdown.possession_facing = possScore + facingScore;
+
+    // --- 6. FLOOR PREFERENCE MATCH (5%) ---
+    const avoidedRaw = String(customer?.avoided_floors || customer?.non_preferred_floor || '').toLowerCase();
+    const preferredRaw = String(customer?.preferred_floors || customer?.floor_pref || '').toLowerCase();
+    const rawPropFloor = String(property?.floor_num ?? property?.floor_number ?? property?.unit_floor ?? property?.floor_no ?? property?.floor ?? '').trim().toLowerCase();
+    const totalFloorsStr = String(property?.total_floors || '').trim();
+    const maxFloorMatch = totalFloorsStr.match(/g\+(\d+)/i) || totalFloorsStr.match(/(\d+)/);
+    const maxFloorNum = maxFloorMatch ? parseInt(maxFloorMatch[1], 10) : null;
+    const propFloorNum = rawPropFloor === 'g' || rawPropFloor === 'ground' ? 0 : parseInt(rawPropFloor.replace(/[^\d-]/g, ''), 10);
+
+    if (avoidedRaw || preferredRaw) {
+      if (rawPropFloor) {
+        const isGround = rawPropFloor === 'g' || rawPropFloor === 'ground' || propFloorNum === 0;
+        const isBasement = rawPropFloor.includes('b') || (!isNaN(propFloorNum) && propFloorNum < 0);
+        const isTop = rawPropFloor.includes('top') || rawPropFloor.includes('penthouse') || (maxFloorNum !== null && !isNaN(propFloorNum) && propFloorNum >= maxFloorNum);
+
+        const hitsAvoided =
+          (avoidedRaw.includes('ground') && isGround) ||
+          (avoidedRaw.includes('basement') && isBasement) ||
+          ((avoidedRaw.includes('top') || avoidedRaw.includes('penthouse')) && isTop) ||
+          (!isNaN(propFloorNum) && propFloorNum > 0 && new RegExp(`\\b${propFloorNum}(?:st|nd|rd|th)?\\b`).test(avoidedRaw));
+
+        if (hitsAvoided) {
+          breakdown.floor_pref = 0;
+          isStrictMatch = false;
+          mismatchReasons.push(`Avoided Floor Mismatch: Unit is on floor "${rawPropFloor}"`);
+        } else if (preferredRaw) {
+          const hitsPref =
+            (preferredRaw.includes('ground') && isGround) ||
+            (preferredRaw.includes('top') && isTop) ||
+            (!isNaN(propFloorNum) && propFloorNum > 0 && new RegExp(`\\b${propFloorNum}(?:st|nd|rd|th)?\\b`).test(preferredRaw)) ||
+            (preferredRaw.includes('low') && !isNaN(propFloorNum) && propFloorNum >= 1 && propFloorNum <= 2) ||
+            (preferredRaw.includes('mid') && !isNaN(propFloorNum) && propFloorNum >= 2 && propFloorNum <= 4) ||
+            (preferredRaw.includes('high') && !isNaN(propFloorNum) && propFloorNum >= 4);
+          breakdown.floor_pref = hitsPref ? 5 : 2;
+        } else {
+          breakdown.floor_pref = 5;
+        }
+      } else {
+        breakdown.floor_pref = 3; // Floor number not recorded on unit
+      }
+    } else {
+      breakdown.floor_pref = 5;
+    }
+
+    // --- 7. PROPERTY CATEGORY TYPE MATCH (5%) ---
+    const normalizeCat = (v: string) => {
+      const s = String(v || '').toLowerCase();
+      if (s.includes('flat') || s.includes('apartment') || s.includes('semi complex')) return 'FLAT';
+      if (s.includes('villa') || s.includes('bungalow') || s.includes('house')) return 'VILLA';
+      if (s.includes('plot') || s.includes('land')) return 'PLOT';
+      if (s.includes('commercial') || s.includes('office') || s.includes('shop') || s.includes('warehouse')) return 'COMMERCIAL';
+      if (s.includes('duplex')) return 'DUPLEX';
+      if (s.includes('penthouse')) return 'PENTHOUSE';
+      if (s.includes('pg') || s.includes('co-living')) return 'PG';
+      return s.trim();
+    };
+    const rawCustType = Array.isArray(customer?.selected_property_types) && customer.selected_property_types.length > 0
+      ? customer.selected_property_types.join(', ')
+      : String(customer?.property_type || customer?.propertyType || '');
+    const custCats = rawCustType
+      .split(',')
+      .map((s: string) => normalizeCat(s))
+      .filter((s: string) => s && !s.includes('any'));
+    const propCat = normalizeCat(property?.property_type || property?.type || '');
+    if (custCats.length > 0 && propCat) {
+      if (custCats.includes(propCat)) {
+        breakdown.type = 5;
+      } else {
+        breakdown.type = 0;
+        isStrictMatch = false;
+        mismatchReasons.push(`Category Mismatch: Requested ${rawCustType}, Property is ${property?.property_type || property?.type}`);
+      }
+    } else {
+      breakdown.type = 5;
+    }
+
+    // --- 8. PROPERTY CONDITION & FURNISHING MATCH (5%) ---
+    const custCond = String(customer?.property_condition || customer?.condition || customer?.furnishing || '').toLowerCase().trim();
+    const propCond = String(property?.condition || property?.property_condition || property?.furnishing || '').toLowerCase().trim();
+    if (custCond && !custCond.includes('any')) {
+      if (propCond) {
+        breakdown.condition = (propCond.includes(custCond) || custCond.includes(propCond)) ? 5 : 0;
+      } else {
+        breakdown.condition = 3;
+      }
+    } else {
+      breakdown.condition = 5;
+    }
+
+    // --- 9. PARKING REQUIREMENT MATCH (10%) ---
+    const custParking = String(customer?.parking || customer?.parking_type || '').toLowerCase().trim();
+    if (!custParking || custParking.includes('not required') || custParking.includes('no parking') || custParking === 'none' || custParking.includes('any')) {
+      breakdown.parking = 10;
+    } else {
+      const covCap = Number(property?.total_covered_parking_capacity || 0);
+      const openCap = Number(property?.total_open_parking_capacity || 0);
+      const evCap = Number(property?.total_ev_parking_capacity || 0);
+      const parkPrice = Number(String(property?.parking_price || property?.car_parking_charge || 0).replace(/[^0-9.]/g, '')) || 0;
+      const parkStr = String(property?.car_parking || property?.parking || property?.parking_required || '').toLowerCase();
+
+      const explicitlyNoParking = parkStr === 'no' || parkStr.includes('not available') || parkStr.includes('none');
+      const hasAnyParking = !explicitlyNoParking && (
+        covCap > 0 || openCap > 0 || evCap > 0 || parkPrice > 0 ||
+        parkStr.includes('yes') || parkStr.includes('covered') || parkStr.includes('open') || parkStr.includes('ev') || parkStr.includes('available')
+      );
+
+      if (!hasAnyParking) {
+        breakdown.parking = 0;
+        isStrictMatch = false;
+        mismatchReasons.push(`Parking Mismatch: Customer requested ${customer?.parking || customer?.parking_type}, Property has no parking`);
+      } else if (custParking.includes('covered') && (covCap > 0 || parkStr.includes('covered'))) {
+        breakdown.parking = 10;
+      } else if (custParking.includes('ev') && (evCap > 0 || parkStr.includes('ev'))) {
+        breakdown.parking = 10;
+      } else if (custParking.includes('open') && (openCap > 0 || parkStr.includes('open'))) {
+        breakdown.parking = 10;
+      } else {
+        breakdown.parking = 7;
+      }
+    }
+
+    const total = Math.min(
+      100,
+      Math.round(
+        breakdown.bud +
+          breakdown.loc +
+          breakdown.bhk +
+          breakdown.sqft +
+          breakdown.possession_facing +
+          breakdown.floor_pref +
+          breakdown.type +
+          breakdown.condition +
+          breakdown.parking
+      )
+    );
+
+    return { 
+      total, 
+      breakdown, 
+      isStrictMatch,
+      isBhkMatch,
+      mismatchReasons
+    };
+  };
+
+export interface UseMatchingManagementDeps {
+  customers: any[];
+  setCustomers: React.Dispatch<React.SetStateAction<any[]>>;
+  selectedCust: any;
+  setSelectedCust: React.Dispatch<React.SetStateAction<any>>;
+  individualCostSheets: any[];
+  setIndividualCostSheets: React.Dispatch<React.SetStateAction<any[]>>;
+  costSheetShares: any[];
+  scheduledVisits: any[];
+  setScheduledVisits: React.Dispatch<React.SetStateAction<any[]>>;
+  setVisitPlans: React.Dispatch<React.SetStateAction<any[]>>;
+  recycledItems: any[];
+  generateNextCustomerCode: () => string;
+  syncAllToMongoDB: (overrideData?: any) => Promise<any>;
+  setSelectedPropertyIds: React.Dispatch<React.SetStateAction<string[]>>;
+  setPropertySearchQuery: React.Dispatch<React.SetStateAction<string>>;
+  searchQuery: string;
+  setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
+  setActiveTab: React.Dispatch<React.SetStateAction<string>>;
+  downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => void;
+}
+
+export const useMatchingManagement = (deps: UseMatchingManagementDeps) => {
+  const {
+    customers,
+    setCustomers,
+    selectedCust,
+    setSelectedCust,
+    individualCostSheets,
+    setIndividualCostSheets,
+    costSheetShares,
+    scheduledVisits,
+    setScheduledVisits,
+    setVisitPlans,
+    recycledItems,
+    generateNextCustomerCode,
+    syncAllToMongoDB,
+    setSelectedPropertyIds,
+    setPropertySearchQuery,
+    searchQuery,
+    setSearchQuery,
+    setActiveTab,
+    downloadFormattedCSV
+  } = deps;
+
+  const [activeMatchingSubTab, setActiveMatchingSubTab] = useState<string>('ai_matching_engine');
+  const [matchingVaultFilter, setMatchingVaultFilter] = useState<string>('PENDING_ONLY');
+  const [matchingRequestsQueue, setMatchingRequestsQueue] = useState<any[]>([]);
+  const [selectedMatchingId, setSelectedMatchingId] = useState<string>('');
+  const [matchingSearchQuery, setMatchingSearchQuery] = useState<string>('');
+  const [activeSelectionRecord, setActiveSelectionRecord] = useState<{ selectionId: string; matchingId: string; customerId: string; propertyIds: string[]; date: string; status: string } | null>(null);
+  const [showShiftToMatchingModal, setShowShiftToMatchingModal] = useState<{
+    open: boolean;
+    item?: any;
+    customerName?: string;
+    customerNumber?: string;
+    mobile?: string;
+    matchId?: string;
+    propertyTitle?: string;
+    note?: string;
+    groupItems?: any[];
+  } | null>(null);
+
+  useEffect(() => {
+    if (Array.isArray(matchingRequestsQueue) && matchingRequestsQueue.length > 0) {
+      setCustomers(prevCusts => {
+        let updated = [...(prevCusts || [])];
+        let changed = false;
+        matchingRequestsQueue.forEach((m: any) => {
+          const custNo = m.customerNumber || m.customerId || m.customer_number;
+          const mob = (m.mobile || m.phone || '').replace(/\D/g, '');
+          const name = m.customerName || m.name || m.customer_name;
+          if (!custNo && !mob && !name) return;
+
+          const exists = updated.some((c: any) => 
+            (custNo && (c.customer_number === custNo || c.id === custNo)) ||
+            (mob && mob.length >= 7 && c.mobile && c.mobile.replace(/\D/g, '') === mob) ||
+            (name && (c.name || '').toLowerCase() === name.toLowerCase())
+          );
+
+          if (!exists && name && name.toLowerCase() !== 'customer') {
+            changed = true;
+            const fallbackCustNum = generateNextCustomerCode();
+            updated.unshift({
+              id: `CUS-${Date.now()}-${Math.floor(Math.random()*1000)}`,
+              customer_number: custNo || fallbackCustNum,
+              name: name,
+              full_name: name,
+              mobile: m.mobile || m.phone || '',
+              phone: m.mobile || m.phone || '',
+              email: m.email || '',
+              city: 'Kolkata',
+              locality: m.preferredArea || 'Barasat',
+              property_type: m.propertyType || 'Flat / Apartment',
+              budget: m.budget || '₹25 Lakhs - ₹50 Lakhs',
+              priority: m.priority || 'HOT',
+              score: 88,
+              lead_score: 88,
+              status: m.status || 'NEW_LEAD',
+              assigned_salesperson: m.assignedExecutive || '',
+              assigned_to: m.assignedExecutive || '',
+              is_new_today: true,
+              created_at: m.requestDate || new Date().toISOString()
+            });
+          }
+        });
+        if (changed) {
+          return updated;
+        }
+        return prevCusts;
+      });
+    }
+  }, [matchingRequestsQueue]);
+
+  const generateNextMatchingCode = (): string => {
+    const allNums: number[] = [];
+
+    const extractMatNum = (str?: string) => {
+      if (!str || typeof str !== 'string') return;
+      const clean = str.trim();
+      const match = clean.match(/SRM-MAT-(?:20\d{2}-)?(\d+)/i) || clean.match(/^MAT-(\d{1,6})$/i);
+      if (match) {
+        const val = parseInt(match[1], 10);
+        if (!isNaN(val) && val > 0 && val < 10000) allNums.push(val);
+      }
+    };
+
+    (matchingRequestsQueue || []).forEach((m: any) => {
+      if (!m) return;
+      extractMatNum(m.requestId);
+      extractMatNum(m.matchingId);
+      extractMatNum(m.id);
+    });
+
+    (customers || []).forEach((c: any) => {
+      if (!c) return;
+      extractMatNum(c.matchingId);
+      extractMatNum(c.matchId);
+      extractMatNum(c.requestId);
+    });
+
+    (individualCostSheets || []).forEach((cs: any) => {
+      if (!cs) return;
+      extractMatNum(cs.matchId);
+      extractMatNum(cs.matchingId);
+      extractMatNum(cs.matchingRequestId);
+    });
+
+    (costSheetShares || []).forEach((cs: any) => {
+      if (!cs) return;
+      extractMatNum(cs.matchId);
+      extractMatNum(cs.matchingId);
+    });
+
+    (recycledItems || []).forEach((r: any) => {
+      if (!r) return;
+      const cat = (r.category || r.type || '').toString().toLowerCase();
+      if (cat && !cat.includes('match') && !cat.includes('customer')) return;
+      extractMatNum(r.id);
+      extractMatNum(r.originalData?.requestId);
+      extractMatNum(r.originalData?.matchingId);
+      extractMatNum(r.originalData?.matchId);
+    });
+
+    const currentMax = allNums.length > 0 ? Math.max(...allNums) : 0;
+    return previewNextCode('matching', currentMax);
+  };
+
+  const resolveCurrentMatchingReq = (targetMatchingId?: string) => {
+    const searchId = (targetMatchingId || selectedMatchingId || '').trim();
+    const searchLower = searchId.toLowerCase();
+
+    // 1. Search in matchingRequestsQueue
+    if (searchLower) {
+      const foundInQueue = matchingRequestsQueue.find((r: any) => {
+        const rReqId = (r.requestId || r.id || '').toString().toLowerCase();
+        const rCustNum = (r.customerNumber || r.customerId || '').toString().toLowerCase();
+        const rMob = (r.mobile || '').toString().replace(/\D/g, '');
+        const sMob = searchId.replace(/\D/g, '');
+        return (
+          (rReqId && rReqId === searchLower) ||
+          (rCustNum && rCustNum === searchLower) ||
+          (sMob && sMob.length >= 7 && rMob === sMob)
+        );
+      });
+      if (foundInQueue) return foundInQueue;
+    }
+
+    // 2. Search in customers list
+    const foundCust = (customers || []).find((c: any) => {
+      const cCustNum = (c.customer_number || c.customer_id || c.id || '').toString().toLowerCase();
+      const cName = (c.name || c.full_name || '').toString().toLowerCase();
+      const cMob = (c.mobile || c.phone || '').toString().replace(/\D/g, '');
+      const sMob = searchId.replace(/\D/g, '');
+      const numDigits = (c.id || c.customer_number || '').toString().replace(/\D/g, '').slice(-6).padStart(6, '0');
+      const reqId = `SRM-MAT-2026-${numDigits}`.toLowerCase();
+
+      return (
+        (searchLower && cCustNum && cCustNum === searchLower) ||
+        (searchLower && reqId && reqId === searchLower) ||
+        (searchLower && cName && cName === searchLower) ||
+        (sMob && sMob.length >= 7 && cMob === sMob)
+      );
+    });
+
+    if (foundCust) {
+      const numDigits = (foundCust.id || foundCust.customer_number || '').toString().replace(/\D/g, '').slice(-6).padStart(6, '0');
+      const reqId = `SRM-MAT-2026-${numDigits || '000001'}`;
+      const custNum = foundCust.customer_number || foundCust.customer_id || (numDigits ? `SRM-CUS-2026-${numDigits}` : '');
+
+      return {
+        id: reqId,
+        requestId: reqId,
+        date: foundCust.created_at ? new Date(foundCust.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '04 Sep 2026',
+        customerName: foundCust.name || foundCust.full_name || 'Customer',
+        customerNumber: custNum,
+        leadId: foundCust.lead_number || `SRM-LEAD-2026-0012${numDigits.slice(-2)}`,
+        requirementId: `SRM-REQ-2026-0000${numDigits.slice(-2)}`,
+        mobile: foundCust.mobile || foundCust.phone || '',
+        email: foundCust.email || `${(foundCust.name || 'customer').toLowerCase().replace(/\s+/g, '.')}@gmail.com`,
+        purpose: foundCust.investment_purpose || 'Self / End Use',
+        propertyType: foundCust.property_type || 'Flat / Apartment',
+        configuration: foundCust.configuration || '2BHK',
+        budget: foundCust.budget || '₹25,00,000 - ₹50,00,000',
+        budget_min: foundCust.budget_min || 2500000,
+        budget_max: foundCust.budget_max || 5000000,
+        preferredArea: foundCust.preferredArea || foundCust.preferred_location || foundCust.locality || 'Madhyamgram, Kolkata',
+        secondaryAreas: foundCust.secondary_areas || '',
+        radiusKm: (foundCust.radius_km !== undefined && foundCust.radius_km !== null) ? foundCust.radius_km : ((foundCust.radiusKm !== undefined && foundCust.radiusKm !== null) ? foundCust.radiusKm : 2),
+        possessionStatus: foundCust.possession_status || 'Ready to Move',
+        carpetArea: foundCust.carpet_area_min && foundCust.carpet_area_max ? `${foundCust.carpet_area_min} – ${foundCust.carpet_area_max} Sq.Ft.` : '650 – 1000 Sq.Ft.',
+        facing: foundCust.facing || 'East Facing',
+        parking: foundCust.parking || 'Covered Slot',
+        amenities: foundCust.amenities || '24/7 Power Backup, Security',
+        completenessScore: foundCust.score || foundCust.quality_score || 90,
+        priority: foundCust.priority || 'HOT',
+        leadScore: foundCust.score || foundCust.quality_score || 90,
+        assignedExecutive: foundCust.assigned_salesperson || 'Abinash Roy (Admin)',
+        status: 'PENDING'
+      };
+    }
+
+    // 2b. Search in individualCostSheets if customer came from Cost Sheet Vault
+    if (searchLower) {
+      const foundCs = (individualCostSheets || []).find((cs: any) => {
+        if (!cs) return false;
+        const csMatchId = (cs.matchId || cs.matchingId || cs.matchingRequestId || '').toString().toLowerCase();
+        const csCustNum = (cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerNumber || cs.customerSnapshot?.customerId || '').toString().toLowerCase();
+        const csName = (cs.customerName || cs.customerSnapshot?.customerName || '').toString().toLowerCase();
+        const csMob = (cs.mobile || cs.customerSnapshot?.mobile || '').toString().replace(/\D/g, '');
+        const sMob = searchId.replace(/\D/g, '');
+        return (
+          (csMatchId && csMatchId === searchLower) ||
+          (csCustNum && csCustNum === searchLower) ||
+          (csName && csName === searchLower) ||
+          (sMob && sMob.length >= 7 && csMob === sMob)
+        );
+      });
+      if (foundCs) {
+        const snap = foundCs.customerSnapshot || {};
+        const csMob = foundCs.mobile || snap.mobile || '';
+        const cleanMob = csMob.replace(/\D/g, '');
+        const csCustNum = foundCs.customerId || foundCs.customerNumber || snap.customerNumber || snap.customerId || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : '');
+        const numDigits = (csCustNum || '').replace(/\D/g, '').slice(-6).padStart(6, '0');
+        const reqId = foundCs.matchId || foundCs.matchingId || `SRM-MAT-2026-${numDigits || '000001'}`;
+        return {
+          id: reqId,
+          requestId: reqId,
+          date: foundCs.createdAt || foundCs.created_at || '04 Sep 2026',
+          customerName: foundCs.customerName || snap.customerName || 'Customer',
+          customerNumber: csCustNum,
+          leadId: foundCs.leadId || `SRM-LEAD-2026-${numDigits || '000001'}`,
+          requirementId: foundCs.requirementId || `SRM-REQ-2026-${numDigits || '000001'}`,
+          mobile: csMob,
+          email: foundCs.email || snap.email || `${(foundCs.customerName || snap.customerName || 'customer').toLowerCase().replace(/\s+/g, '.')}@gmail.com`,
+          purpose: foundCs.investment_purpose || snap.purpose || 'Self / End Use',
+          propertyType: foundCs.propertyType || foundCs.propertySnapshot?.property_type || 'Flat / Apartment',
+          configuration: foundCs.configuration || foundCs.propertySnapshot?.bhk || '2BHK',
+          budget: foundCs.budget || snap.budget || '₹35L - ₹50L',
+          budget_min: foundCs.budget_min || 3500000,
+          budget_max: foundCs.budget_max || 5000000,
+          preferredArea: foundCs.preferredArea || snap.preferredLocation || foundCs.propertySnapshot?.locality || 'Madhyamgram, Kolkata',
+          secondaryAreas: '',
+          radiusKm: 2,
+          possessionStatus: 'Ready to Move',
+          carpetArea: '650 – 1000 Sq.Ft.',
+          facing: 'East Facing',
+          parking: 'Covered Slot',
+          amenities: '24/7 Power Backup, Security',
+          completenessScore: 90,
+          priority: foundCs.priority || 'HOT',
+          leadScore: 90,
+          assignedExecutive: foundCs.createdBy || snap.assignedSalesperson || 'Abinash Roy (Admin)',
+          status: 'PENDING'
+        };
+      }
+    }
+
+    // 3. Fallback to selectedCust if available
+    if (selectedCust) {
+      const numDigits = (selectedCust.id || selectedCust.customer_number || '').toString().replace(/\D/g, '').slice(-6).padStart(6, '0');
+      const reqId = `SRM-MAT-2026-${numDigits || '000001'}`;
+      const custNum = selectedCust.customer_number || selectedCust.customer_id || (numDigits ? `SRM-CUS-2026-${numDigits}` : '');
+
+      return {
+        id: reqId,
+        requestId: reqId,
+        date: selectedCust.created_at ? new Date(selectedCust.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '04 Sep 2026',
+        customerName: selectedCust.name || selectedCust.full_name || 'Customer',
+        customerNumber: custNum,
+        leadId: selectedCust.lead_number || `SRM-LEAD-2026-0012${numDigits.slice(-2)}`,
+        requirementId: `SRM-REQ-2026-0000${numDigits.slice(-2)}`,
+        mobile: selectedCust.mobile || selectedCust.phone || '',
+        email: selectedCust.email || `${(selectedCust.name || 'customer').toLowerCase().replace(/\s+/g, '.')}@gmail.com`,
+        purpose: selectedCust.investment_purpose || 'Self / End Use',
+        propertyType: selectedCust.property_type || 'Flat / Apartment',
+        configuration: selectedCust.configuration || '2BHK',
+        budget: selectedCust.budget || '₹25,00,000 - ₹50,00,000',
+        budget_min: selectedCust.budget_min || 2500000,
+        budget_max: selectedCust.budget_max || 5000000,
+        preferredArea: selectedCust.preferredArea || selectedCust.preferred_location || selectedCust.locality || 'Madhyamgram, Kolkata',
+        secondaryAreas: selectedCust.secondary_areas || '',
+        radiusKm: (selectedCust.radius_km !== undefined && selectedCust.radius_km !== null) ? selectedCust.radius_km : ((selectedCust.radiusKm !== undefined && selectedCust.radiusKm !== null) ? selectedCust.radiusKm : 2),
+        possessionStatus: selectedCust.possession_status || 'Ready to Move',
+        carpetArea: selectedCust.carpet_area_min && selectedCust.carpet_area_max ? `${selectedCust.carpet_area_min} – ${selectedCust.carpet_area_max} Sq.Ft.` : '650 – 1000 Sq.Ft.',
+        facing: selectedCust.facing || 'East Facing',
+        parking: selectedCust.parking || 'Covered Slot',
+        amenities: selectedCust.amenities || '24/7 Power Backup, Security',
+        completenessScore: selectedCust.score || selectedCust.quality_score || 90,
+        priority: selectedCust.priority || 'HOT',
+        leadScore: selectedCust.score || selectedCust.quality_score || 90,
+        assignedExecutive: selectedCust.assigned_salesperson || 'Abinash Roy (Admin)',
+        status: 'PENDING'
+      };
+    }
+
+    // 4. Fallback to matchingRequestsQueue[0] or null
+    return matchingRequestsQueue.length > 0 ? matchingRequestsQueue[0] : null;
+  };
+
+  const handleExecuteShiftToMatching = (modalData: any, handoffNote: string) => {
+    if (!modalData) return;
+    const item = modalData.item || {};
+    const custName = modalData.customerName || item.customerName || item.customerSnapshot?.customerName || 'Customer';
+    const custId = modalData.customerNumber || item.customerNumber || item.customerId || item.customerSnapshot?.customerNumber || '';
+    const mob = modalData.mobile || item.mobile || item.customerSnapshot?.mobile || '';
+    const cleanMob = mob.replace(/\D/g, '');
+    const matchId = modalData.matchId || item.matchId || item.matchingId || item.parentMatchingId || (cleanMob ? `SRM-MAT-2026-${cleanMob.slice(-6)}` : 'SRM-MAT-2026-988588');
+
+    const targetVisitIdRaw = item.visitId || item.visitPlanId || item.visitScheduleId || '';
+    const isFromVisit = Boolean(targetVisitIdRaw);
+    const targetCsIdRaw = item.costSheetId || (!isFromVisit ? item.id : '') || '';
+    const timestamp = new Date().toLocaleString('en-IN');
+    const shiftOriginTag = isFromVisit ? 'Shifted from Visit' : 'Shifted from Cost Sheet';
+    const noteEntry = handoffNote ? `[${shiftOriginTag} on ${timestamp}]: ${handoffNote}` : `[${shiftOriginTag} on ${timestamp}]`;
+
+    // 1. Update matching requests queue with handoffNote and set status to 'PENDING'
+    let matchedInQueue = false;
+    const nextMatchingAfterShift = (matchingRequestsQueue || []).map((req: any) => {
+      const reqMatchId = req.requestId || req.id || req.matchingId;
+      const reqCustNum = req.customerNumber || req.customerId;
+      if (reqMatchId === matchId || (reqCustNum && reqCustNum === custId) || (cleanMob && req.mobile && req.mobile.replace(/\D/g, '') === cleanMob)) {
+        matchedInQueue = true;
+        return {
+          ...req,
+          handoffNote: handoffNote,
+          notes: req.notes ? `${req.notes}\n${noteEntry}` : noteEntry,
+          status: 'PENDING',
+          costSheetId: undefined,
+          ...(isFromVisit ? { shiftedVisitId: targetVisitIdRaw, visitId: undefined } : {}),
+          updatedAt: timestamp
+        };
+      }
+      return req;
+    });
+    if (!matchedInQueue && (custName || custId)) {
+      nextMatchingAfterShift.unshift({
+        requestId: matchId,
+        customerName: custName,
+        customerNumber: custId || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : ''),
+        mobile: mob || '',
+        configuration: '3BHK / 2BHK',
+        preferredArea: item.locality || item.propertyTitle || 'Barasat, Kolkata',
+        budget: '₹40,00,000 - ₹80,00,000',
+        status: 'PENDING',
+        costSheetId: undefined,
+        ...(isFromVisit ? { shiftedVisitId: targetVisitIdRaw } : {}),
+        handoffNote: handoffNote,
+        notes: noteEntry,
+        date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+      });
+    }
+    setMatchingRequestsQueue(nextMatchingAfterShift);
+
+    // 2. REMOVE from scheduledVisits & visitPlans ONLY when shifting from Visit Management (never wipe unrelated visits when shifting a Cost Sheet)
+    const nextVisitsAfterShift = isFromVisit
+      ? (scheduledVisits || []).filter((sv: any) => {
+          const svCustNo = (sv.customerNumber || sv.customerId || '').toString().toLowerCase().trim();
+          const svMob = (sv.mobile || '').toString().replace(/\D/g, '');
+          const svVisitId = (sv.visitId || sv.id || sv.visitScheduleId || '').toString().toLowerCase().trim();
+          const svMatchId = (sv.matchId || sv.matchingId || '').toString().toLowerCase().trim();
+          const svCostSheetId = (sv.costSheetId || '').toString().toLowerCase().trim();
+          const targetVisitId = String(targetVisitIdRaw).toLowerCase().trim();
+          const targetCostSheetId = String(targetCsIdRaw).toLowerCase().trim();
+
+          if (targetVisitId && svVisitId && (svVisitId === targetVisitId || svVisitId.includes(targetVisitId))) return false;
+          if (targetCostSheetId && svCostSheetId && svCostSheetId === targetCostSheetId) return false;
+          if (custId && svCustNo && (svCustNo === custId.toLowerCase() || svCustNo.includes(custId.toLowerCase()))) return false;
+          if (cleanMob && svMob && svMob.length >= 7 && (svMob === cleanMob || svMob.includes(cleanMob))) return false;
+          if (matchId && svMatchId && svMatchId === matchId.toLowerCase()) return false;
+          return true;
+        })
+      : (scheduledVisits || []);
+    if (isFromVisit) {
+      setScheduledVisits(nextVisitsAfterShift);
+      setVisitPlans((prev: any[]) => {
+        const updated = (prev || []).filter(vp => {
+          const vpCustNo = (vp.customerNumber || vp.customerId || '').toString().toLowerCase().trim();
+          const vpMob = (vp.mobile || '').toString().replace(/\D/g, '');
+          const vpPlanId = (vp.visitPlanId || vp.visitScheduleId || vp.id || '').toString().toLowerCase().trim();
+          const targetPlanId = String(targetVisitIdRaw).toLowerCase().trim();
+
+          if (targetPlanId && vpPlanId && (vpPlanId === targetPlanId || vpPlanId.includes(targetPlanId))) return false;
+          if (custId && vpCustNo && (vpCustNo === custId.toLowerCase() || vpCustNo.includes(custId.toLowerCase()))) return false;
+          if (cleanMob && vpMob && vpMob.length >= 7 && (vpMob === cleanMob || vpMob.includes(cleanMob))) return false;
+          return true;
+        });
+        return updated;
+      });
+    }
+
+    // 3. Update individualCostSheets: mark all Cost Sheets of this customer (and any groupItems/stops) as SHIFTED_TO_MATCHING so all Cost Sheets & details move cleanly to Matching Management
+    const visitCsSet = new Set<string>();
+    if (targetCsIdRaw) visitCsSet.add(String(targetCsIdRaw).trim().toLowerCase());
+    if (Array.isArray(modalData.groupItems)) {
+      modalData.groupItems.forEach((gi: any) => {
+        if (gi?.costSheetId) visitCsSet.add(String(gi.costSheetId).trim().toLowerCase());
+        if (gi?.id) visitCsSet.add(String(gi.id).trim().toLowerCase());
+      });
+    }
+    if (Array.isArray(item.stops)) {
+      item.stops.forEach((st: any) => {
+        if (st?.costSheetId) visitCsSet.add(String(st.costSheetId).trim().toLowerCase());
+      });
+    }
+    const cleanCustLower = (custId || '').toLowerCase().trim();
+    const cleanMatchLower = (matchId || '').toLowerCase().trim();
+    const nextCostSheetsAfterShift = (individualCostSheets || []).map((cs: any) => {
+      if (!cs || cs.status === 'CANCELLED' || cs.status === 'SENT_TO_FOLLOWUP') return cs;
+      const csId = String(cs.costSheetId || cs.id || '').trim().toLowerCase();
+      if (csId && visitCsSet.has(csId)) {
+        return { ...cs, status: 'SHIFTED_TO_MATCHING', visitId: undefined };
+      }
+      const csCustId = String(cs.customerId || cs.customerNumber || cs.customerSnapshot?.customerId || cs.customerSnapshot?.customerNumber || '').toLowerCase().trim();
+      const csMatchId = String(cs.matchId || cs.matchingId || cs.requestId || '').toLowerCase().trim();
+      const csMob = cs.customerSnapshot?.mobile || cs.mobile || '';
+      const csCleanMob = csMob.replace(/\D/g, '');
+      if (
+        (cleanCustLower && csCustId === cleanCustLower) ||
+        (cleanMatchLower && csMatchId === cleanMatchLower) ||
+        (cleanMob && cleanMob.length >= 7 && csCleanMob === cleanMob)
+      ) {
+        return { ...cs, status: 'SHIFTED_TO_MATCHING', visitId: undefined };
+      }
+      return cs;
+    });
+    setIndividualCostSheets(nextCostSheetsAfterShift);
+
+    if (syncAllToMongoDB) {
+      const removedShiftVisitIds = isFromVisit
+        ? Array.from(new Set(
+            (scheduledVisits || [])
+              .filter((sv: any) => !nextVisitsAfterShift.includes(sv))
+              .flatMap((sv: any) => [sv?.visitId, sv?.visitScheduleId, sv?.id].filter(Boolean).map(String))
+              .concat(targetVisitIdRaw ? [String(targetVisitIdRaw)] : [])
+          ))
+        : [];
+      syncAllToMongoDB({
+        matching_requests: nextMatchingAfterShift,
+        ...(isFromVisit ? {
+          site_visits: nextVisitsAfterShift,
+          ...(removedShiftVisitIds.length > 0 ? { deleted_visit_ids: removedShiftVisitIds } : {})
+        } : {}),
+        cost_sheets: nextCostSheetsAfterShift
+      });
+    }
+
+    // 4. Set filter to PENDING_ONLY
+    setMatchingVaultFilter('PENDING_ONLY');
+
+    // 5. Select matching ID and customer
+    setSelectedMatchingId(matchId);
+    let targetCust = customers.find((c: any) => 
+      (c.customer_number && c.customer_number === custId) ||
+      (c.name && c.name.toLowerCase() === custName.toLowerCase()) ||
+      (cleanMob && c.mobile && c.mobile.replace(/\D/g, '') === cleanMob)
+    );
+    if (!targetCust && (custName || custId)) {
+      targetCust = {
+        id: custId || `CUS-${Date.now()}`,
+        customer_number: custId || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : 'SRM-CUS-2026-000001'),
+        full_name: custName,
+        name: custName,
+        mobile: mob,
+        city: 'Kolkata',
+        status: 'PENDING'
+      };
+      setCustomers((prev: any[]) => [targetCust, ...prev]);
+    }
+    if (targetCust) {
+      setSelectedCust(targetCust);
+    }
+
+    // 6. Close modal and switch tab to Matching Management (Smart AI Matcher)
+    setSelectedPropertyIds([]);
+    setPropertySearchQuery('');
+    setShowShiftToMatchingModal(null);
+    if (searchQuery) setSearchQuery('');
+    setActiveTab('matching_management');
+    setActiveMatchingSubTab('ai_matching_engine');
+
+    alert(`⚡ SHIFTED BACK TO MATCHING MANAGEMENT (PENDING QUEUE) FOR ${custName} (${matchId})\n\n📌 Handoff Note Logged:\n"${handoffNote || 'No note specified'}"\n\n• Customer removed from Visit Management\n• Customer queued as PENDING in Matching Management workspace.`);
+  };
+
+  const exportMatchingCSV = () => {
+    const rows = (matchingRequestsQueue || []).map((r: any) => ({
+      'Matching ID': r.requestId || r.matchingId || r.id || '',
+      'Date': r.requestDate ? new Date(r.requestDate).toLocaleDateString('en-IN') : (r.createdAt || r.date || ''),
+      'Customer Name': r.customerName || r.name || '',
+      'Contact Mobile': r.mobile || r.phone || '',
+      'Customer Tracking ID': r.customerNumber || r.customerId || '',
+      'Property Type': r.property_type || r.propertyType || 'Flat / Apartment',
+      'Configuration (BHK)': r.configuration || r.bhk || '',
+      'Preferred Area': r.preferredArea || r.locality || '',
+      'Secondary Areas': r.secondary_areas || r.secondaryAreas || '',
+      'Radius (KM)': (r.radiusKm !== undefined && r.radiusKm !== null) ? r.radiusKm : ((r.radius_km !== undefined && r.radius_km !== null) ? r.radius_km : 2),
+      'Target Budget': r.budget || '',
+      'Carpet Area Range (Sq.Ft.)': (r.carpet_area_min || r.carpet_area_max) ? `${r.carpet_area_min || 'Any'} - ${r.carpet_area_max || 'Any'}` : '',
+      'Parking Required': r.parking || r.parking_type || 'Required',
+      'Possession Status': r.possessionStatus || r.possession_status || '',
+      'Facing': r.facing || '',
+      'Matching Status': r.status || 'PENDING',
+      'Priority': r.priority || 'HOT',
+      'Score': r.score || 85,
+      'Assigned Sales Executive': r.assignedExecutive || r.assigned_employee_name || '',
+      'Notes / Special Instructions': r.notes || r.remarks || r.handoffNote || '',
+      'Source Channel': r.source || 'Direct Intake'
+    }));
+    downloadFormattedCSV(rows, 'Matching_Management_Export');
+  };
+
+  return {
+    activeMatchingSubTab,
+    setActiveMatchingSubTab,
+    matchingVaultFilter,
+    setMatchingVaultFilter,
+    matchingRequestsQueue,
+    setMatchingRequestsQueue,
+    selectedMatchingId,
+    setSelectedMatchingId,
+    matchingSearchQuery,
+    setMatchingSearchQuery,
+    activeSelectionRecord,
+    setActiveSelectionRecord,
+    showShiftToMatchingModal,
+    setShowShiftToMatchingModal,
+    generateNextMatchingCode,
+    resolveCurrentMatchingReq,
+    handleExecuteShiftToMatching,
+    exportMatchingCSV
+  };
 };

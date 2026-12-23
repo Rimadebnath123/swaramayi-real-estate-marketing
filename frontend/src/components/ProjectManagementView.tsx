@@ -132,9 +132,14 @@ export const parseDeductionPct = (val: any, superArea?: any, carpetArea?: any): 
         ? `${availOpen} / ${totalOpenCap} Available${openRateNum > 0 ? ` (₹${openRateNum.toLocaleString('en-IN')})` : ''}`
         : 'Not Configured';
 
+      const projectId = (p.project_id && !String(p.project_id).startsWith('SRM-DEV-'))
+        ? p.project_id
+        : (matchedProj?.code || matchedProj?.project_id || matchedProj?.id || '');
+
       return {
         'Property Code': p.property_code || p.id || '',
         'Property Title': displayTitle,
+        'Project ID': projectId,
         'Developer ID': developerId,
         'Developer / Promoter': displayDeveloper,
         'Developer Contact': p.developer_mobile || p.developer_phone || devObj?.mobile || '',
@@ -173,6 +178,8 @@ interface ProjectManagementViewProps {
   windowWidth: number;
   activeProjectSubTab: string;
   setActiveProjectSubTab: (tab: any) => void;
+  propertyStatusFilter?: 'ALL' | 'AVAILABLE';
+  setPropertyStatusFilter?: (val: 'ALL' | 'AVAILABLE') => void;
   properties: any[];
   propertyUnits: any[];
   projectVisitAgreements: any[];  verifiedDevProjectsList: any[];
@@ -374,6 +381,8 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   windowWidth,
   activeProjectSubTab,
   setActiveProjectSubTab,
+  propertyStatusFilter = 'ALL',
+  setPropertyStatusFilter,
   properties = [],
   setProperties,
   developers = [],
@@ -957,15 +966,9 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
 
     const masterProjectsMap = new Map<string, any>();
 
-    // 1. From developerMasterList
+    // 1. From developerMasterList (all active projects in MongoDB)
     (developerMasterList || []).forEach((dev: any) => {
-      if (isItemInRecycledSet(dev, recycledSet)) {
-        return;
-      }
       (dev.projects || []).forEach((proj: any) => {
-        if (isItemInRecycledSet(proj, recycledSet)) {
-          return;
-        }
 
         const projId = proj.code || proj.id || `PROJ-${(proj.title || 'PROJECT').replace(/\s+/g, '-').toUpperCase()}`;
         if (!masterProjectsMap.has(projId)) {
@@ -1725,7 +1728,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       const allMasterProjects = getAllMasterProjects();
       const matchedProj = allMasterProjects.find((p: any) => {
         if (!rawProjId && !rawObj.title) return false;
-        const pCode = (p.code || p.id || '').toLowerCase().trim();
+        const pCode = (p.code || p.project_id || p.id || '').toLowerCase().trim();
         const pId = (p.id || '').toLowerCase().trim();
         const targetId = rawProjId.toLowerCase().trim();
         if (targetId && (pCode === targetId || pId === targetId)) return true;
@@ -1733,7 +1736,14 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
         return false;
       });
 
-      const title = rawObj.title ? String(rawObj.title).trim() : (matchedProj?.title || (rawProjId ? `Unit at ${rawProjId}` : `Unit at ${rawObj.locality || 'Master Inventory'}`));
+      if (!matchedProj && !rawProjId) {
+        errors.push(`Row ${r + 1} (${finalCode}): Missing Master Project ID (Project ID) or matching Project Title in Developer Master Vault.`);
+        continue;
+      }
+
+      const resolvedProjectId = matchedProj?.code || matchedProj?.project_id || matchedProj?.id || rawProjId;
+      const resolvedDeveloperId = matchedProj?.developer_id || rawObj.developer_id || '';
+      const title = rawObj.title ? String(rawObj.title).trim() : (matchedProj?.title || (resolvedProjectId ? `Unit at ${resolvedProjectId}` : `Unit at ${rawObj.locality || 'Master Inventory'}`));
       const developer = rawObj.developer ? String(rawObj.developer).trim() : (matchedProj?.developer || 'Swaramayi Developer');
       const locality = rawObj.locality ? String(rawObj.locality).replace(/,\s*Greater Kolkata\b/gi, '').replace(/^Greater Kolkata$/gi, '').trim() : (matchedProj?.locality || '');
       const fullAddress = rawObj.full_address ? String(rawObj.full_address).replace(/,\s*Greater Kolkata\b/gi, '').trim() : (matchedProj?.full_address || matchedProj?.address || locality);
@@ -1745,10 +1755,10 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
         ...rawObj,
         id: `PROP-BULK-${Date.now()}-${parsedList.length}-${Math.random().toString(36).substr(2, 5)}`,
         property_code: finalCode,
-        project_id: rawProjId || matchedProj?.code || matchedProj?.id || '',
+        project_id: resolvedProjectId,
         title,
         developer,
-        developer_id: rawObj.developer_id || matchedProj?.developer_id || 'SRM-DEV-2026-000001',
+        developer_id: resolvedDeveloperId,
         developer_mobile: rawObj.developer_mobile || matchedProj?.mobile || '9883395102',
         developer_alt_mobile: rawObj.developer_alt_mobile || matchedProj?.altMobile || '7044293951',
         developer_email: rawObj.developer_email || matchedProj?.email || 'developer@swaramayi.com',
@@ -1914,9 +1924,26 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
         throw new Error(syncJson.message || 'Database sync rejected by server');
       }
 
+      const importedPropIds = new Set<string>();
+      parsedBulkProperties.forEach((p: any) => {
+        if (p.property_code) importedPropIds.add(String(p.property_code).toLowerCase());
+        if (p.project_id) importedPropIds.add(String(p.project_id).toLowerCase());
+        if (p.developer_id) importedPropIds.add(String(p.developer_id).toLowerCase());
+      });
+      const updatedRecycled = (recycledItems || []).filter((r: any) => {
+        const rIds = extractAllIdentifiers(r);
+        for (const id of rIds) {
+          if (importedPropIds.has(id.toLowerCase())) return false;
+        }
+        return true;
+      });
+      if (setRecycledItems && updatedRecycled.length !== (recycledItems || []).length) {
+        setRecycledItems(updatedRecycled);
+      }
+
       if (syncAllToMongoDB) {
         try {
-          await syncAllToMongoDB({ properties: updatedProps });
+          await syncAllToMongoDB({ properties: updatedProps, recycled_items: updatedRecycled });
         } catch (e) {}
       }
 
@@ -2512,20 +2539,27 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
           devProjectOtpVerified: false
         };
 
-        // If assignedDevId explicitly matches an existing developer ID, link project under that developer
-        const existingDevIdx = updatedDevs.findIndex(d => d.id && d.id === assignedDevId);
+        // 1-to-1 Rule: Only update an existing developer entry if it owns the exact same Project ID.
+        // Never merge two different Project IDs under one Developer ID.
+        const existingDevIdx = updatedDevs.findIndex(d =>
+          d.id && d.id === assignedDevId &&
+          (d.projects || []).some((p: any) =>
+            (p.id && p.id === assignedProjCode) ||
+            (p.code && p.code === assignedProjCode) ||
+            (p.project_id && p.project_id === assignedProjCode)
+          )
+        );
         if (existingDevIdx >= 0) {
           const devObj = updatedDevs[existingDevIdx];
           const projList = [...(devObj.projects || [])];
           const existingProjIdx = projList.findIndex((p: any) =>
             (p.id && p.id === assignedProjCode) ||
             (p.code && p.code === assignedProjCode) ||
-            (p.project_id && p.project_id === assignedProjCode) ||
-            ((p.title || '').toLowerCase().trim() === projTitle.toLowerCase().trim())
+            (p.project_id && p.project_id === assignedProjCode)
           );
           if (existingProjIdx >= 0) {
-            projList[existingProjIdx] = { 
-              ...projList[existingProjIdx], 
+            projList[existingProjIdx] = {
+              ...projList[existingProjIdx],
               ...newProjEntry,
               otp_verified: false,
               devProjectOtpVerified: false
@@ -2541,14 +2575,16 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
             projects: projList
           };
         } else {
-          // Register as a separate developer entry so all rows in Excel are imported 1-to-1
+          // Ensure assignedDevId is unique across updatedDevs (1 Project ID <-> 1 Developer ID)
+          const devIdInUse = updatedDevs.some(d => d.id && d.id === assignedDevId);
+          const uniqueDevId = devIdInUse ? getNextSequentialDeveloperId(0, updatedDevs) : assignedDevId;
           const newDevObj = {
-            id: assignedDevId,
+            id: uniqueDevId,
             name: devName,
             mobile: item.developer_mobile || '',
             altMobile: item.developer_alt_mobile || '',
             email: item.developer_email || '',
-            projects: [newProjEntry]
+            projects: [{ ...newProjEntry, developer_id: uniqueDevId }]
           };
           updatedDevs.push(newDevObj);
         }
@@ -2631,11 +2667,14 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   const [selectedPropertyIds, setSelectedPropertyIds] = React.useState<string[]>([]);
 
   const filteredPropertyList = React.useMemo(() => {
-    if (!searchQuery || !searchQuery.trim()) return properties;
+    const isAvailProp = (p: any) =>
+      p.status === 'LIVE' || p.status === 'AVAILABLE' || p.status === 'READY_TO_MOVE' || p.status === 'ACTIVE' || !p.status;
+    const baseProps = propertyStatusFilter === 'AVAILABLE' ? properties.filter(isAvailProp) : properties;
+    if (!searchQuery || !searchQuery.trim()) return baseProps;
     const qRaw = searchQuery.trim().toLowerCase();
     const qClean = qRaw.replace(/[\s\-_]/g, '');
 
-    return properties.filter(p => {
+    const matched = baseProps.filter(p => {
       // 1. Check parent matcher first
       if (matchesSearchQuery && matchesSearchQuery(p, searchQuery)) return true;
 
@@ -2664,7 +2703,32 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       }
       return false;
     });
-  }, [properties, searchQuery, matchesSearchQuery]);
+
+    const getMatchRank = (p: any): number => {
+      const fieldsRaw = [
+        p.property_code || p.code || p.id || '',
+        p.title || p.property_title || p.project_name || '',
+        p.project_id || p.project_code || '',
+        p.developer || p.developer_name || p.builder_name || ''
+      ];
+      let best = 4;
+      for (const raw of fieldsRaw) {
+        const sRaw = String(raw).trim().toLowerCase();
+        const sClean = sRaw.replace(/[\s\-_]/g, '');
+        if (!sClean) continue;
+        if (sClean === qClean || sRaw === qRaw) return 0;
+        if (sClean.startsWith(qClean) || sRaw.startsWith(qRaw)) best = Math.min(best, 1);
+        else if (sRaw.split(/[\s\-_,/]+/).some(w => w.startsWith(qRaw))) best = Math.min(best, 2);
+        else if (sClean.includes(qClean)) best = Math.min(best, 3);
+      }
+      return best;
+    };
+
+    return matched
+      .map((p, idx) => ({ p, idx, rank: getMatchRank(p) }))
+      .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+      .map(x => x.p);
+  }, [properties, propertyStatusFilter, searchQuery, matchesSearchQuery]);
 
   // 📄 MASTER PROPERTY INVENTORY PAGINATION STATE (25, 50, 75, 100)
   const [propertyPageSize, setPropertyPageSize] = React.useState<number>(25);
@@ -3007,203 +3071,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     });
   }, [developerMasterList, verifiedDevProjectsList]);
 
-  // AUTOMATIC CLEANUP & HEALING EFFECT: Ensure every project & developer in developerMasterList starts clean from 000001 serially (Runs strictly once on init)
-  const hasHealedDevelopersRef = React.useRef<boolean>(false);
-  React.useEffect(() => {
-    if (hasHealedDevelopersRef.current) return;
-    if (!developerMasterList || developerMasterList.length === 0) return;
-
-    const year = new Date().getFullYear();
-    let needsHealing = false;
-
-    // Check if any developer has an invalid, legacy, non-serial or ballooned sequence ID (>= 1000) or injected demo data
-    developerMasterList.forEach((dev: any, idx: number) => {
-      const devIdStr = String(dev.id || '');
-      const m = devIdStr.match(/SRM-DEV-(?:20\d{2}-)?(\d+)/i) || devIdStr.match(/DEV-(\d+)/i);
-      const expectedDevCode = `SRM-DEV-${year}-${String(idx + 1).padStart(6, '0')}`;
-      if (!m || devIdStr !== expectedDevCode || parseInt(m[1], 10) >= 1000) {
-        needsHealing = true;
-      }
-      if (dev.email === 'developer@swaramayi.com') {
-        needsHealing = true;
-      }
-      (dev.projects || []).forEach((proj: any) => {
-        const pCode = String(proj.code || proj.project_id || proj.id || '');
-        const pm = pCode.match(/SRM-PROJ-(?:20\d{2}-)?(\d+)/i);
-        if (!pm || pCode.startsWith('PRJ-') || pCode.includes('000088') || pCode.includes('000089') || pCode.includes('000090') || parseInt(pm[1], 10) >= 1000) {
-          needsHealing = true;
-        }
-
-        const hasDummyCovered = (proj.total_covered_parking_capacity === 12 && (String(proj.covered_parking_rate || '') === '250000' || !proj.covered_parking_rate));
-        const hasDummyEv = (proj.total_ev_parking_capacity === 4 && (String(proj.ev_parking_rate || '') === '350000' || !proj.ev_parking_rate));
-        const hasDummyOpen = (proj.total_open_parking_capacity === 6 && (String(proj.open_parking_rate || '') === '150000' || !proj.open_parking_rate));
-        const hasExpandedFloors = /^(G\+\d+)\s+Floors?\s*\(\d+\s*Storey\)$/i.test(String(proj.total_floors || ''));
-
-        if (
-          proj.developer_email === 'developer@swaramayi.com' ||
-          proj.key_custody === 'Builder Site Office' ||
-          String(proj.architectural_description || proj.description || '').startsWith('Modern RCC Frame Structure, Vastu compliant layouts') ||
-          hasDummyCovered ||
-          hasDummyEv ||
-          hasDummyOpen ||
-          hasExpandedFloors
-        ) {
-          needsHealing = true;
-        }
-      });
-    });
-
-    // Also check if developer 1 has project starting at 000006
-    if (developerMasterList[0]?.projects?.[0]) {
-      const firstProjCode = String(developerMasterList[0].projects[0].code || developerMasterList[0].projects[0].id || '');
-      if (firstProjCode.includes('000006') || firstProjCode.includes('PRJ-')) {
-        needsHealing = true;
-      }
-    }
-
-    if (!needsHealing) {
-      hasHealedDevelopersRef.current = true;
-      return;
-    }
-    hasHealedDevelopersRef.current = true;
-
-    let globalProjSeq = 0;
-    const oldToNewCodeMap = new Map<string, string>();
-
-    const cleanedDevs = developerMasterList.map((dev: any, devIdx: number) => {
-      const cleanDevId = `SRM-DEV-${year}-${String(devIdx + 1).padStart(6, '0')}`;
-      if (dev.id && dev.id !== cleanDevId) {
-        oldToNewCodeMap.set(dev.id, cleanDevId);
-      }
-
-      const cleanProjects = (dev.projects || []).map((proj: any) => {
-        globalProjSeq++;
-        const cleanProjCode = `SRM-PROJ-${year}-${String(globalProjSeq).padStart(6, '0')}`;
-        const oldCode = proj.code || proj.id || proj.project_id;
-        if (oldCode && oldCode !== cleanProjCode) {
-          oldToNewCodeMap.set(oldCode, cleanProjCode);
-        }
-
-        const isDummyArchDesc = String(proj.architectural_description || proj.description || '').startsWith('Modern RCC Frame Structure, Vastu compliant layouts');
-        const isDummyEmail = proj.developer_email === 'developer@swaramayi.com';
-        const isDummyCustody = proj.key_custody === 'Builder Site Office' || proj.keys_custody === 'Builder Site Office';
-        const hasDummyAmenities = Array.isArray(proj.amenities) && proj.amenities.length === 5 && proj.amenities[0] === '24/7 Power Backup' && proj.amenities[4] === 'Elevators';
-        
-        const isDummyCovered = proj.total_covered_parking_capacity === 12 && (String(proj.covered_parking_rate || '') === '250000' || !proj.covered_parking_rate);
-        const isDummyEv = proj.total_ev_parking_capacity === 4 && (String(proj.ev_parking_rate || '') === '350000' || !proj.ev_parking_rate);
-        const isDummyOpen = proj.total_open_parking_capacity === 6 && (String(proj.open_parking_rate || '') === '150000' || !proj.open_parking_rate);
-
-        const cleanFloors = (() => {
-          const tf = String(proj.total_floors || '').trim();
-          const m = tf.match(/^(G\+\d+)\s+Floors?\s*\(\d+\s*Storey\)$/i);
-          return m ? m[1] : tf;
-        })();
-
-        return {
-          ...proj,
-          id: cleanProjCode,
-          code: cleanProjCode,
-          project_id: cleanProjCode,
-          developer: dev.name || proj.developer || 'Builder',
-          developer_id: cleanDevId,
-          developer_email: isDummyEmail ? '' : (proj.developer_email || ''),
-          key_custody: isDummyCustody ? '' : (proj.key_custody || ''),
-          keys_custody: isDummyCustody ? '' : (proj.keys_custody || ''),
-          architectural_description: isDummyArchDesc ? '' : (proj.architectural_description || ''),
-          description: isDummyArchDesc ? '' : (proj.description || ''),
-          amenities: hasDummyAmenities ? [] : (Array.isArray(proj.amenities) ? proj.amenities : []),
-          total_floors: cleanFloors,
-          total_covered_parking_capacity: isDummyCovered ? 0 : (proj.total_covered_parking_capacity || 0),
-          covered_parking_rate: isDummyCovered ? '' : (proj.covered_parking_rate || ''),
-          total_ev_parking_capacity: isDummyEv ? 0 : (proj.total_ev_parking_capacity || 0),
-          ev_parking_rate: isDummyEv ? '' : (proj.ev_parking_rate || ''),
-          total_open_parking_capacity: isDummyOpen ? 0 : (proj.total_open_parking_capacity || 0),
-          open_parking_rate: isDummyOpen ? '' : (proj.open_parking_rate || '')
-        };
-      });
-
-      const isDummyDevEmail = dev.email === 'developer@swaramayi.com';
-      return {
-        ...dev,
-        id: cleanDevId,
-        email: isDummyDevEmail ? '' : (dev.email || ''),
-        projects: cleanProjects
-      };
-    });
-
-    setDeveloperMasterList(cleanedDevs);
-    if (setDevelopers) setDevelopers(cleanedDevs);
-
-    // Also update any matching properties
-    if (setProperties && Array.isArray(properties) && properties.length > 0) {
-      const updatedProps = properties.map((prop: any) => {
-        let changed = false;
-        let newProjId = prop.project_id;
-        let newDevId = prop.developer_id;
-        if (prop.project_id && oldToNewCodeMap.has(prop.project_id)) {
-          newProjId = oldToNewCodeMap.get(prop.project_id);
-          changed = true;
-        }
-        if (prop.developer_id && oldToNewCodeMap.has(prop.developer_id)) {
-          newDevId = oldToNewCodeMap.get(prop.developer_id);
-          changed = true;
-        }
-
-        let totalFloors = prop.total_floors;
-        if (totalFloors && /^(G\+\d+)\s+Floors?\s*\(\d+\s*Storey\)$/i.test(String(totalFloors))) {
-          const m = String(totalFloors).match(/^(G\+\d+)\s+Floors?\s*\(\d+\s*Storey\)$/i);
-          totalFloors = m ? m[1] : totalFloors;
-          changed = true;
-        }
-
-        let covCap = prop.total_covered_parking_capacity;
-        let covRate = prop.covered_parking_rate;
-        if (covCap === 12 && (String(covRate || '') === '250000' || !covRate)) {
-          covCap = 0;
-          covRate = '';
-          changed = true;
-        }
-
-        let evCap = prop.total_ev_parking_capacity;
-        let evRate = prop.ev_parking_rate;
-        if (evCap === 4 && (String(evRate || '') === '350000' || !evRate)) {
-          evCap = 0;
-          evRate = '';
-          changed = true;
-        }
-
-        let openCap = prop.total_open_parking_capacity;
-        let openRate = prop.open_parking_rate;
-        if (openCap === 6 && (String(openRate || '') === '150000' || !openRate)) {
-          openCap = 0;
-          openRate = '';
-          changed = true;
-        }
-
-        if (changed) {
-          return {
-            ...prop,
-            project_id: newProjId,
-            developer_id: newDevId,
-            total_floors: totalFloors,
-            total_covered_parking_capacity: covCap,
-            covered_parking_rate: covRate,
-            total_ev_parking_capacity: evCap,
-            ev_parking_rate: evRate,
-            total_open_parking_capacity: openCap,
-            open_parking_rate: openRate
-          };
-        }
-        return prop;
-      });
-      setProperties(updatedProps);
-      if (syncAllToMongoDB) {
-        syncAllToMongoDB({ developers: cleanedDevs, properties: updatedProps });
-      }
-    } else if (syncAllToMongoDB) {
-      syncAllToMongoDB({ developers: cleanedDevs });
-    }
-  }, [developerMasterList]);
+  // (Removed automatic hasHealedDevelopersRef background healing/sync useEffect so MongoDB is never auto-modified on page load.)
 
   const [selectedDevId, setSelectedDevId] = React.useState<string>('');
   const [selectedProjectId, setSelectedProjectId] = React.useState<string>('');
@@ -3218,7 +3086,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
 
   const memoizedActiveDevelopers = React.useMemo(() => {
     return (developerMasterList || [])
-      .filter((d: any) => !isItemInRecycledSet(d, recycledSet))
+      .slice()
       .sort((a: any, b: any) => {
         const getSeq = (d: any) => {
           const m = String(d.id || '').match(/SRM-DEV-(?:20\d{2}-)?(\d+)/i) || String(d.id || '').match(/DEV-(\d+)/i);
@@ -3226,7 +3094,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
         };
         return getSeq(a) - getSeq(b);
       });
-  }, [developerMasterList, recycledSet]);
+  }, [developerMasterList]);
 
   const memoizedFilteredDevelopers = React.useMemo(() => {
     const searchTerm = deferredDevVaultSearchQuery.trim().toLowerCase();
@@ -4214,19 +4082,26 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     if (setDevProjectAltMobile) setDevProjectAltMobile(secondaryMob);
   };
 
+  const lastSearchAutoFilledRef = React.useRef<string>('');
   React.useEffect(() => {
+    // Never overwrite the Register / Edit Property form when the user is actively on add_property_master or when properties refresh in the background
+    if (activeProjectSubTab === 'add_property_master' || editingProperty) return;
     if (searchQuery && searchQuery.trim().length >= 2) {
       const q = searchQuery.trim().toLowerCase();
+      if (lastSearchAutoFilledRef.current === q) return;
       const matched = properties.find(p => 
         (p.property_code || '').toLowerCase().includes(q) ||
         (p.title || '').toLowerCase().includes(q) ||
         (p.developer || '').toLowerCase().includes(q)
       );
       if (matched && matched.property_code) {
+        lastSearchAutoFilledRef.current = q;
         handleSelectPropertyByCode(matched);
       }
+    } else {
+      lastSearchAutoFilledRef.current = '';
     }
-  }, [searchQuery, properties]);
+  }, [searchQuery, properties, activeProjectSubTab, editingProperty]);
 
   const handleSelectDeveloperObj = (found: any) => {
     if (!found) return;
@@ -4339,52 +4214,50 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     const origDevName = editingProjectMaster?.developer || '';
     const origProjTitle = editingProjectMaster?.title || '';
 
-    let existingDevIdx = updatedDevs.findIndex(d =>
-      d.name?.toLowerCase().trim() === (newPropertyForm.developer || '').toLowerCase().trim()
-    );
-    if (existingDevIdx < 0 && isEditingMode) {
+    // 1-to-1 Rule: Only update an existing developer entry when explicitly editing that Project ID.
+    // Creating a new project ALWAYS creates a new unique Developer ID against that Project ID.
+    let existingDevIdx = -1;
+    if (isEditingMode) {
       existingDevIdx = updatedDevs.findIndex(d =>
+        (d.projects || []).some((p: any) => p.id === assignedProjCode || p.code === assignedProjCode || p.project_id === assignedProjCode) ||
         (targetDevId && d.id === targetDevId) ||
-        (origDevName && d.name?.toLowerCase().trim() === origDevName.toLowerCase().trim()) ||
-        (d.projects || []).some((p: any) => p.id === assignedProjCode || p.code === assignedProjCode)
+        (origDevName && d.name?.toLowerCase().trim() === origDevName.toLowerCase().trim())
       );
     }
 
-    if (existingDevIdx >= 0) {
+    if (isEditingMode && existingDevIdx >= 0) {
       const devObj = { ...updatedDevs[existingDevIdx] };
-      if (isEditingMode && newPropertyForm.developer) devObj.name = newPropertyForm.developer;
+      if (newPropertyForm.developer) devObj.name = newPropertyForm.developer;
       if (devProjectMobile) devObj.mobile = devProjectMobile;
-      if (isEditingMode) {
-        devObj.altMobile = resolvedAltMobile;
-        devObj.email = newPropertyForm.developer_email || '';
-      } else {
-        if (resolvedAltMobile) devObj.altMobile = resolvedAltMobile;
-        if (newPropertyForm.developer_email) devObj.email = newPropertyForm.developer_email;
-      }
+      devObj.altMobile = resolvedAltMobile;
+      devObj.email = newPropertyForm.developer_email || '';
       const projList = [...(devObj.projects || [])];
-      let existingProjIdx = projList.findIndex((p: any) => (p.id === assignedProjCode || p.code === assignedProjCode));
+      let existingProjIdx = projList.findIndex((p: any) => (p.id === assignedProjCode || p.code === assignedProjCode || p.project_id === assignedProjCode));
       if (existingProjIdx < 0) {
         existingProjIdx = projList.findIndex((p: any) =>
           (origProjTitle && p.title?.toLowerCase().trim() === origProjTitle.toLowerCase().trim()) ||
           p.title?.toLowerCase().trim() === newPropertyForm.title.toLowerCase().trim()
         );
       }
+      const projWithDev = { ...newProjEntry, developer_id: devObj.id };
       if (existingProjIdx >= 0) {
-        projList[existingProjIdx] = { ...projList[existingProjIdx], ...newProjEntry };
+        projList[existingProjIdx] = { ...projList[existingProjIdx], ...projWithDev };
       } else {
-        projList.unshift(newProjEntry);
+        projList.unshift(projWithDev);
       }
       devObj.projects = projList;
       updatedDevs[existingDevIdx] = devObj;
     } else {
-      const generatedDevId = targetDevId || await reserveNextCodeFromBackend('dev');
+      const generatedDevId = isEditingMode && targetDevId
+        ? targetDevId
+        : await reserveNextCodeFromBackend('dev');
       const newDevObj = {
         id: generatedDevId,
         name: newPropertyForm.developer,
         mobile: devProjectMobile || '+91 98490 88776',
         altMobile: resolvedAltMobile,
         email: newPropertyForm.developer_email || '',
-        projects: [newProjEntry]
+        projects: [{ ...newProjEntry, developer_id: generatedDevId }]
       };
       updatedDevs.push(newDevObj);
     }
@@ -4461,9 +4334,19 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     // ALSO IMMEDIATELY SYNC RECORD TO MONGODB ATLAS CLUSTER
     try {
       if (syncAllToMongoDB) {
-        syncAllToMongoDB({ developers: updatedDevs, properties: updatedProperties });
+        const syncPayload = isEditingMode
+          ? { developers: updatedDevs, properties: updatedProperties }
+          : { developers: updatedDevs };
+        const syncResult: any = await syncAllToMongoDB(syncPayload);
+        if (syncResult && syncResult.ok === false) {
+          throw new Error(syncResult.error || 'Could not save project & developer to MongoDB Atlas');
+        }
       }
-    } catch (e) {}
+    } catch (e: any) {
+      console.error('Failed to sync project & developer to MongoDB:', e);
+      alert(`⚠️ Project & Developer Save Failed: ${e?.message || 'Could not save to MongoDB Atlas'}\n\nPlease check server connection and try again.`);
+      return;
+    }
 
     if (isEditingMode) {
       const shouldReturnToVault = editProjectReturnToVault;
@@ -4651,6 +4534,14 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   const handleOpenNewProjectDeveloperForm = React.useCallback(() => {
     setEditingProjectMaster(null);
     setEditProjectReturnToVault(false);
+    // Reset cached coordinates & cancel any pending reverse-geocode lookup from a previous project
+    if (coordsLookupDebounceRef.current) {
+      clearTimeout(coordsLookupDebounceRef.current);
+      coordsLookupDebounceRef.current = null;
+    }
+    lastFetchedCoordsRef.current = '';
+    setCoordsAddressMessage(null);
+    if (setGpsCaptureStatus) setGpsCaptureStatus('');
     setNewPropertyForm({
       project_id: '',
       property_code: '',
@@ -4661,6 +4552,8 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       developer_alt_mobile: '',
       title: '',
       locality: '',
+      full_address: '',
+      address: '',
       latitude: '',
       longitude: '',
       rera_id: '',
@@ -4701,9 +4594,18 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     if (setDevProjectOtpSent) setDevProjectOtpSent(false);
     if (setDevProjectOtpInput) setDevProjectOtpInput('');
     setActiveProjectSubTab('add_project_developer');
-  }, [setNewPropertyForm, setDevProjectMobile, setDevProjectAltMobile, setDevProjectOtpVerified, setDevProjectOtpSent, setDevProjectOtpInput, setActiveProjectSubTab]);
+  }, [setNewPropertyForm, setDevProjectMobile, setDevProjectAltMobile, setDevProjectOtpVerified, setDevProjectOtpSent, setDevProjectOtpInput, setActiveProjectSubTab, setGpsCaptureStatus]);
 
   const handleOpenNewPropertyForm = React.useCallback(() => {
+    setEditingProperty(null);
+    lastHydratedPropertyIdRef.current = null;
+    if (coordsLookupDebounceRef.current) {
+      clearTimeout(coordsLookupDebounceRef.current);
+      coordsLookupDebounceRef.current = null;
+    }
+    lastFetchedCoordsRef.current = '';
+    setCoordsAddressMessage(null);
+    if (setGpsCaptureStatus) setGpsCaptureStatus('');
     const nextPropCode = generateDynamicPropertyCode();
     setProjComboboxSearch('');
     setIsProjDropdownOpen(false);
@@ -4711,6 +4613,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     setNewPropertyForm({
       project_id: '',
       property_code: nextPropCode,
+      unit_number: '',
       developer_id: '',
       developer: '',
       developer_email: '',
@@ -4898,6 +4801,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       floor_no: `${normalizedUnitFloor} out of ${normalizedTotalFloors}`,
       floor_num: normalizedUnitFloor,
       floor_number: normalizedUnitFloor,
+      unit_number: p.unit_number || p.flat_no || '',
       tower_block: p.tower_block || p.tower || '',
       number_of_towers: p.number_of_towers || matchedMaster?.number_of_towers || '1 Standalone Tower',
       unit_photos: unitPhotos,
@@ -4980,7 +4884,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   }, [handleStartEditProperty, setActiveProjectSubTab, populateFullEditPropertyDetails]);
 
   // DIRECT PROPERTY MASTER PERSISTENCE HANDLER WITH INSTANT MONGODB ATLAS SYNC
-  const handleSavePropertyDirect = React.useCallback(async (e?: any) => {
+  const handleSavePropertyDirect = React.useCallback(async (e?: any, addAnother: boolean = false) => {
     if (e) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       if (typeof e.stopPropagation === 'function') e.stopPropagation();
@@ -4993,19 +4897,50 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       ? (editingProperty.id || editingProperty.property_code)
       : `PROP-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
+    // Resolve Master Project (Project ID -> unique Developer ID)
+    const allMasters = getAllMasterProjects();
+    const rawFormProjId = String(newPropertyForm.project_id || '').trim();
+    const matchedProj = allMasters.find((mp: any) => {
+      const mpCode = String(mp.code || mp.project_id || mp.id || '').trim().toLowerCase();
+      if (rawFormProjId && mpCode === rawFormProjId.toLowerCase()) return true;
+      if (!rawFormProjId && newPropertyForm.title && mp.title && mp.title.toLowerCase().trim() === newPropertyForm.title.toLowerCase().trim()) return true;
+      return false;
+    });
+
+    if (!isEditing && !rawFormProjId && !matchedProj) {
+      alert('⚠️ Please select or create a Master Project ID first before adding a Property Unit. Every Property ID must belong to a Project ID.');
+      return;
+    }
+
+    // Compute local max property sequence to avoid any code collision with existing units
+    const localMaxPropSeq = (properties || []).reduce((max: number, p: any) => {
+      const code = String(p?.property_code || p?.code || '');
+      const m = code.match(/SRM-PROP-\d{4}-(\d+)/i);
+      const num = m ? parseInt(m[1], 10) : 0;
+      return num > max ? num : max;
+    }, 0);
+    const existingPropCodes = new Set(
+      (properties || []).map((p: any) => String(p?.property_code || p?.code || '').trim().toUpperCase()).filter(Boolean)
+    );
+
     // Resolve dynamic sequential codes atomically on save
     const previewPropCode = generateDynamicPropertyCode();
-    const codeToUse = isEditing
-      ? (editingProperty.property_code || newPropertyForm.property_code || await reserveNextCodeFromBackend('property'))
-      : ((newPropertyForm.property_code && newPropertyForm.property_code !== previewPropCode)
+    let codeToUse = isEditing
+      ? (editingProperty.property_code || newPropertyForm.property_code || await reserveNextCodeFromBackend('property', localMaxPropSeq))
+      : ((newPropertyForm.property_code && newPropertyForm.property_code !== previewPropCode && !existingPropCodes.has(String(newPropertyForm.property_code).trim().toUpperCase()))
           ? newPropertyForm.property_code
-          : await reserveNextCodeFromBackend('property'));
+          : await reserveNextCodeFromBackend('property', localMaxPropSeq));
 
-    const projToUse = newPropertyForm.project_id || await reserveNextCodeFromBackend('project');
-    const titleToUse = newPropertyForm.title || (newPropertyForm.locality ? `Property Unit at ${newPropertyForm.locality}` : 'Master Property Unit');
-    const devToUse = newPropertyForm.developer || 'Swaramayi Developer';
-    const resolvedMobile = devProjectMobile || newPropertyForm.developer_mobile || '9883395102';
-    const resolvedAltMobile = devProjectAltMobile || newPropertyForm.developer_alt_mobile || '7044293951';
+    if (!isEditing && existingPropCodes.has(String(codeToUse).trim().toUpperCase())) {
+      codeToUse = await reserveNextCodeFromBackend('property', localMaxPropSeq + 1);
+    }
+
+    const projToUse = matchedProj?.code || matchedProj?.project_id || matchedProj?.id || rawFormProjId || await reserveNextCodeFromBackend('project');
+    const resolvedDevId = matchedProj?.developer_id || newPropertyForm.developer_id || '';
+    const titleToUse = newPropertyForm.title || matchedProj?.title || (newPropertyForm.locality ? `Property Unit at ${newPropertyForm.locality}` : 'Master Property Unit');
+    const devToUse = newPropertyForm.developer || matchedProj?.developer || 'Swaramayi Developer';
+    const resolvedMobile = devProjectMobile || newPropertyForm.developer_mobile || matchedProj?.mobile || '9883395102';
+    const resolvedAltMobile = devProjectAltMobile || newPropertyForm.developer_alt_mobile || matchedProj?.altMobile || '7044293951';
 
     // Construct clean, robust, complete property record
     const fullRecord: any = {
@@ -5018,7 +4953,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       property_title: titleToUse,
       developer: devToUse,
       developer_name: devToUse,
-      developer_id: newPropertyForm.developer_id || 'SRM-DEV-2026-000001',
+      developer_id: resolvedDevId,
       developer_mobile: resolvedMobile,
       developer_alt_mobile: resolvedAltMobile,
       locality: newPropertyForm.locality || '',
@@ -5028,9 +4963,12 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       bhk: newPropertyForm.configuration || newPropertyForm.bhk || '3BHK',
       carpet_area: newPropertyForm.carpet_area || '',
       super_builtup_area: newPropertyForm.super_builtup_area || '',
-      floor_num: newPropertyForm.floor_num || newPropertyForm.floor_no || '2nd Floor',
-      floor_number: newPropertyForm.floor_num || newPropertyForm.floor_no || '2nd Floor',
-      total_floors: newPropertyForm.total_floors || 'G+4 Floors',
+      unit_number: String(newPropertyForm.unit_number || '').trim(),
+      unit_floor: normalizeUnitFloor(newPropertyForm.unit_floor || newPropertyForm.floor_num || newPropertyForm.floor_no || '2nd Floor'),
+      floor_num: normalizeUnitFloor(newPropertyForm.unit_floor || newPropertyForm.floor_num || newPropertyForm.floor_no || '2nd Floor'),
+      floor_number: normalizeUnitFloor(newPropertyForm.unit_floor || newPropertyForm.floor_num || newPropertyForm.floor_no || '2nd Floor'),
+      total_floors: normalizeTotalFloors(newPropertyForm.total_floors || 'G+4 Floors (5 Storey)'),
+      floor_no: `${normalizeUnitFloor(newPropertyForm.unit_floor || newPropertyForm.floor_num || newPropertyForm.floor_no || '2nd Floor')} out of ${normalizeTotalFloors(newPropertyForm.total_floors || 'G+4 Floors (5 Storey)')}`,
       facing: newPropertyForm.facing || 'East Facing',
       furnishing: newPropertyForm.furnishing || 'Unfurnished',
       tower_block: newPropertyForm.tower_block || 'Tower 1',
@@ -5116,11 +5054,23 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       }
 
       lastHydratedPropertyIdRef.current = null;
-      if (setActiveProjectSubTab) {
-        setActiveProjectSubTab('property_master');
-      }
+      setEditingProperty(null);
 
-      alert(`🎉 ${isEditing ? 'Property Master Record Updated' : 'Property Registration Complete'}!\n\n• Code: ${codeToUse}\n• Project: ${projToUse}\n• Title: ${titleToUse}\n• Total Base Price: ${fullRecord.total_base_price_with_other_charges || 'Calculated'}\n• Status: Successfully saved & registered into Central Stock Inventory Registry & MongoDB Atlas!`);
+      if (addAnother) {
+        const nextPreviewCode = generateDynamicPropertyCode(1);
+        setNewPropertyForm((prev: any) => ({
+          ...prev,
+          property_code: nextPreviewCode,
+          unit_number: ''
+        }));
+        if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+        alert(`🎉 Unit Saved (${codeToUse})!\n\n• Project: ${projToUse}\n• Floor: ${fullRecord.unit_floor}${fullRecord.unit_number ? ` • Unit: ${fullRecord.unit_number}` : ''}\n\nReady to add the next unit (change Floor or Flat / Unit No. and click Save).`);
+      } else {
+        if (setActiveProjectSubTab) {
+          setActiveProjectSubTab('property_master');
+        }
+        alert(`🎉 ${isEditing ? 'Property Master Record Updated' : 'Property Registration Complete'}!\n\n• Code: ${codeToUse}\n• Project: ${projToUse}\n• Title: ${titleToUse}${fullRecord.unit_number ? `\n• Unit / Flat No.: ${fullRecord.unit_number}` : ''}\n• Floor: ${fullRecord.unit_floor}\n• Total Base Price: ${fullRecord.total_base_price_with_other_charges || 'Calculated'}\n• Status: Successfully saved & registered into Central Stock Inventory Registry & MongoDB Atlas!`);
+      }
     } catch (err: any) {
       console.error('Property save error:', err);
       alert(`⚠️ Property Registration Failed: ${err?.message || 'Could not save to MongoDB Atlas'}\n\nPlease check server connection and try again.`);
@@ -5135,6 +5085,8 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
     devProjectMobile,
     devProjectAltMobile,
     setProperties,
+    setEditingProperty,
+    setNewPropertyForm,
     syncAllToMongoDB,
     setActiveProjectSubTab,
     generateDynamicPropertyCode,
@@ -6322,19 +6274,19 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
               </p>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 disabled={isSavingProperty}
-                onClick={(e) => handleSavePropertyDirect(e)}
+                onClick={(e) => handleSavePropertyDirect(e, false)}
                 style={{
                   background: isSavingProperty ? '#475569' : 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)',
                   color: '#ffffff',
                   border: 'none',
-                  padding: '12px 24px',
+                  padding: '12px 20px',
                   borderRadius: '10px',
                   fontWeight: '900',
-                  fontSize: '0.92rem',
+                  fontSize: '0.88rem',
                   cursor: isSavingProperty ? 'not-allowed' : 'pointer',
                   boxShadow: isSavingProperty ? 'none' : '0 4px 14px rgba(22, 163, 74, 0.4)',
                   display: 'flex',
@@ -6344,6 +6296,29 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
               >
                 {isSavingProperty ? <RefreshCw size={16} className="spin" /> : null}
                 {isSavingProperty ? 'SAVING...' : '💾 SAVE & COMPLETE REGISTRATION'}
+              </button>
+
+              <button
+                type="button"
+                disabled={isSavingProperty}
+                onClick={(e) => handleSavePropertyDirect(e, true)}
+                style={{
+                  background: isSavingProperty ? '#475569' : 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
+                  color: '#ffffff',
+                  border: 'none',
+                  padding: '12px 18px',
+                  borderRadius: '10px',
+                  fontWeight: '900',
+                  fontSize: '0.85rem',
+                  cursor: isSavingProperty ? 'not-allowed' : 'pointer',
+                  boxShadow: isSavingProperty ? 'none' : '0 4px 14px rgba(2, 132, 199, 0.35)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+                title="Saves this unit and keeps Project, Developer, BHK, Sq.Ft. & Pricing filled so you can add another floor or flat on the same floor"
+              >
+                ➕ Save & Add Another Unit
               </button>
 
               <div style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1.5px solid #38bdf8', borderRadius: '10px', padding: '8px 14px', textAlign: 'right' }}>
@@ -6530,6 +6505,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                       const filteredProjs = allProjs.filter((p: any) => {
                         if (!q) return true;
                         return (p.code || p.id || '').toLowerCase().includes(q) ||
+                               (p.developer_id || '').toLowerCase().includes(q) ||
                                (p.title || '').toLowerCase().includes(q) ||
                                (p.developer || '').toLowerCase().includes(q) ||
                                (p.locality || '').toLowerCase().includes(q);
@@ -7295,6 +7271,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                 <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(1, 1fr)' : windowWidth <= 1024 ? 'repeat(2, 1fr)' : 'repeat(3, 1fr)', gap: '14px' }}>
                   <div>
                     <label style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '6px' }}>Floor Number (Unit Floor) *</label>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     <select 
                       value={normalizeUnitFloor(newPropertyForm.unit_floor || newPropertyForm.floor_num || newPropertyForm.floor_no || '2nd Floor')} 
                       onChange={(e) => {
@@ -7345,6 +7322,22 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                         return null;
                       })()}
                     </select>
+                    <input
+                      type="text"
+                      placeholder="Or type custom floor (e.g. 2nd Floor, Mezzanine, Duplex 3rd+4th)"
+                      value={newPropertyForm.unit_floor !== undefined ? newPropertyForm.unit_floor : normalizeUnitFloor(newPropertyForm.floor_num || newPropertyForm.floor_no || '2nd Floor')}
+                      onChange={(e) => {
+                        const uFloor = e.target.value;
+                        const tFloors = normalizeTotalFloors(newPropertyForm.total_floors || 'G+4 Floors (5 Storey)');
+                        setNewPropertyForm({
+                          ...newPropertyForm,
+                          unit_floor: uFloor,
+                          floor_no: `${uFloor} out of ${tFloors}`
+                        });
+                      }}
+                      style={{ width: '100%', background: isLight ? '#ffffff' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '9px 12px', borderRadius: '8px', fontSize: '0.84rem', fontWeight: '800' }}
+                    />
+                    </div>
                   </div>
 
                   <div>
@@ -7409,6 +7402,11 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                   <div>
                     <label style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '6px' }}>Tower / Block Name</label>
                     <input type="text" value={newPropertyForm.tower_block} onChange={(e) => setNewPropertyForm({ ...newPropertyForm, tower_block: e.target.value })} placeholder="Tower B - Sapphire" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '10px 14px', borderRadius: '8px', fontSize: '0.9rem' }} />
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', display: 'block', marginBottom: '6px' }}>Flat / Unit Number (Optional - for same/different floor units)</label>
+                    <input type="text" value={newPropertyForm.unit_number || ''} onChange={(e) => setNewPropertyForm({ ...newPropertyForm, unit_number: e.target.value })} placeholder="e.g. Flat 2A, Unit 201, 3B" style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '10px 14px', borderRadius: '8px', fontSize: '0.9rem', fontWeight: '700' }} />
                   </div>
 
                   <div>
@@ -7852,6 +7850,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                   type="button" 
                   onClick={() => {
                     lastHydratedPropertyIdRef.current = null;
+                    setEditingProperty(null);
                     setActiveProjectSubTab('property_master');
                   }} 
                   style={{ background: isLight ? '#f1f5f9' : '#334155', color: isLight ? '#0f172a' : '#ffffff', border: isLight ? '1px solid #cbd5e1' : 'none', padding: '12px 24px', borderRadius: '8px', fontWeight: '800', fontSize: '0.9rem', cursor: 'pointer' }}
@@ -7861,7 +7860,28 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                 <button 
                   type="button"
                   disabled={isSavingProperty}
-                  onClick={(e) => handleSavePropertyDirect(e)} 
+                  onClick={(e) => handleSavePropertyDirect(e, true)} 
+                  style={{
+                    background: isSavingProperty ? '#475569' : 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
+                    color: '#ffffff',
+                    border: 'none',
+                    padding: '14px 24px',
+                    borderRadius: '10px',
+                    fontWeight: '900',
+                    fontSize: '0.95rem',
+                    cursor: isSavingProperty ? 'not-allowed' : 'pointer',
+                    boxShadow: isSavingProperty ? 'none' : '0 6px 20px rgba(2, 132, 199, 0.35)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}
+                >
+                  ➕ Save & Add Another Unit (Same Project)
+                </button>
+                <button 
+                  type="button"
+                  disabled={isSavingProperty}
+                  onClick={(e) => handleSavePropertyDirect(e, false)} 
                   style={{
                     background: isSavingProperty ? '#475569' : 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)',
                     color: '#ffffff',
@@ -7896,12 +7916,48 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
             <div>
               <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>
-                🏠 Master Property Stock Inventory ({properties.filter(p => matchesSearchQuery(p, searchQuery)).length} of {properties.length} Active Stock)
+                🏠 Master Property Stock Inventory ({filteredPropertyList.length} of {properties.length} Active Stock{propertyStatusFilter === 'AVAILABLE' ? ' • Available Only' : ''})
               </h3>
               <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8' }}>Comprehensive inventory registry with developer pricing, configuration, and availability status.</p>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', width: windowWidth <= 640 ? '100%' : 'auto' }}>
+              {setPropertyStatusFilter && (
+                <div style={{ display: 'flex', gap: '4px', background: isLight ? '#f1f5f9' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '8px', padding: '3px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setPropertyStatusFilter('ALL')}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '6px',
+                      border: 'none',
+                      fontSize: '0.75rem',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                      background: propertyStatusFilter === 'ALL' ? '#0284c7' : 'transparent',
+                      color: propertyStatusFilter === 'ALL' ? '#ffffff' : (isLight ? '#475569' : '#94a3b8')
+                    }}
+                  >
+                    All Stock
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPropertyStatusFilter('AVAILABLE')}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '6px',
+                      border: 'none',
+                      fontSize: '0.75rem',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                      background: propertyStatusFilter === 'AVAILABLE' ? '#16a34a' : 'transparent',
+                      color: propertyStatusFilter === 'AVAILABLE' ? '#ffffff' : (isLight ? '#475569' : '#94a3b8')
+                    }}
+                  >
+                    Available Only
+                  </button>
+                </div>
+              )}
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', borderRadius: '8px', padding: '6px 12px', width: windowWidth <= 640 ? '100%' : '300px', flex: windowWidth <= 640 ? '1 1 100%' : 'none' }}>
                 <Search size={15} color="#38bdf8" />
                 <input 
@@ -8311,20 +8367,16 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                                 newPossession = 'Ready to Move In (Immediate)';
                               }
 
-                              let updatedProps: any[] = [];
+                              const nowIso = new Date().toISOString();
+                              const updatedProps = (properties || []).map((item: any) => item.id === p.id ? {
+                                ...item,
+                                status: newStatus,
+                                possession_status: newPossession,
+                                possession: newPossession,
+                                updated_at: nowIso
+                              } : item);
                               if (setProperties) {
-                                setProperties((prev: any[]) => {
-                                  updatedProps = prev.map((item: any) => item.id === p.id ? { 
-                                    ...item, 
-                                    status: newStatus,
-                                    possession_status: newPossession,
-                                    possession: newPossession
-                                  } : item);
-                                  try {
-
-                                  } catch (err) {}
-                                  return updatedProps;
-                                });
+                                setProperties(updatedProps);
                               }
                               if (syncAllToMongoDB && updatedProps.length > 0) {
                                 syncAllToMongoDB({ properties: updatedProps });
@@ -8758,20 +8810,16 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                                       newPossession = 'Ready to Move In (Immediate)';
                                     }
 
-                                    let updatedProps: any[] = [];
+                                    const nowIso = new Date().toISOString();
+                                    const updatedProps = (properties || []).map((item: any) => item.id === p.id ? {
+                                      ...item,
+                                      status: newStatus,
+                                      possession_status: newPossession,
+                                      possession: newPossession,
+                                      updated_at: nowIso
+                                    } : item);
                                     if (setProperties) {
-                                      setProperties((prev: any[]) => {
-                                        updatedProps = prev.map((item: any) => item.id === p.id ? { 
-                                          ...item, 
-                                          status: newStatus,
-                                          possession_status: newPossession,
-                                          possession: newPossession
-                                        } : item);
-                                        try {
-      
-                                        } catch (err) {}
-                                        return updatedProps;
-                                      });
+                                      setProperties(updatedProps);
                                     }
                                     if (syncAllToMongoDB && updatedProps.length > 0) {
                                       syncAllToMongoDB({ properties: updatedProps });

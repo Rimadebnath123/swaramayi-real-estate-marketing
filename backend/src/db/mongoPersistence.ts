@@ -315,9 +315,31 @@ export function computeMaxSequencesFromData(data: any): Partial<Record<SequenceT
   for (const p of (Array.isArray(data.pva_agreements) ? data.pva_agreements : [])) {
     bump('pva', parseSeqNumber(p?.projectVisitAgreementId || p?.pvaId || p?.agreement_code || p?.id, pvaRegex, 100000));
   }
-  const csRegex = /(?:SRM-CS-(?:20\d{2}-)?|^CS-)(\d+)/i;
+  const csRegex = /(?:COST-SHEET-(?:20\d{2}-)?|SRM-CS-(?:20\d{2}-)?|^CS-)(\d+)/i;
   for (const cs of (Array.isArray(data.cost_sheets) ? data.cost_sheets : [])) {
     bump('costsheet', parseSeqNumber(cs?.costSheetId || cs?.id, csRegex, 100000));
+  }
+  for (const share of (Array.isArray(data.cost_sheet_shares) ? data.cost_sheet_shares : [])) {
+    bump('costsheet', parseSeqNumber(share?.costSheetId || share?.id, csRegex, 100000));
+  }
+  for (const sv of (Array.isArray(data.site_visits) ? data.site_visits : [])) {
+    bump('costsheet', parseSeqNumber(sv?.costSheetId, csRegex, 100000));
+    if (Array.isArray(sv?.stops)) {
+      for (const st of sv.stops) bump('costsheet', parseSeqNumber(st?.costSheetId, csRegex, 100000));
+    }
+  }
+  for (const fol of (Array.isArray(data.followups) ? data.followups : [])) {
+    bump('costsheet', parseSeqNumber(fol?.costSheetId, csRegex, 100000));
+    if (Array.isArray(fol?.costSheetIds)) {
+      for (const cid of fol.costSheetIds) bump('costsheet', parseSeqNumber(cid, csRegex, 100000));
+    }
+    if (Array.isArray(fol?.costSheetDetails)) {
+      for (const det of fol.costSheetDetails) bump('costsheet', parseSeqNumber(det?.costSheetId, csRegex, 100000));
+    }
+  }
+  for (const r of recycled) {
+    checkRecycled(r, 'costsheet', csRegex, ['id', 'costSheetId'], 100000);
+    if (r?.originalData) checkRecycled(r.originalData, 'costsheet', csRegex, ['costSheetId', 'id'], 100000);
   }
 
   return maxes;
@@ -420,7 +442,11 @@ export async function reserveNextSequenceCodes(
 }
 
 // Helper function to sync array of records into a model (handles permanent deletions)
-async function syncCollection(model: mongoose.Model<any>, records: any[]) {
+async function syncCollection(
+  model: mongoose.Model<any>,
+  records: any[],
+  opts?: { runCustomerDedupe?: boolean }
+) {
   if (!records || !Array.isArray(records)) {
     return;
   }
@@ -575,7 +601,8 @@ async function syncCollection(model: mongoose.Model<any>, records: any[]) {
       }
     }
 
-    if (model.modelName === 'Customer') {
+    // Only run full Customer collection dedupe scan when explicitly requested (e.g., import/full reset)
+    if (model.modelName === 'Customer' && opts?.runCustomerDedupe === true) {
       try {
         const allCustDocs = await model.find({});
         const seenCustNums = new Set<string>();
@@ -600,7 +627,7 @@ async function syncCollection(model: mongoose.Model<any>, records: any[]) {
   }
 }
 
-// Sync memory data to MongoDB Atlas
+// Sync memory data to MongoDB Atlas (parallel independent collection writes)
 export async function syncToMongoDB(data: any) {
   if (mongoose.connection.readyState !== 1) {
     return;
@@ -608,127 +635,143 @@ export async function syncToMongoDB(data: any) {
 
   try {
     const allowDiffDeletes = !data._isImplicitBulkSave;
+    const deltaCols = new Set<string>(
+      Array.isArray(data._deltaCollections) ? data._deltaCollections : []
+    );
+    const canDiffDelete = (colKey: string): boolean =>
+      allowDiffDeletes && !deltaCols.has(colKey);
+    const runCustomerDedupe = data._runCustomerDedupe === true || data._allowFullReset === true;
+
+    const tasks: Array<Promise<any>> = [];
+
     if (Array.isArray(data.users) && data.users.length > 0) {
-      // Non-destructive upsert only: never delete users via bulk sync so stale tabs or partial state
-      // can never wipe staff accounts from MongoDB. Explicit deletion uses DELETE /api/v1/security/users/:id.
-      await syncCollection(UserModel, data.users);
+      tasks.push(syncCollection(UserModel, data.users));
     }
     if (Array.isArray(data.properties) && data.properties.length > 0) {
-      await syncCollection(PropertyModel, data.properties);
+      tasks.push(syncCollection(PropertyModel, data.properties));
     }
     if (Array.isArray(data.customers)) {
-      if (allowDiffDeletes) {
-        if (data.customers.length === 0) {
-          if (data._allowFullReset === true) {
-            await CustomerModel.deleteMany({});
+      tasks.push((async () => {
+        if (canDiffDelete('customers')) {
+          if (data.customers.length === 0) {
+            if (data._allowFullReset === true) {
+              await CustomerModel.deleteMany({});
+            }
+          } else {
+            const activeCustNums = data.customers.map((c: any) => String(c.customer_number || c.customerNumber || c.id || '')).filter(Boolean);
+            const activeCustIds = data.customers.map((c: any) => String(c.id || c._id || '')).filter(Boolean);
+            await CustomerModel.deleteMany({
+              $and: [
+                { customer_number: { $nin: activeCustNums } },
+                { id: { $nin: [...activeCustNums, ...activeCustIds] } }
+              ]
+            }).catch(() => {});
           }
-        } else {
-          const activeCustNums = data.customers.map((c: any) => String(c.customer_number || c.customerNumber || c.id || '')).filter(Boolean);
-          const activeCustIds = data.customers.map((c: any) => String(c.id || c._id || '')).filter(Boolean);
-          await CustomerModel.deleteMany({
-            $and: [
-              { customer_number: { $nin: activeCustNums } },
-              { id: { $nin: [...activeCustNums, ...activeCustIds] } }
-            ]
-          }).catch(() => {});
         }
-      }
-      await syncCollection(CustomerModel, data.customers);
+        await syncCollection(CustomerModel, data.customers, { runCustomerDedupe });
+      })());
     }
     if (Array.isArray(data.recycled_items)) {
-      if (allowDiffDeletes && data.recycled_items.length === 0) {
-        await RecycleBinModel.deleteMany({});
-      } else if (data.recycled_items.length > 0) {
-        if (allowDiffDeletes) {
-          const currentIds = data.recycled_items.map((r: any) => String(r.id)).filter(Boolean);
-          await RecycleBinModel.deleteMany({ id: { $nin: currentIds } });
+      tasks.push((async () => {
+        if (canDiffDelete('recycled_items') && data.recycled_items.length === 0) {
+          await RecycleBinModel.deleteMany({});
+        } else if (data.recycled_items.length > 0) {
+          if (canDiffDelete('recycled_items')) {
+            const currentIds = data.recycled_items.map((r: any) => String(r.id)).filter(Boolean);
+            await RecycleBinModel.deleteMany({ id: { $nin: currentIds } });
+          }
+          await syncCollection(RecycleBinModel, data.recycled_items);
         }
-        await syncCollection(RecycleBinModel, data.recycled_items);
-      }
+      })());
     }
-
     if (Array.isArray(data.leads)) {
-      if (data._allowFullReset === true) {
-        if (data.leads.length === 0) {
-          await LeadModel.deleteMany({});
+      tasks.push((async () => {
+        if (data._allowFullReset === true) {
+          if (data.leads.length === 0) {
+            await LeadModel.deleteMany({});
+          } else {
+            const activeLeadNums = data.leads.map((l: any) => String(l.lead_number || l.id || '')).filter(Boolean);
+            await LeadModel.deleteMany({
+              lead_number: { $nin: activeLeadNums },
+              id: { $nin: activeLeadNums }
+            }).catch(() => {});
+          }
         } else {
-          const activeLeadNums = data.leads.map((l: any) => String(l.lead_number || l.id || '')).filter(Boolean);
-          await LeadModel.deleteMany({
-            lead_number: { $nin: activeLeadNums },
-            id: { $nin: activeLeadNums }
-          }).catch(() => {});
+          const explicitDeleteIds = new Set<string>();
+          if (Array.isArray(data.deleted_lead_ids)) {
+            data.deleted_lead_ids.forEach((v: any) => {
+              const s = String(v || '').trim();
+              if (s) explicitDeleteIds.add(s);
+            });
+          }
+          if (Array.isArray(data.recycled_items)) {
+            data.recycled_items.forEach((r: any) => {
+              const cat = String(r?.category || r?.type || '').toLowerCase();
+              if (cat.includes('lead')) {
+                [r.id, r.lead_number, r.originalData?.id, r.originalData?.lead_number]
+                  .map((x: any) => String(x || '').trim())
+                  .filter(Boolean)
+                  .forEach(s => explicitDeleteIds.add(s));
+              }
+            });
+          }
+          if (explicitDeleteIds.size > 0) {
+            const delArr = Array.from(explicitDeleteIds);
+            await LeadModel.deleteMany({
+              $or: [
+                { id: { $in: delArr } },
+                { lead_number: { $in: delArr } }
+              ]
+            }).catch(() => {});
+          }
         }
-      } else {
-        // Non-destructive sync: only delete explicitly removed/graduated/recycled leads,
-        // so stale browser tabs never wipe concurrent website/CRM leads.
-        const explicitDeleteIds = new Set<string>();
-        if (Array.isArray(data.deleted_lead_ids)) {
-          data.deleted_lead_ids.forEach((v: any) => {
-            const s = String(v || '').trim();
-            if (s) explicitDeleteIds.add(s);
-          });
-        }
-        if (Array.isArray(data.recycled_items)) {
-          data.recycled_items.forEach((r: any) => {
-            const cat = String(r?.category || r?.type || '').toLowerCase();
-            if (cat.includes('lead')) {
-              [r.id, r.lead_number, r.originalData?.id, r.originalData?.lead_number]
-                .map((x: any) => String(x || '').trim())
-                .filter(Boolean)
-                .forEach(s => explicitDeleteIds.add(s));
-            }
-          });
-        }
-        if (explicitDeleteIds.size > 0) {
-          const delArr = Array.from(explicitDeleteIds);
-          await LeadModel.deleteMany({
-            $or: [
-              { id: { $in: delArr } },
-              { lead_number: { $in: delArr } }
-            ]
-          }).catch(() => {});
-        }
-      }
-      await syncCollection(LeadModel, data.leads);
+        await syncCollection(LeadModel, data.leads);
+      })());
     }
     if (Array.isArray(data.bookings)) {
-      if (data.bookings.length === 0) {
-        if (allowDiffDeletes) await BookingModel.deleteMany({});
-      } else {
-        await syncCollection(BookingModel, data.bookings);
-        if (allowDiffDeletes) {
-          const activeBkgCodes = data.bookings.map((b: any) => String(b.booking_code || b.id || '')).filter(Boolean);
-          const activeBkgIds = data.bookings.map((b: any) => String(b.id || b.booking_code || '')).filter(Boolean);
-          await BookingModel.deleteMany({
-            $and: [
-              { booking_code: { $nin: activeBkgCodes } },
-              { id: { $nin: activeBkgIds } }
-            ]
-          }).catch(() => {});
+      tasks.push((async () => {
+        if (data.bookings.length === 0) {
+          if (canDiffDelete('bookings')) await BookingModel.deleteMany({});
+        } else {
+          await syncCollection(BookingModel, data.bookings);
+          if (canDiffDelete('bookings')) {
+            const activeBkgCodes = data.bookings.map((b: any) => String(b.booking_code || b.id || '')).filter(Boolean);
+            const activeBkgIds = data.bookings.map((b: any) => String(b.id || b.booking_code || '')).filter(Boolean);
+            await BookingModel.deleteMany({
+              $and: [
+                { booking_code: { $nin: activeBkgCodes } },
+                { id: { $nin: activeBkgIds } }
+              ]
+            }).catch(() => {});
+          }
         }
-      }
+      })());
     }
-    if (Array.isArray(data.invoices)) await syncCollection(InvoiceModel, data.invoices);
+    if (Array.isArray(data.invoices)) {
+      tasks.push(syncCollection(InvoiceModel, data.invoices));
+    }
     if (data._syncBankDetails === true && (Array.isArray(data.agency_bank_details) || Array.isArray(data.bank_details))) {
       const bList = data.agency_bank_details || data.bank_details;
-      await syncCollection(AgencyBankDetailModel, bList);
+      tasks.push(syncCollection(AgencyBankDetailModel, bList));
     }
     if (Array.isArray(data.agreements)) {
-      if (data.agreements.length === 0) {
-        if (allowDiffDeletes) await AgreementModel.deleteMany({});
-      } else {
-        await syncCollection(AgreementModel, data.agreements);
-        if (allowDiffDeletes) {
-          const activeCodes = data.agreements.map((a: any) => String(a.agreement_code || a.id || '')).filter(Boolean);
-          const activeIds = data.agreements.map((a: any) => String(a.id || a.agreement_code || '')).filter(Boolean);
-          await AgreementModel.deleteMany({
-            $and: [
-              { agreement_code: { $nin: activeCodes } },
-              { id: { $nin: activeIds } }
-            ]
-          }).catch(() => {});
+      tasks.push((async () => {
+        if (data.agreements.length === 0) {
+          if (canDiffDelete('agreements')) await AgreementModel.deleteMany({});
+        } else {
+          await syncCollection(AgreementModel, data.agreements);
+          if (canDiffDelete('agreements')) {
+            const activeCodes = data.agreements.map((a: any) => String(a.agreement_code || a.id || '')).filter(Boolean);
+            const activeIds = data.agreements.map((a: any) => String(a.id || a.agreement_code || '')).filter(Boolean);
+            await AgreementModel.deleteMany({
+              $and: [
+                { agreement_code: { $nin: activeCodes } },
+                { id: { $nin: activeIds } }
+              ]
+            }).catch(() => {});
+          }
         }
-      }
+      })());
     }
     const siteVisitsList = Array.isArray(data.site_visits)
       ? data.site_visits
@@ -737,274 +780,315 @@ export async function syncToMongoDB(data: any) {
         : (Array.isArray(data.scheduled_visits) ? data.scheduled_visits : null));
 
     if (Array.isArray(siteVisitsList) || (Array.isArray(data.deleted_visit_ids) && data.deleted_visit_ids.length > 0)) {
-      if (data._allowFullReset === true) {
-        const safeList = siteVisitsList || [];
-        if (safeList.length === 0) {
-          await SiteVisitModel.deleteMany({});
+      tasks.push((async () => {
+        if (data._allowFullReset === true) {
+          const safeList = siteVisitsList || [];
+          if (safeList.length === 0) {
+            await SiteVisitModel.deleteMany({});
+          } else {
+            const activeVisitIds = safeList
+              .map((v: any) => String(v.visitId || v.visitScheduleId || v.site_visit_code || v.id || ''))
+              .filter(Boolean);
+            if (activeVisitIds.length > 0) {
+              await SiteVisitModel.deleteMany({
+                $and: [
+                  { visitId: { $nin: activeVisitIds } },
+                  { visitScheduleId: { $nin: activeVisitIds } },
+                  { id: { $nin: activeVisitIds } }
+                ]
+              }).catch(() => {});
+            }
+          }
         } else {
-          const activeVisitIds = safeList
-            .map((v: any) => String(v.visitId || v.visitScheduleId || v.site_visit_code || v.id || ''))
-            .filter(Boolean);
-          if (activeVisitIds.length > 0) {
+          const explicitDeleteVisitIds = new Set<string>();
+          if (Array.isArray(data.deleted_visit_ids)) {
+            data.deleted_visit_ids.forEach((v: any) => {
+              const s = String(v || '').trim();
+              if (s) explicitDeleteVisitIds.add(s);
+            });
+          }
+          if (Array.isArray(data.recycled_items)) {
+            data.recycled_items.forEach((r: any) => {
+              const cat = String(r?.category || r?.type || '').toLowerCase();
+              if (cat.includes('visit')) {
+                [r.id, r.visitId, r.visitScheduleId, r.visitPlanId, r.originalData?.id, r.originalData?.visitId, r.originalData?.visitScheduleId, r.originalData?.visitPlanId]
+                  .map((x: any) => String(x || '').trim())
+                  .filter(Boolean)
+                  .forEach(s => explicitDeleteVisitIds.add(s));
+              }
+            });
+          }
+          if (explicitDeleteVisitIds.size > 0) {
+            const delArr = Array.from(explicitDeleteVisitIds);
             await SiteVisitModel.deleteMany({
-              $and: [
-                { visitId: { $nin: activeVisitIds } },
-                { visitScheduleId: { $nin: activeVisitIds } },
-                { id: { $nin: activeVisitIds } }
+              $or: [
+                { id: { $in: delArr } },
+                { visitId: { $in: delArr } },
+                { visitScheduleId: { $in: delArr } },
+                { site_visit_code: { $in: delArr } }
               ]
             }).catch(() => {});
           }
         }
-      } else {
-        // Non-destructive sync: only remove visits explicitly listed in deleted_visit_ids or recycled_items
-        const explicitDeleteVisitIds = new Set<string>();
-        if (Array.isArray(data.deleted_visit_ids)) {
-          data.deleted_visit_ids.forEach((v: any) => {
-            const s = String(v || '').trim();
-            if (s) explicitDeleteVisitIds.add(s);
-          });
+        if (Array.isArray(siteVisitsList)) {
+          await syncCollection(SiteVisitModel, siteVisitsList);
         }
-        if (Array.isArray(data.recycled_items)) {
-          data.recycled_items.forEach((r: any) => {
-            const cat = String(r?.category || r?.type || '').toLowerCase();
-            if (cat.includes('visit')) {
-              [r.id, r.visitId, r.visitScheduleId, r.visitPlanId, r.originalData?.id, r.originalData?.visitId, r.originalData?.visitScheduleId, r.originalData?.visitPlanId]
-                .map((x: any) => String(x || '').trim())
-                .filter(Boolean)
-                .forEach(s => explicitDeleteVisitIds.add(s));
-            }
-          });
-        }
-        if (explicitDeleteVisitIds.size > 0) {
-          const delArr = Array.from(explicitDeleteVisitIds);
-          await SiteVisitModel.deleteMany({
-            $or: [
-              { id: { $in: delArr } },
-              { visitId: { $in: delArr } },
-              { visitScheduleId: { $in: delArr } },
-              { site_visit_code: { $in: delArr } }
-            ]
-          }).catch(() => {});
-        }
-      }
-      if (Array.isArray(siteVisitsList)) {
-        await syncCollection(SiteVisitModel, siteVisitsList);
-      }
+      })());
     }
-    if (Array.isArray(data.brokerage_records)) await syncCollection(BrokerageModel, data.brokerage_records);
+    if (Array.isArray(data.brokerage_records)) {
+      tasks.push(syncCollection(BrokerageModel, data.brokerage_records));
+    }
     if (Array.isArray(data.followups) || (Array.isArray(data.deleted_followup_ids) && data.deleted_followup_ids.length > 0)) {
-      if (data._allowFullReset === true) {
-        const safeFolList = data.followups || [];
-        if (safeFolList.length === 0) {
-          await FollowupModel.deleteMany({});
-        } else {
-          const currentIds = safeFolList.map((f: any) => String(f.id || f._id)).filter(Boolean);
-          if (currentIds.length > 0) {
-            await FollowupModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+      tasks.push((async () => {
+        if (data._allowFullReset === true) {
+          const safeFolList = data.followups || [];
+          if (safeFolList.length === 0) {
+            await FollowupModel.deleteMany({});
+          } else {
+            const currentIds = safeFolList.map((f: any) => String(f.id || f._id)).filter(Boolean);
+            if (currentIds.length > 0) {
+              await FollowupModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+            }
+          }
+        } else if (Array.isArray(data.deleted_followup_ids) && data.deleted_followup_ids.length > 0) {
+          const delIds = data.deleted_followup_ids.map((id: any) => String(id || '').trim()).filter(Boolean);
+          if (delIds.length > 0) {
+            await FollowupModel.deleteMany({ id: { $in: delIds } }).catch(() => {});
           }
         }
-      } else if (Array.isArray(data.deleted_followup_ids) && data.deleted_followup_ids.length > 0) {
-        const delIds = data.deleted_followup_ids.map((id: any) => String(id || '').trim()).filter(Boolean);
-        if (delIds.length > 0) {
-          await FollowupModel.deleteMany({ id: { $in: delIds } }).catch(() => {});
+        if (Array.isArray(data.followups)) {
+          await syncCollection(FollowupModel, data.followups);
         }
-      }
-      if (Array.isArray(data.followups)) {
-        await syncCollection(FollowupModel, data.followups);
-      }
+      })());
     }
-    if (Array.isArray(data.teams)) await syncCollection(TeamModel, data.teams);
-    if (Array.isArray(data.branches)) await syncCollection(BranchModel, data.branches);
-    if (Array.isArray(data.cost_sheets)) await syncCollection(CostSheetModel, data.cost_sheets);
+    if (Array.isArray(data.teams)) tasks.push(syncCollection(TeamModel, data.teams));
+    if (Array.isArray(data.branches)) tasks.push(syncCollection(BranchModel, data.branches));
+    if (Array.isArray(data.cost_sheets)) tasks.push(syncCollection(CostSheetModel, data.cost_sheets));
     if (Array.isArray(data.cost_sheet_shares)) {
-      if (data.cost_sheet_shares.length === 0) {
-        if (allowDiffDeletes) await CostSheetShareModel.deleteMany({});
-      } else {
-        if (allowDiffDeletes) {
-          const currentIds = data.cost_sheet_shares.map((s: any) => String(s.id || s._id)).filter(Boolean);
-          if (currentIds.length > 0) {
-            await CostSheetShareModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+      tasks.push((async () => {
+        if (data.cost_sheet_shares.length === 0) {
+          if (canDiffDelete('cost_sheet_shares')) await CostSheetShareModel.deleteMany({});
+        } else {
+          if (canDiffDelete('cost_sheet_shares')) {
+            const currentIds = data.cost_sheet_shares.map((s: any) => String(s.id || s._id)).filter(Boolean);
+            if (currentIds.length > 0) {
+              await CostSheetShareModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+            }
           }
+          await syncCollection(CostSheetShareModel, data.cost_sheet_shares);
         }
-        await syncCollection(CostSheetShareModel, data.cost_sheet_shares);
-      }
+      })());
     }
     if (Array.isArray(data.property_units)) {
-      if (data.property_units.length === 0) {
-        if (allowDiffDeletes) await PropertyUnitModel.deleteMany({});
-      } else {
-        if (allowDiffDeletes) {
-          const currentIds = data.property_units.map((u: any) => String(u.id || u.unit_code || u._id)).filter(Boolean);
-          if (currentIds.length > 0) {
-            await PropertyUnitModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+      tasks.push((async () => {
+        if (data.property_units.length === 0) {
+          if (canDiffDelete('property_units')) await PropertyUnitModel.deleteMany({});
+        } else {
+          if (canDiffDelete('property_units')) {
+            const currentIds = data.property_units.map((u: any) => String(u.id || u.unit_code || u._id)).filter(Boolean);
+            if (currentIds.length > 0) {
+              await PropertyUnitModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+            }
           }
+          await syncCollection(PropertyUnitModel, data.property_units);
         }
-        await syncCollection(PropertyUnitModel, data.property_units);
-      }
+      })());
     }
     if (data.parking_stock_config && typeof data.parking_stock_config === 'object') {
-      await ParkingStockModel.updateOne(
+      tasks.push(ParkingStockModel.updateOne(
         { id: 'GLOBAL_PARKING_CONFIG' },
         { $set: { id: 'GLOBAL_PARKING_CONFIG', config: data.parking_stock_config } },
         { upsert: true }
-      ).catch(() => {});
+      ).catch(() => {}));
     }
     if (data.project_parking_stock && typeof data.project_parking_stock === 'object') {
-      await ParkingStockModel.updateOne(
+      tasks.push(ParkingStockModel.updateOne(
         { id: 'PROJECT_PARKING_MAP' },
         { $set: { id: 'PROJECT_PARKING_MAP', map: data.project_parking_stock } },
         { upsert: true }
-      ).catch(() => {});
+      ).catch(() => {}));
     }
     if (Array.isArray(data.role_permissions)) {
-      if (data.role_permissions.length === 0) {
-        if (allowDiffDeletes) await RolePermissionModel.deleteMany({});
-      } else {
-        if (allowDiffDeletes) {
-          const currentKeys = data.role_permissions.map((r: any) => String(r.role_key || r.role_code || r.id)).filter(Boolean);
-          if (currentKeys.length > 0) {
-            await RolePermissionModel.deleteMany({ role_key: { $nin: currentKeys } }).catch(() => {});
+      tasks.push((async () => {
+        if (data.role_permissions.length === 0) {
+          if (canDiffDelete('role_permissions')) await RolePermissionModel.deleteMany({});
+        } else {
+          if (canDiffDelete('role_permissions')) {
+            const currentKeys = data.role_permissions.map((r: any) => String(r.role_key || r.role_code || r.id)).filter(Boolean);
+            if (currentKeys.length > 0) {
+              await RolePermissionModel.deleteMany({ role_key: { $nin: currentKeys } }).catch(() => {});
+            }
           }
+          await syncCollection(RolePermissionModel, data.role_permissions);
         }
-        await syncCollection(RolePermissionModel, data.role_permissions);
-      }
+      })());
     }
     if (Array.isArray(data.custom_roles)) {
-      if (data.custom_roles.length === 0) {
-        if (allowDiffDeletes) await CustomRoleModel.deleteMany({});
-      } else {
-        if (allowDiffDeletes) {
-          const currentKeys = data.custom_roles.map((r: any) => String(r.key || r.id)).filter(Boolean);
-          if (currentKeys.length > 0) {
-            await CustomRoleModel.deleteMany({ key: { $nin: currentKeys } }).catch(() => {});
+      tasks.push((async () => {
+        if (data.custom_roles.length === 0) {
+          if (canDiffDelete('custom_roles')) await CustomRoleModel.deleteMany({});
+        } else {
+          if (canDiffDelete('custom_roles')) {
+            const currentKeys = data.custom_roles.map((r: any) => String(r.key || r.id)).filter(Boolean);
+            if (currentKeys.length > 0) {
+              await CustomRoleModel.deleteMany({ key: { $nin: currentKeys } }).catch(() => {});
+            }
           }
+          await syncCollection(CustomRoleModel, data.custom_roles);
         }
-        await syncCollection(CustomRoleModel, data.custom_roles);
-      }
+      })());
     }
     if (Array.isArray(data.notifications)) {
-      if (data.notifications.length === 0) {
-        if (allowDiffDeletes) await NotificationModel.deleteMany({});
-      } else {
-        if (allowDiffDeletes) {
-          const currentIds = data.notifications.map((n: any) => String(n.id || n._id)).filter(Boolean);
-          if (currentIds.length > 0) {
-            await NotificationModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+      tasks.push((async () => {
+        if (data.notifications.length === 0) {
+          if (canDiffDelete('notifications')) await NotificationModel.deleteMany({});
+        } else {
+          if (canDiffDelete('notifications')) {
+            const currentIds = data.notifications.map((n: any) => String(n.id || n._id)).filter(Boolean);
+            if (currentIds.length > 0) {
+              await NotificationModel.deleteMany({ id: { $nin: currentIds } }).catch(() => {});
+            }
           }
+          await syncCollection(NotificationModel, data.notifications);
         }
-        await syncCollection(NotificationModel, data.notifications);
-      }
+      })());
     }
     if (Array.isArray(data.matching_requests)) {
-      if (allowDiffDeletes) {
-        if (data.matching_requests.length === 0) {
-          await MatchingRequestModel.deleteMany({});
-        } else {
-          const activeReqIds = data.matching_requests.map((r: any) => String(r.requestId || r.id || '')).filter(Boolean);
-          const activeCustNums = data.matching_requests.map((r: any) => String(r.customerNumber || r.customer_number || '')).filter(Boolean);
-          await MatchingRequestModel.deleteMany({
-            $and: [
-              { requestId: { $nin: activeReqIds } },
-              { id: { $nin: activeReqIds } },
-              ...(activeCustNums.length > 0 ? [{ customerNumber: { $nin: activeCustNums } }] : [])
-            ]
-          }).catch(() => {});
+      tasks.push((async () => {
+        if (canDiffDelete('matching_requests')) {
+          if (data.matching_requests.length === 0) {
+            await MatchingRequestModel.deleteMany({});
+          } else {
+            const activeReqIds = data.matching_requests.map((r: any) => String(r.requestId || r.id || '')).filter(Boolean);
+            const activeCustNums = data.matching_requests.map((r: any) => String(r.customerNumber || r.customer_number || '')).filter(Boolean);
+            await MatchingRequestModel.deleteMany({
+              $and: [
+                { requestId: { $nin: activeReqIds } },
+                { id: { $nin: activeReqIds } },
+                ...(activeCustNums.length > 0 ? [{ customerNumber: { $nin: activeCustNums } }] : [])
+              ]
+            }).catch(() => {});
+          }
         }
-      }
-      await syncCollection(MatchingRequestModel, data.matching_requests);
+        await syncCollection(MatchingRequestModel, data.matching_requests);
+      })());
     }
     const pvaList = Array.isArray(data.pva_agreements) ? data.pva_agreements : (Array.isArray(data.project_visit_agreements) ? data.project_visit_agreements : null);
     if (Array.isArray(pvaList)) {
-      if (pvaList.length === 0) {
-        if (allowDiffDeletes) await ProjectVisitAgreementModel.deleteMany({});
-      } else {
-        await syncCollection(ProjectVisitAgreementModel, pvaList);
-        if (allowDiffDeletes) {
-          const activePvaIds = pvaList.map((p: any) => String(p.projectVisitAgreementId || p.id || '')).filter(Boolean);
-          const activeIds = pvaList.map((p: any) => String(p.id || p.projectVisitAgreementId || '')).filter(Boolean);
-          await ProjectVisitAgreementModel.deleteMany({
-            $and: [
-              { projectVisitAgreementId: { $nin: activePvaIds } },
-              { id: { $nin: activeIds } }
-            ]
-          }).catch(() => {});
+      tasks.push((async () => {
+        if (pvaList.length === 0) {
+          if (canDiffDelete('pva_agreements')) await ProjectVisitAgreementModel.deleteMany({});
+        } else {
+          await syncCollection(ProjectVisitAgreementModel, pvaList);
+          if (canDiffDelete('pva_agreements')) {
+            const activePvaIds = pvaList.map((p: any) => String(p.projectVisitAgreementId || p.id || '')).filter(Boolean);
+            const activeIds = pvaList.map((p: any) => String(p.id || p.projectVisitAgreementId || '')).filter(Boolean);
+            await ProjectVisitAgreementModel.deleteMany({
+              $and: [
+                { projectVisitAgreementId: { $nin: activePvaIds } },
+                { id: { $nin: activeIds } }
+              ]
+            }).catch(() => {});
+          }
         }
-      }
+      })());
     }
     if (Array.isArray(data.sourcing_requests)) {
-      if (allowDiffDeletes) {
-        if (data.sourcing_requests.length === 0) {
-          await SourcingRequestModel.deleteMany({});
-        } else {
-          const activeSrcIds = data.sourcing_requests.map((s: any) => String(s.id || s.sourcing_id || '')).filter(Boolean);
-          if (activeSrcIds.length > 0) {
-            await SourcingRequestModel.deleteMany({ id: { $nin: activeSrcIds } }).catch(() => {});
+      tasks.push((async () => {
+        if (canDiffDelete('sourcing_requests')) {
+          if (data.sourcing_requests.length === 0) {
+            await SourcingRequestModel.deleteMany({});
+          } else {
+            const activeSrcIds = data.sourcing_requests.map((s: any) => String(s.id || s.sourcing_id || '')).filter(Boolean);
+            if (activeSrcIds.length > 0) {
+              await SourcingRequestModel.deleteMany({ id: { $nin: activeSrcIds } }).catch(() => {});
+            }
           }
         }
-      }
-      await syncCollection(SourcingRequestModel, data.sourcing_requests);
+        await syncCollection(SourcingRequestModel, data.sourcing_requests);
+      })());
     }
     if (Array.isArray(data.visit_feedbacks)) {
-      if (allowDiffDeletes) {
-        if (data.visit_feedbacks.length === 0) {
-          await VisitFeedbackModel.deleteMany({});
-        } else {
-          const activeFbIds = data.visit_feedbacks.map((fb: any) => String(fb.id || fb.visitId || '')).filter(Boolean);
-          if (activeFbIds.length > 0) {
-            await VisitFeedbackModel.deleteMany({ id: { $nin: activeFbIds } }).catch(() => {});
+      tasks.push((async () => {
+        if (canDiffDelete('visit_feedbacks')) {
+          if (data.visit_feedbacks.length === 0) {
+            await VisitFeedbackModel.deleteMany({});
+          } else {
+            const activeFbIds = data.visit_feedbacks.map((fb: any) => String(fb.id || fb.visitId || '')).filter(Boolean);
+            if (activeFbIds.length > 0) {
+              await VisitFeedbackModel.deleteMany({ id: { $nin: activeFbIds } }).catch(() => {});
+            }
           }
         }
-      }
-      await syncCollection(VisitFeedbackModel, data.visit_feedbacks);
+        await syncCollection(VisitFeedbackModel, data.visit_feedbacks);
+      })());
     }
     if (Array.isArray(data.developers)) {
-      // Safely delete ONLY developers explicitly marked as recycled in recycled_items
-      if (allowDiffDeletes && Array.isArray(data.recycled_items)) {
-        const recycledDevIds = data.recycled_items
-          .filter((r: any) => r && (r.category === 'Developer' || r.type === 'Developer'))
-          .map((r: any) => String(r.id || r.originalData?.id || ''))
-          .filter(Boolean);
-        if (recycledDevIds.length > 0) {
-          await DeveloperModel.deleteMany({ id: { $in: recycledDevIds } }).catch(() => {});
-        }
-      }
-      await syncCollection(DeveloperModel, data.developers);
-    }
-    if (Array.isArray(data.verified_dev_projects)) {
-      if (data.verified_dev_projects.length === 0) {
-        if (allowDiffDeletes) await VerifiedDevProjectModel.deleteMany({}).catch(() => {});
-      } else {
-        if (allowDiffDeletes) {
-          const currentKeys = data.verified_dev_projects
-            .map((v: any) => v.key ? String(v.key) : `${String(v.developer || '').toLowerCase().trim()}:::${String(v.project || '').toLowerCase().trim()}`)
+      tasks.push((async () => {
+        if (allowDiffDeletes && Array.isArray(data.recycled_items)) {
+          const recycledDevIds = data.recycled_items
+            .filter((r: any) => r && (r.category === 'Developer' || r.type === 'Developer'))
+            .map((r: any) => String(r.id || r.originalData?.id || ''))
             .filter(Boolean);
-          if (currentKeys.length > 0) {
-            await VerifiedDevProjectModel.deleteMany({ key: { $nin: currentKeys } }).catch(() => {});
+          if (recycledDevIds.length > 0) {
+            await DeveloperModel.deleteMany({ id: { $in: recycledDevIds } }).catch(() => {});
           }
         }
-        await syncCollection(VerifiedDevProjectModel, data.verified_dev_projects);
-      }
+        await syncCollection(DeveloperModel, data.developers);
+      })());
     }
-    if (Array.isArray(data.rating_invites)) await syncCollection(RatingInviteModel, data.rating_invites);
+    if (Array.isArray(data.verified_dev_projects)) {
+      tasks.push((async () => {
+        if (data.verified_dev_projects.length === 0) {
+          if (canDiffDelete('verified_dev_projects')) await VerifiedDevProjectModel.deleteMany({}).catch(() => {});
+        } else {
+          if (canDiffDelete('verified_dev_projects')) {
+            const currentKeys = data.verified_dev_projects
+              .map((v: any) => v.key ? String(v.key) : `${String(v.developer || '').toLowerCase().trim()}:::${String(v.project || '').toLowerCase().trim()}`)
+              .filter(Boolean);
+            if (currentKeys.length > 0) {
+              await VerifiedDevProjectModel.deleteMany({ key: { $nin: currentKeys } }).catch(() => {});
+            }
+          }
+          await syncCollection(VerifiedDevProjectModel, data.verified_dev_projects);
+        }
+      })());
+    }
+    if (Array.isArray(data.rating_invites)) {
+      tasks.push(syncCollection(RatingInviteModel, data.rating_invites));
+    }
     if (Array.isArray(data.audit_logs) && data.audit_logs.length > 0) {
-      await syncCollection(AuditLogModel, data.audit_logs);
+      tasks.push(syncCollection(AuditLogModel, data.audit_logs));
     }
     if (Array.isArray(data.files)) {
-      if (data.files.length === 0) {
-        if (allowDiffDeletes) await FileModel.deleteMany({});
-      } else {
-        if (allowDiffDeletes) {
-          const currentIds = data.files.map((f: any) => String(f.id || f._id)).filter(Boolean);
-          await FileModel.deleteMany({ id: { $nin: currentIds } });
+      tasks.push((async () => {
+        if (data.files.length === 0) {
+          if (canDiffDelete('files')) await FileModel.deleteMany({});
+        } else {
+          if (canDiffDelete('files')) {
+            const currentIds = data.files.map((f: any) => String(f.id || f._id)).filter(Boolean);
+            await FileModel.deleteMany({ id: { $nin: currentIds } });
+          }
+          await syncCollection(FileModel, data.files);
         }
-        await syncCollection(FileModel, data.files);
-      }
+      })());
     }
 
-    await syncCountersFromData(data);
+    if (tasks.length > 0) {
+      const results = await Promise.allSettled(tasks);
+      results.forEach((r) => {
+        if (r.status === 'rejected') {
+          console.warn('MongoDB Parallel Sync Task Warning:', r.reason?.message || r.reason);
+        }
+      });
+    }
 
-    const syncedKeys = Object.keys(data || {}).filter(k => Array.isArray(data[k]));
-    console.log(`⚡ MongoDB Atlas Live Sync Complete (${syncedKeys.length > 0 ? syncedKeys.join(', ') : 'records'})`);
+    if (data._skipCounters !== true) {
+      await syncCountersFromData(data);
+    }
+
+    const syncedKeys = Object.keys(data || {}).filter(k => !k.startsWith('_') && Array.isArray(data[k]));
+    console.log(`⚡ MongoDB Atlas Parallel Sync Complete (${syncedKeys.length > 0 ? syncedKeys.join(', ') : 'records'})`);
   } catch (e: any) {
     console.error('MongoDB Live Sync Error:', e.message);
   }

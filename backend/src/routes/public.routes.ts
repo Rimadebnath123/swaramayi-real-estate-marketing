@@ -25,7 +25,9 @@ import {
   deletePublicAdvisorRatingById,
   getPublicFavorites,
   togglePublicFavorite,
-  clearPublicFavorites
+  clearPublicFavorites,
+  getPublicInvoiceByNumber,
+  submitPublicInvoicePaymentProof
 } from '../controllers/public.controller.js';
 
 const router = Router();
@@ -67,5 +69,9 @@ router.get('/agents', getPublicAgents);
 router.get('/favorites', getPublicFavorites);
 router.post('/favorites/toggle', togglePublicFavorite);
 router.delete('/favorites', clearPublicFavorites);
+
+// Public Scoped Invoice Payment Portal (no full CRM sync exposure)
+router.get('/invoice/:invoiceNumber', getPublicInvoiceByNumber);
+router.post('/invoice/:invoiceNumber/submit-payment-proof', submitPublicInvoicePaymentProof);
 
 export default router;

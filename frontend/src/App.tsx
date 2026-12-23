@@ -1,4 +1,4 @@
-// SAFEGUARD: Wipe any legacy localStorage caches for MongoDB-backed CRM records
+﻿// SAFEGUARD: Wipe any legacy localStorage caches for MongoDB-backed CRM records
 try {
   if (typeof window !== 'undefined' && window.localStorage) {
     localStorage.removeItem('swaramayi_recycled_items');
@@ -114,7 +114,7 @@ import { VisitManagementView, VisitModals, useVisitManagement, sanitizeScheduled
 import { CostSheetSharingView, CostSheetModals, useCostSheetManagement, parsePriceToNumeric, parseSqftToNumeric, formatIndianRupees } from './components/CostSheetSharingView';
 import { CustomerManagementView, useCustomerManagement } from './components/CustomerManagementView';
 const UpdateRequirementNineStepModal = React.lazy(() => import('./components/UpdateRequirementNineStepModal').then(m => ({ default: m.UpdateRequirementNineStepModal })));
-import { LeadManagementView, LeadIntakeModals, useLeadManagement, sanitizeLeadRecords, getLocalTodayDateStr } from './components/LeadManagementView';
+import { LeadManagementView, LeadIntakeModals, NotInterestedModal, NotInterestedModalState, useLeadManagement, sanitizeLeadRecords, getLocalTodayDateStr, matchesLeadInboxTab } from './components/LeadManagementView';
 import { MatchingManagementView, useMatchingManagement, ShiftToMatchingModal, calculatePropertyMatchScore } from './components/MatchingManagementView';
 const PropertySourcingRequestsView = React.lazy(() => import('./components/PropertySourcingRequestsView').then(m => ({ default: m.PropertySourcingRequestsView })));
 import { ReportModals, useCrmReport } from './components/CrmReportView';
@@ -123,6 +123,7 @@ const WebsitePortalView = React.lazy(() => import('./components/WebsitePortalVie
 import { MultiSelectFloorSelector } from './components/MultiSelectFloorSelector';
 import { LocationAutocompleteInput } from './components/LocationAutocompleteInput';
 import { SearchablePropertySelect } from './components/SearchablePropertySelect';
+import { MainDashboardView } from './components/MainDashboardView';
 import { SearchableCustomerSelect } from './components/SearchableCustomerSelect';
 import { loadGoogleMapsApi, geocodeAddress, getGoogleMapsApiKey, reverseGeocodeCoords, computeMultiStopRoadRoute } from './utils/googleMapsLoader';
 
@@ -317,7 +318,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
   const [searchCategoryFilter, setSearchCategoryFilter] = useState<string>('ALL');
-  const [dateFilter, setDateFilter] = useState<'today' | 'this_week' | 'this_month' | 'this_quarter' | 'this_year'>('this_month');
+  const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'yesterday' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'this_quarter' | 'this_year'>('all');
 
   // Display Theme Mode (Dark vs Light) - persisted per user in MongoDB
   // Window Width & Mobile Responsiveness State
@@ -420,10 +421,12 @@ export default function App() {
     setActiveTab,
     setActiveCostSheetShareSubTab: (val: any) => setActiveCostSheetShareSubTab(val),
     setSearchQuery,
-    syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDB(overrideData),
+    syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDBVoid(overrideData),
     downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => downloadFormattedCSV(rows, filenamePrefix)
   });
-  const [activeProjectSubTab, setActiveProjectSubTab] = useState<'property_master' | 'live_inventory_board' | 'map_radius' | 'price_security' | 'deal_pipeline_tracker' | 'add_property_master' | 'introduction_register'>('property_master');
+  const [activeProjectSubTab, setActiveProjectSubTab] = useState<'property_master' | 'live_inventory_board' | 'map_radius' | 'price_security' | 'deal_pipeline_tracker' | 'add_property_master' | 'introduction_register' | 'developer_master_vault'>('property_master');
+  const [propertyStatusFilter, setPropertyStatusFilter] = useState<'ALL' | 'AVAILABLE'>('ALL');
+  const [billingStatusFilter, setBillingStatusFilter] = useState<'ALL' | 'PAID_SETTLED' | 'UNPAID_PENDING' | 'DUE_RECEIVABLES'>('ALL');
   // Agreement Management State, Helpers & Export (from AgreementManagementView.tsx)
   const {
     activeAgreementSubTab,
@@ -479,6 +482,7 @@ export default function App() {
   const [geofenceVerified, setGeofenceVerified] = useState<boolean>(true);
   const [visitFeedbackRating, setVisitFeedbackRating] = useState<number>(5);
   const [visitFeedbackIntent, setVisitFeedbackIntent] = useState<'HOT' | 'WARM' | 'COLD' | 'NOT_INTERESTED'>('HOT');
+  const [showNotInterestedModal, setShowNotInterestedModal] = useState<NotInterestedModalState | null>(null);
 
   const [currentPath, setCurrentPath] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -847,9 +851,6 @@ export default function App() {
     const maxVal = allNums.length > 0 ? Math.max(0, ...allNums) : 0;
     return previewNextCode('property', maxVal, offset);
   };
-  const [bulkPropertyCsvText, setBulkPropertyCsvText] = useState(
-    `ProjectID, PropertyTitle, DeveloperName, Locality, City, PropertyCategoryType, BHKConfiguration, SuperBuiltupArea, DeductionPct, CarpetArea, VastuFacing, PossessionStatus, HandoverMonthAndYear, AskingPrice, PricePerSqft, GSTPct, AmenityCharges, ParkingRequired, CarParkingSlot, ParkingPrice, MonthlyMaintenance, StatusInventory, TowerBlock, FloorNumber, TotalFloors, UnitNumber, Furnishing, KeysCustody, ProjectPostingID, ArchitecturalDescription`
-  );
   const [bulkProjectDevCsvText, setBulkProjectDevCsvText] = useState(
     `DeveloperName, ProjectTitle, DeveloperMobile, DeveloperAltMobile, Email, Locality, City, FullAddress, Latitude, Longitude, PossessionStatus, HandoverMonthAndYear, TotalCoveredParkingCapacity, CoveredParkingRate, TotalEVParkingCapacity, EVParkingRate, TotalOpenParkingCapacity, OpenParkingRate, SelectedAmenities, BuildingPhotos`
   );
@@ -908,9 +909,6 @@ export default function App() {
   };
 
   // Advanced Property Master Inventory Form State
-
-  // Customer 360° and Property 360° Drawer States
-  const [selectedProperty360, setSelectedProperty360] = useState<any>(null);
   const [followupSubTab, setFollowupSubTab] = useState<'overdue' | 'today' | 'tomorrow' | 'upcoming' | 'none'>('overdue');
   const [salespersonFilter, setSalespersonFilter] = useState<string>('ALL');
 
@@ -1141,7 +1139,7 @@ export default function App() {
     getLoggedInExecutiveName,
     formatBudgetSummaryText,
     budgetToRupees,
-    syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDB(overrideData),
+    syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDBVoid(overrideData),
     downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => downloadFormattedCSV(rows, filenamePrefix),
     filterBhk
   });
@@ -1180,7 +1178,7 @@ export default function App() {
     setVisitPlans: (val: any) => setVisitPlans(val),
     getMatchingRequestsQueue: () => matchingRequestsQueue,
     setMatchingRequestsQueue: (val: any) => setMatchingRequestsQueue(val),
-    syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDB(overrideData)
+    syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDBVoid(overrideData)
   });
 
   // 6.5. CENTRAL LEADS MASTER STORE & MANAGEMENT HOOK (from LeadManagementView.tsx)
@@ -1221,6 +1219,7 @@ export default function App() {
     setNewLeadForm,
     duplicateAlert,
     setDuplicateAlert,
+    liveStep2Duplicate,
     followupDate,
     setFollowupDate,
     followupTime,
@@ -1249,80 +1248,374 @@ export default function App() {
     getLoggedInExecutiveName,
     normalizeBudgetUnit,
     formatBudgetSummaryText,
-    syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDB(overrideData),
+    syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDBVoid(overrideData),
     downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => downloadFormattedCSV(rows, filenamePrefix)
   });
 
-  // System Call Alerts & Follow-Up Notifications Store
+  // System Call Alerts & Follow-Up Notifications Store (100% Live & Dynamic)
   const [showNotificationDrawer, setShowNotificationDrawer] = useState<boolean>(false);
+  const [alertFilterTab, setAlertFilterTab] = useState<'ALL' | 'OVERDUE' | 'TODAY' | 'FOLLOWUP' | 'LEAD' | 'VISIT'>('ALL');
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>(() => {
+    try {
+      const saved = sessionStorage.getItem('srm_dismissed_call_alerts');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [alertClockTick, setAlertClockTick] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setAlertClockTick(Date.now()), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const persistDismissedAlert = React.useCallback((idsToAdd: string[]) => {
+    setDismissedAlertIds(prev => {
+      const next = Array.from(new Set([...prev, ...idsToAdd]));
+      try {
+        sessionStorage.setItem('srm_dismissed_call_alerts', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
 
   const [systemNotifications, setSystemNotifications] = useState<any[]>([]);
 
+  const parseAlertDateTime = (rawDate: any, rawTime: any, todayStr: string) => {
+    const dRaw = String(rawDate || '').trim();
+    const tRaw = String(rawTime || '').trim();
+    let dateStr = '';
+    let timePart = '';
+
+    if (dRaw.includes('T')) {
+      const parts = dRaw.split('T');
+      dateStr = parts[0].slice(0, 10);
+      timePart = (parts[1] || '').slice(0, 5);
+    } else if (/^\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}/.test(dRaw)) {
+      const parts = dRaw.split(/\s+/);
+      dateStr = parts[0];
+      timePart = parts[1].slice(0, 5);
+    } else if (/^\d{4}-\d{2}-\d{2}/.test(dRaw)) {
+      dateStr = dRaw.slice(0, 10);
+    } else {
+      dateStr = dRaw;
+    }
+
+    // Avoid duplicating time if rawDate already contained it
+    if (!timePart && tRaw) {
+      timePart = tRaw;
+    }
+
+    // Format HH:mm (24h) cleanly into readable 12h format (e.g. 17:00 -> 5:00 PM)
+    let displayTime = timePart;
+    let sortHour = 11;
+    let sortMin = 0;
+    const m24 = String(timePart).match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+    if (m24) {
+      let hh = parseInt(m24[1], 10);
+      const mm = parseInt(m24[2], 10);
+      const ampm = (m24[3] || '').toUpperCase();
+      if (ampm === 'PM' && hh < 12) hh += 12;
+      if (ampm === 'AM' && hh === 12) hh = 0;
+      sortHour = hh;
+      sortMin = mm;
+      const period = hh >= 12 ? 'PM' : 'AM';
+      const h12 = hh % 12 === 0 ? 12 : hh % 12;
+      displayTime = `${h12}:${String(mm).padStart(2, '0')} ${period}`;
+    }
+
+    const nowDate = new Date(alertClockTick);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const nowTimeHHMM = `${pad(nowDate.getHours())}:${pad(nowDate.getMinutes())}`;
+    const itemHHMM = `${pad(sortHour)}:${pad(sortMin)}`;
+
+    const isValidIso = /^\d{4}-\d{2}-\d{2}$/.test(dateStr);
+    const isOverdue = isValidIso
+      ? (dateStr < todayStr || (dateStr === todayStr && Boolean(timePart) && itemHHMM < nowTimeHHMM))
+      : false;
+    const isToday = isValidIso && dateStr === todayStr;
+
+    const displayDate = isValidIso
+      ? new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })
+      : dateStr;
+
+    const sortTs = isValidIso
+      ? new Date(`${dateStr}T${pad(sortHour)}:${pad(sortMin)}:00`).getTime()
+      : Number.MAX_SAFE_INTEGER;
+
+    return { dateStr, displayDate, displayTime, isOverdue, isToday, sortTs };
+  };
+
   const uniqueNotifications = useMemo<any[]>(() => {
-    const list: any[] = (systemNotifications || []).filter((n: any) => n.id !== 'NOTIF-SEED-1' && n.customer_name !== 'Bishwajit Pandey');
+    const dismissedSet = new Set(dismissedAlertIds);
     const todayStr = getLocalTodayDateStr();
+    const list: any[] = [];
 
-    // Add dynamic call alerts from customers ONLY if they have a scheduled next_followup date that is due (Today or Overdue)
-    (customers || []).forEach(c => {
-      if (c.next_followup && (c.next_followup <= todayStr || c.followup_status === 'PENDING')) {
-        const id = `NOTIF-CUS-${c.id || c.customer_number}`;
-        if (!list.some(n => n.id === id || (c.customer_number && n.customer_number === c.customer_number))) {
-          const isOverdue = c.next_followup < todayStr;
-          list.push({
-            id,
-            type: 'CALL_ALERT',
-            title: isOverdue ? '⚠️ OVERDUE Call Alert: Follow-up Pending' : '📞 Call Alert: Scheduled Follow-up Due Today',
-            customer_name: c.full_name || c.name || 'Registered Customer',
-            customer_number: c.customer_number,
-            mobile: c.mobile || c.alternate_mobile || '',
-            scheduled_date: c.next_followup,
-            scheduled_time: c.next_followup_time || '11:00 AM',
-            message: `${c.configuration || 'Requirement'} in ${c.preferred_location || c.city || 'Hyderabad'} ${c.budget_max ? `- Budget: ₹${(c.budget_max).toLocaleString('en-IN')}` : ''}`,
-            priority: isOverdue ? 'HIGH' : 'MEDIUM',
-            is_read: false,
-            created_at: c.created_at || new Date().toLocaleString()
-          });
-        }
-      }
+    // Helper: unified Cost Sheet vs Site Visit follow-up classification (matches CostSheetSharingView & VisitManagementView)
+    const isCsFollowupRecord = (fol: any): boolean => {
+      if (!fol) return false;
+      return (
+        fol.followup_category === 'COST_SHEET' ||
+        String(fol.visitScheduleId || '').trim() === 'N/A (Cost Sheet)' ||
+        (!fol.followup_category && String(fol.id || '').toUpperCase().startsWith('FOL-CS-'))
+      );
+    };
+
+    // 1. Explicit persisted system notifications
+    (systemNotifications || []).forEach((n: any) => {
+      if (!n || n.id === 'NOTIF-SEED-1' || n.customer_name === 'Bishwajit Pandey') return;
+      if (dismissedSet.has(n.id)) return;
+      const dt = parseAlertDateTime(n.scheduled_date, n.scheduled_time, todayStr);
+      list.push({
+        ...n,
+        sourceType: n.sourceType || 'SYSTEM',
+        sourceLabel: n.sourceLabel || 'ALERT',
+        storageLocation: n.storageLocation || 'CRM Follow-Up Record',
+        displayDate: dt.displayDate || n.scheduled_date || '',
+        displayTime: dt.displayTime || '',
+        isOverdue: dt.isOverdue,
+        isToday: dt.isToday,
+        sortTs: dt.sortTs
+      });
     });
 
-    // Add dynamic call alerts from scheduledVisits ONLY if scheduled date is due (Today or Overdue) and status is PENDING/SCHEDULED
-    (scheduledVisits || []).forEach(v => {
+    // 2. Live Follow-ups (Cost Sheet Sharing → Need to Followup & Visit Management → Need to Followup)
+    (followups || []).forEach((fol: any) => {
+      if (!fol) return;
+      const st = String(fol.status || 'PENDING').toUpperCase();
+      if (['COMPLETED', 'DONE', 'CANCELLED', 'CLOSED', 'NOT_INTERESTED'].includes(st)) return;
+      const dt = parseAlertDateTime(fol.followupDate, fol.followupTime, todayStr);
+      if (!dt.dateStr || dt.dateStr > todayStr) return;
+      const id = `NOTIF-FOL-${fol.id}`;
+      if (dismissedSet.has(id)) return;
+      const isCsFol = isCsFollowupRecord(fol);
+      list.push({
+        id,
+        sourceType: 'FOLLOWUP',
+        followupId: fol.id,
+        isCsFollowup: isCsFol,
+        sourceLabel: isCsFol ? 'COST SHEET FOLLOW-UP' : 'VISIT FOLLOW-UP',
+        storageLocation: isCsFol ? 'Cost Sheet Sharing → Need to Followup' : 'Visit Management → Need to Followup',
+        searchKey: String(fol.id || fol.customerMobile || fol.customerNumber || fol.customerName || '').trim(),
+        type: 'FOLLOWUP_ALERT',
+        title: dt.isOverdue ? 'OVERDUE Follow-up Call' : 'Follow-up Due Today',
+        customer_name: fol.customerName || 'Customer',
+        customer_number: fol.customerNumber || '',
+        mobile: fol.customerMobile || '',
+        scheduled_date: dt.dateStr,
+        displayDate: dt.displayDate,
+        displayTime: dt.displayTime,
+        message: fol.remarks || fol.notes || `${fol.propertyTitle || 'Property'} follow-up scheduled`,
+        priority: dt.isOverdue ? 'HIGH' : 'MEDIUM',
+        isOverdue: dt.isOverdue,
+        isToday: dt.isToday,
+        is_read: false,
+        sortTs: dt.sortTs
+      });
+    });
+
+    // 3. Live Lead Callbacks / No Response Alerts
+    const customerNumberSet = new Set<string>();
+    const customerMobileSet = new Set<string>();
+    (customers || []).forEach((c: any) => {
+      if (!c) return;
+      const cn = String(c.customer_number || '').trim().toLowerCase();
+      const cm = String(c.mobile || c.phone || '').replace(/\D/g, '');
+      if (cn) customerNumberSet.add(cn);
+      if (cm.length >= 10) customerMobileSet.add(cm.slice(-10));
+    });
+
+    (leadsList || []).forEach((l: any) => {
+      if (!l) return;
+      const st = String(l.call_disposition || l.lead_status || l.status || '').toUpperCase();
+      const rawLeadStatus = String(l.lead_status || '').toUpperCase();
+      if (['NOT_INTERESTED', 'CONVERTED', 'COMPLETED', 'CLOSED', 'LOST', 'JUNK'].includes(st)) return;
+      const folSt = String(l.followup_status || '').toUpperCase();
+      if (folSt === 'COMPLETED' || folSt === 'DONE') return;
+      const rawDate = l.next_followup || '';
+      if (!rawDate) return;
+      const dt = parseAlertDateTime(rawDate, l.next_followup_time, todayStr);
+      if (!dt.dateStr || dt.dateStr > todayStr) return;
+      const id = `NOTIF-LEAD-${l.lead_number || l.id}`;
+      if (dismissedSet.has(id)) return;
+
+      const lCn = String(l.customer_number || '').trim().toLowerCase();
+      const lMobDigits = String(l.mobile || l.phone || '').replace(/\D/g, '');
+      const lMob10 = lMobDigits.length >= 10 ? lMobDigits.slice(-10) : lMobDigits;
+      const matchedCust = (customers || []).find((c: any) => {
+        if (!c) return false;
+        const cCn = String(c.customer_number || '').trim().toLowerCase();
+        const cMobDigits = String(c.mobile || c.phone || '').replace(/\D/g, '');
+        const cMob10 = cMobDigits.length >= 10 ? cMobDigits.slice(-10) : cMobDigits;
+        return (lCn && cCn && cCn === lCn) || (lMob10.length >= 7 && cMob10 && cMob10 === lMob10);
+      });
+      const movedOutOfLeadVault =
+        rawLeadStatus === 'MATCHING_DONE' ||
+        (rawLeadStatus === 'MATCHING_PENDING' && Boolean(l.matching_id) && Boolean((lCn && customerNumberSet.has(lCn)) || (lMob10.length >= 7 && customerMobileSet.has(lMob10))));
+
+      const isNoResp = matchesLeadInboxTab(l, 'no_response', todayStr);
+      let targetLeadTab = 'all';
+      let targetLeadTabLabel = 'All Leads';
+      if (isNoResp) {
+        targetLeadTab = 'no_response';
+        targetLeadTabLabel = 'No Response';
+      } else if (matchesLeadInboxTab(l, 'call_back_later', todayStr)) {
+        targetLeadTab = 'call_back_later';
+        targetLeadTabLabel = 'Call Back Later';
+      } else if (matchesLeadInboxTab(l, 'pending_call', todayStr)) {
+        targetLeadTab = 'pending_call';
+        targetLeadTabLabel = 'Pending Call';
+      } else if (matchesLeadInboxTab(l, 'overdue_followups', todayStr)) {
+        targetLeadTab = 'overdue_followups';
+        targetLeadTabLabel = 'Overdue Follow-ups';
+      } else if (matchesLeadInboxTab(l, 'today_followups', todayStr)) {
+        targetLeadTab = 'today_followups';
+        targetLeadTabLabel = "Today's Follow-ups";
+      }
+
+      list.push({
+        id,
+        sourceType: 'LEAD',
+        leadId: l.id,
+        leadNumber: l.lead_number,
+        isNoResponse: isNoResp,
+        movedOutOfLeadVault,
+        matchedCustomerRecord: matchedCust || null,
+        targetLeadTab,
+        sourceLabel: isNoResp ? 'NO RESPONSE LEAD' : 'LEAD CALLBACK',
+        storageLocation: movedOutOfLeadVault
+          ? 'Moved past Lead Vault — Click View Records for live stage'
+          : `Lead Management → ${targetLeadTabLabel}`,
+        searchKey: String(l.lead_number || l.mobile || l.phone || l.customer_name || l.name || '').trim(),
+        type: 'LEAD_ALERT',
+        title: isNoResp
+          ? (dt.isOverdue ? 'OVERDUE Retry Call (No Response)' : 'Retry Call Due Today')
+          : (dt.isOverdue ? 'OVERDUE Lead Callback' : 'Lead Callback Due Today'),
+        customer_name: l.customer_name || l.name || 'Lead',
+        customer_number: l.customer_number || '',
+        mobile: l.mobile || l.phone || '',
+        scheduled_date: dt.dateStr,
+        displayDate: dt.displayDate,
+        displayTime: dt.displayTime,
+        message: l.notes || `${l.requirement || l.preferred_locality || 'Property enquiry'}`,
+        priority: dt.isOverdue ? 'HIGH' : 'MEDIUM',
+        isOverdue: dt.isOverdue,
+        isToday: dt.isToday,
+        is_read: false,
+        sortTs: dt.sortTs
+      });
+    });
+
+    // 4. Live Customer Follow-Up Alerts
+    (customers || []).forEach((c: any) => {
+      if (!c || !c.next_followup) return;
+      const folSt = String(c.followup_status || '').toUpperCase();
+      if (folSt === 'COMPLETED' || folSt === 'DONE' || folSt === 'CLOSED') return;
+      const dt = parseAlertDateTime(c.next_followup, c.next_followup_time, todayStr);
+      if (!dt.dateStr || dt.dateStr > todayStr) return;
+      const id = `NOTIF-CUS-${c.id || c.customer_number}`;
+      if (dismissedSet.has(id)) return;
+      list.push({
+        id,
+        sourceType: 'CUSTOMER',
+        customerRecord: c,
+        sourceLabel: 'CUSTOMER FOLLOW-UP',
+        storageLocation: 'Customer Management → Customer 360 Profile',
+        searchKey: String(c.customer_number || c.mobile || c.full_name || c.name || '').trim(),
+        type: 'CALL_ALERT',
+        title: dt.isOverdue ? 'OVERDUE Customer Follow-up' : 'Customer Follow-up Due Today',
+        customer_name: c.full_name || c.name || 'Registered Customer',
+        customer_number: c.customer_number || '',
+        mobile: c.mobile || c.alternate_mobile || '',
+        scheduled_date: dt.dateStr,
+        displayDate: dt.displayDate,
+        displayTime: dt.displayTime,
+        message: `${c.configuration || 'Requirement'} in ${c.preferred_location || c.city || 'Kolkata'}${c.budget_max ? ` • Budget: ₹${Number(c.budget_max).toLocaleString('en-IN')}` : ''}`,
+        priority: dt.isOverdue ? 'HIGH' : 'MEDIUM',
+        isOverdue: dt.isOverdue,
+        isToday: dt.isToday,
+        is_read: false,
+        sortTs: dt.sortTs
+      });
+    });
+
+    // 5. Live Scheduled Site Visits Due Today / Overdue
+    (scheduledVisits || []).forEach((v: any) => {
+      if (!v) return;
       const vDate = v.scheduledDate || v.visit_date || v.date;
-      const vStatus = (v.status || '').toUpperCase();
-      if (vDate && vDate <= todayStr && vStatus !== 'COMPLETED' && vStatus !== 'CANCELLED') {
-        const id = `NOTIF-SV-${v.id || v.visitId || Math.random()}`;
-        if (!list.some(n => n.id === id || (v.site_visit_code && n.site_visit_code === v.site_visit_code))) {
-          list.push({
-            id,
-            type: 'SITE_VISIT',
-            title: '🚗 Site Visit Call Alert: Visit Confirmation Due',
-            customer_name: v.customerName || v.customer_name || 'Site Visitor',
-            customer_number: v.customerNumber || v.customer_number || '',
-            mobile: v.mobile || v.customerMobile || '',
-            site_visit_code: v.site_visit_code || v.visitId,
-            scheduled_date: vDate,
-            scheduled_time: v.scheduledTime || '11:00 AM',
-            message: `Site visit scheduled for ${v.propertyTitle || v.project_name || 'Property'}`,
-            priority: 'HIGH',
-            is_read: false,
-            created_at: v.created_at || new Date().toLocaleString()
-          });
-        }
-      }
+      if (!vDate) return;
+      const vStatus = String(v.status || '').toUpperCase();
+      if (['COMPLETED', 'VISIT_DONE', 'CANCELLED', 'NOT_INTERESTED'].includes(vStatus)) return;
+      const dt = parseAlertDateTime(vDate, v.scheduledTime || v.visit_time, todayStr);
+      if (!dt.dateStr || dt.dateStr > todayStr) return;
+      const visitCode = v.site_visit_code || v.visitId || v.visitScheduleId || v.id || '';
+      const id = `NOTIF-SV-${v.id || v.visitId || v.visitScheduleId || v.site_visit_code}`;
+      if (dismissedSet.has(id)) return;
+      const visitSubTab = (vStatus === 'SENT_TO_FOLLOWUP' || vStatus === 'FOLLOWUP')
+        ? 'need_to_followup'
+        : (vStatus === 'OTP_VERIFIED' || v.otpVerified)
+          ? 'visit_otp_checkin'
+          : 'visit_scheduler';
+      const visitStorageLoc = visitSubTab === 'need_to_followup'
+        ? 'Visit Management → Need to Followup'
+        : visitSubTab === 'visit_otp_checkin'
+          ? 'Visit Management → OTP Verification & Check-In'
+          : 'Visit Management → Single Site Visit Scheduler';
+      list.push({
+        id,
+        sourceType: 'VISIT',
+        site_visit_code: visitCode,
+        visitSubTab,
+        sourceLabel: 'SITE VISIT',
+        storageLocation: visitStorageLoc,
+        searchKey: String(visitCode || v.mobile || v.customerMobile || v.customerName || v.customer_name || '').trim(),
+        type: 'SITE_VISIT',
+        title: dt.isOverdue ? 'OVERDUE Site Visit Confirmation' : 'Site Visit Confirmation Due Today',
+        customer_name: v.customerName || v.customer_name || 'Site Visitor',
+        customer_number: v.customerNumber || v.customer_number || '',
+        mobile: v.mobile || v.customerMobile || '',
+        scheduled_date: dt.dateStr,
+        displayDate: dt.displayDate,
+        displayTime: dt.displayTime,
+        message: `Site visit for ${v.propertyTitle || v.project_name || (v.stops && v.stops[0]?.propertyTitle) || 'Property'}`,
+        priority: 'HIGH',
+        isOverdue: dt.isOverdue,
+        isToday: dt.isToday,
+        is_read: false,
+        sortTs: dt.sortTs
+      });
     });
 
-    // Deduplicate by customer_number, mobile, or id
-    return Array.from(
+    // Deduplicate by alert ID (or mobile+sourceType) and sort most urgent / overdue first
+    const deduped = Array.from(
       list.reduce((map, item) => {
-        const key = item.id || item.customer_number || (item.mobile ? item.mobile.replace(/[^0-9]/g, '') : item.title);
-        if (!map.has(key)) {
+        const mobDigits = String(item.mobile || '').replace(/\D/g, '').slice(-10);
+        const key = item.sourceType === 'FOLLOWUP' || item.sourceType === 'VISIT'
+          ? item.id
+          : (mobDigits.length >= 10 ? `${item.sourceType}-${mobDigits}` : item.id);
+        const prev = map.get(key);
+        if (!prev || item.sortTs < prev.sortTs) {
           map.set(key, item);
         }
         return map;
       }, new Map<string, any>()).values()
     );
-  }, [systemNotifications, customers, scheduledVisits]);
+
+    return deduped.sort((a, b) => {
+      if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+      return (a.sortTs || 0) - (b.sortTs || 0);
+    });
+  }, [systemNotifications, followups, leadsList, customers, scheduledVisits, dismissedAlertIds, alertClockTick]);
+
+  const overdueAlertCount = useMemo(() => uniqueNotifications.filter(n => n.isOverdue).length, [uniqueNotifications]);
+  const todayAlertCount = useMemo(() => uniqueNotifications.filter(n => n.isToday && !n.isOverdue).length, [uniqueNotifications]);
+  const filteredAlerts = useMemo(() => {
+    if (alertFilterTab === 'ALL') return uniqueNotifications;
+    if (alertFilterTab === 'OVERDUE') return uniqueNotifications.filter(n => n.isOverdue);
+    if (alertFilterTab === 'TODAY') return uniqueNotifications.filter(n => n.isToday && !n.isOverdue);
+    return uniqueNotifications.filter(n => n.sourceType === alertFilterTab);
+  }, [uniqueNotifications, alertFilterTab]);
 
   // Master Cost Sheet Shares State (Live from MongoDB Atlas, no localStorage)
   // Cost Sheet Sharing State, Calculators & Handlers (from CostSheetSharingView.tsx)
@@ -1384,9 +1677,10 @@ export default function App() {
     setSelectedPropertyIds: (val: any) => setSelectedPropertyIds(val),
     getScheduledVisits: () => scheduledVisits,
     getVisitPlans: () => visitPlans,
+    getFollowups: () => followups,
     generateNextCustomerCode,
     getLoggedInExecutiveName,
-    syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDB(overrideData),
+    syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDBVoid(overrideData),
     downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => downloadFormattedCSV(rows, filenamePrefix),
     setSearchQuery,
     setActiveTab
@@ -1425,7 +1719,7 @@ export default function App() {
     setVisitPlans,
     recycledItems,
     generateNextCustomerCode,
-    syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDB(overrideData),
+    syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDBVoid(overrideData),
     setSelectedPropertyIds,
     setPropertySearchQuery,
     searchQuery,
@@ -1744,7 +2038,7 @@ export default function App() {
       }
 
       if (Object.keys(payload).length === 0) {
-        return;
+        return { ok: true };
       }
 
       const syncRes = await fetch(apiUrl, {
@@ -1756,15 +2050,116 @@ export default function App() {
       if (!syncRes.ok) {
         const errTxt = await syncRes.text().catch(() => '');
         console.error('❌ MongoDB Sync Failed:', syncRes.status, errTxt);
-      } else {
-        console.log('⚡ Explicit user change successfully committed to MongoDB Atlas!');
+        return { ok: false, error: `Server returned HTTP ${syncRes.status}: ${errTxt || syncRes.statusText}` };
       }
-    } catch (err) {
+      const syncJson = await syncRes.json().catch(() => null);
+      if (syncJson && syncJson.status === 'ERROR') {
+        return { ok: false, error: syncJson.message || 'Database sync rejected by server' };
+      }
+      console.log('⚡ Explicit user change successfully committed to MongoDB Atlas!');
+      return { ok: true };
+    } catch (err: any) {
       console.warn('MongoDB Live Sync Warning:', err);
+      return { ok: false, error: err?.message || 'Network error while syncing to MongoDB Atlas' };
     } finally {
       activeSyncCountRef.current = Math.max(0, activeSyncCountRef.current - 1);
     }
   }, []);
+
+  const syncAllToMongoDBVoid = React.useCallback(async (overrideData?: any): Promise<void> => {
+    await syncAllToMongoDB(overrideData);
+  }, [syncAllToMongoDB]);
+
+  const handleCompleteAlert = React.useCallback((notif: any) => {
+    if (!notif) return;
+    if (notif.sourceType === 'SYSTEM') {
+      setSystemNotifications(prev => {
+        const next = prev.filter(n => n.id !== notif.id);
+        syncAllToMongoDB({ notifications: next });
+        return next;
+      });
+      return;
+    }
+    if (notif.sourceType === 'FOLLOWUP' && notif.followupId) {
+      setFollowups(prev => {
+        const next = prev.map(f =>
+          f.id === notif.followupId
+            ? { ...f, status: 'COMPLETED', updated_at: new Date().toISOString() }
+            : f
+        );
+        syncAllToMongoDB({ followups: next });
+        return next;
+      });
+      return;
+    }
+    if (notif.sourceType === 'LEAD') {
+      setLeadsList(prev => {
+        const next = prev.map(l =>
+          (notif.leadId && l.id === notif.leadId) || (notif.leadNumber && l.lead_number === notif.leadNumber)
+            ? { ...l, next_followup: '', next_followup_time: '', followup_status: 'COMPLETED', updated_at: new Date().toISOString() }
+            : l
+        );
+        syncAllToMongoDB({ leads: next });
+        return next;
+      });
+      return;
+    }
+    if (notif.sourceType === 'CUSTOMER') {
+      const targetNum = notif.customer_number;
+      const targetId = notif.customerRecord?.id;
+      setCustomers(prev => {
+        const next = prev.map(c =>
+          (targetId && c.id === targetId) || (targetNum && c.customer_number === targetNum)
+            ? { ...c, next_followup: '', next_followup_time: '', followup_status: 'COMPLETED', updated_at: new Date().toISOString() }
+            : c
+        );
+        syncAllToMongoDB({ customers: next });
+        return next;
+      });
+      return;
+    }
+    // Site visit alerts are dismissed cleanly without falsely marking an unvisited site as completed
+    persistDismissedAlert([notif.id]);
+  }, [syncAllToMongoDB, persistDismissedAlert]);
+
+  const handleOpenAlertRecord = React.useCallback((notif: any, liveMatch?: any) => {
+    setShowNotificationDrawer(false);
+    setIsSearchFocused(false);
+    if (!notif) return;
+
+    // Directly jump to the exact live location computed by Universal Search's ranking engine (1 click!)
+    if (liveMatch && typeof liveMatch.action === 'function') {
+      liveMatch.action();
+      if (typeof window !== 'undefined' && window.scrollY > 120) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      return;
+    }
+
+    // Fallback: open Universal Search pre-filled with the best lookup key
+    const mobDigits = String(notif.mobile || '').replace(/\D/g, '');
+    const custNo = String(notif.customer_number || '').trim();
+    const custName = String(notif.customer_name || '').trim();
+    const isGenericName = /^(customer|lead|site visitor|registered customer|website inquirer)$/i.test(custName);
+    const fallbackDocId = String(notif.followupId || notif.site_visit_code || notif.leadNumber || notif.searchKey || '').trim();
+
+    const lookupKey =
+      mobDigits.length >= 10
+        ? mobDigits.slice(-10)
+        : custNo
+          ? custNo
+          : (custName && !isGenericName)
+            ? custName
+            : fallbackDocId;
+
+    setSearchCategoryFilter('ALL');
+    setSearchQuery(lookupKey);
+    setIsSearchFocused(true);
+
+    if (typeof window !== 'undefined' && window.scrollY > 120) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [setShowNotificationDrawer, setSearchCategoryFilter, setSearchQuery, setIsSearchFocused]);
 
   const handleSetVerifiedDevProjectsList: React.Dispatch<React.SetStateAction<any[]>> = React.useCallback((updater) => {
     const next = typeof updater === 'function' ? updater(verifiedDevProjectsRef.current) : updater;
@@ -1773,14 +2168,9 @@ export default function App() {
     syncAllToMongoDB({ verified_dev_projects: next });
   }, [syncAllToMongoDB]);
 
-  // Load live records from MongoDB Atlas Cluster on launch (once authenticated or on public pay route)
+  // Load live records from MongoDB Atlas Cluster on launch (only when authenticated; public pay route uses scoped endpoint)
   useEffect(() => {
-    const isPayRoute = typeof window !== 'undefined' && (
-      window.location.pathname.startsWith('/pay') ||
-      window.location.search.includes('inv=') ||
-      window.location.search.includes('pay_inv=')
-    );
-    if (!isLoggedIn && !isPayRoute) return;
+    if (!isLoggedIn) return;
 
     const loadFromMongoDB = async () => {
       try {
@@ -1833,7 +2223,6 @@ export default function App() {
               const sanitizedProps = sanitizePropertyRecords(
                 mData.properties
               )
-              .filter((p: any) => !isItemInRecycledSet(p, recycledSet))
               .map((p: any) => {
                   let updated = { ...p };
                   const titleVal = p.title || p.property_title || p.project_name || p.property_name || p.name || '';
@@ -2035,12 +2424,7 @@ export default function App() {
             }
             if (Array.isArray(mData.developers)) {
               try {
-                const cleanDevs = mData.developers
-                  .filter((d: any) => !isItemInRecycledSet(d, recycledSet))
-                  .map((d: any) => ({
-                    ...d,
-                    projects: (d.projects || []).filter((proj: any) => !isItemInRecycledSet(proj, recycledSet))
-                  }));
+                const cleanDevs = mData.developers;
 
                 setDevelopers(cleanDevs);
 
@@ -2084,19 +2468,105 @@ export default function App() {
         isMongoLoadedRef.current = true;
       }
     };
+
+    let lastPullAt = Date.now();
+    let lastBuildCheckAt = Date.now();
+    let isPulling = false;
+
+    const safePullLatestFromMongoDB = async () => {
+      if (isPulling) return;
+      isPulling = true;
+      try {
+        lastPullAt = Date.now();
+        await loadFromMongoDB();
+      } finally {
+        isPulling = false;
+      }
+    };
+
+    const checkForNewFrontendBuild = async () => {
+      if (typeof window === 'undefined' || typeof document === 'undefined') return;
+      // Only auto-reload if running a production Vite bundle (/assets/index-*.js)
+      const currentScripts = Array.from(document.querySelectorAll('script[src]'))
+        .map(s => s.getAttribute('src') || '')
+        .filter(src => /\/assets\/index-[^"']+\.js/.test(src));
+      if (currentScripts.length === 0) return;
+      const currentMainBundle = currentScripts[0];
+      try {
+        lastBuildCheckAt = Date.now();
+        const resp = await fetch(`/index.html?_t=${Date.now()}`, { cache: 'no-store' });
+        if (!resp.ok) return;
+        const html = await resp.text();
+        const m = html.match(/\/assets\/index-[^"']+\.js/);
+        if (m && m[0] && m[0] !== currentMainBundle) {
+          window.location.reload();
+        }
+      } catch (_e) {}
+    };
+
     loadFromMongoDB();
+
+    const handleTabReturn = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastBuildCheckAt >= 60_000) {
+        checkForNewFrontendBuild();
+      }
+      if (now - lastPullAt >= 15_000) {
+        safePullLatestFromMongoDB();
+      }
+    };
+
+    const pollInterval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (now - lastPullAt >= 55_000) {
+          safePullLatestFromMongoDB();
+        }
+        if (now - lastBuildCheckAt >= 180_000) {
+          checkForNewFrontendBuild();
+        }
+      }
+    }, 60_000);
+
+    window.addEventListener('focus', handleTabReturn);
+    document.addEventListener('visibilitychange', handleTabReturn);
+
+    return () => {
+      window.clearInterval(pollInterval);
+      window.removeEventListener('focus', handleTabReturn);
+      document.removeEventListener('visibilitychange', handleTabReturn);
+    };
   }, [isLoggedIn]);
 
   // Note: All writes to MongoDB Atlas are dispatched explicitly on user actions (Create/Update/Delete)
 
   // DYNAMIC UNIVERSAL SEARCH ENGINE MATCHES ACROSS ALL CRM DATA VAULTS
-  const universalSearchResults = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+  // Shared by both Universal Search dropdown and Call Alerts "View Records" so both always agree 100%
+  const computeUniversalSearchMatches = React.useCallback((rawQuery: string) => {
+    const q = String(rawQuery || '').trim().toLowerCase();
     if (!q) return [];
+    const qDigits = q.replace(/\D/g, '');
+
+    const matchesQuery = (...vals: any[]): boolean => {
+      for (const v of vals) {
+        if (v === null || v === undefined) continue;
+        const s = String(v).toLowerCase();
+        if (s.includes(q)) return true;
+        if (qDigits.length >= 6) {
+          const vDigits = s.replace(/\D/g, '');
+          if (vDigits && (vDigits.includes(qDigits) || (vDigits.length >= 10 && qDigits.length >= 10 && vDigits.slice(-10) === qDigits.slice(-10)))) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
 
     const results: Array<{
       id: string;
-      category: 'Property' | 'Customer' | 'Lead' | 'Match' | 'Cost Sheet' | 'Visit' | 'Agreement' | 'Booking' | 'Billing' | 'Project';
+      category: 'Property' | 'Customer' | 'Lead' | 'Match' | 'Cost Sheet' | 'Visit' | 'Agreement' | 'Booking' | 'Billing' | 'Project' | 'Sourcing' | 'Recycle Bin' | 'Follow-up';
+      pageLocation: string;
       title: string;
       subtitle: string;
       badge: string;
@@ -2107,36 +2577,79 @@ export default function App() {
 
     // 1. PROPERTIES
     (properties || []).forEach((p: any) => {
-      const code = (p.property_code || p.id || '').toString();
-      const title = (p.title || p.name || '').toString();
+      const code = (p.property_code || p.code || p.id || '').toString();
+      const projId = (p.project_id || '').toString();
+      const title = (p.title || p.property_title || p.name || '').toString();
       const locality = (p.locality || '').toString();
-      const developer = (p.developer || p.project_name || p.builder || '').toString();
+      const developer = (p.developer || p.developer_name || p.project_name || p.builder || '').toString();
+      const devMobile = (p.developer_mobile || '').toString();
       const config = (p.configuration || '').toString();
       const price = (p.final_price || p.base_price || '').toString();
       const status = (p.status || 'AVAILABLE').toString();
 
-      if (
-        code.toLowerCase().includes(q) ||
-        title.toLowerCase().includes(q) ||
-        locality.toLowerCase().includes(q) ||
-        developer.toLowerCase().includes(q) ||
-        config.toLowerCase().includes(q) ||
-        price.toLowerCase().includes(q) ||
-        status.toLowerCase().includes(q)
-      ) {
+      if (matchesQuery(code, projId, title, locality, developer, devMobile, config, price, status)) {
         results.push({
           id: code,
           category: 'Property',
+          pageLocation: 'Project Management → Master Property Stock',
           icon: '🏢',
           title: title || code,
-          subtitle: `${code} • ${locality} • ${developer || config || 'Residential'}`,
+          subtitle: `${code}${projId ? ` • ${projId}` : ''} • ${locality || 'N/A'} • ${developer || config || 'Residential'}`,
           badge: status,
           badgeColor: status.toUpperCase() === 'SOLD' ? '#ef4444' : '#10b981',
           action: () => {
             setActiveTab('project_management');
             setActiveProjectSubTab('property_master');
             if (typeof setSelectedProperty === 'function') setSelectedProperty(p);
-            setSearchQuery('');
+            setIsSearchFocused(false);
+          }
+        });
+      }
+    });
+
+    // 1B. DEVELOPERS & PROJECTS (DEVELOPER MASTER VAULT)
+    (developers || []).forEach((d: any) => {
+      const devId = (d.id || '').toString();
+      const devName = (d.name || '').toString();
+      const devMob = (d.mobile || d.altMobile || '').toString();
+      const projs = Array.isArray(d.projects) ? d.projects : [];
+
+      if (projs.length > 0) {
+        projs.forEach((proj: any) => {
+          const pCode = (proj.project_id || proj.code || proj.id || '').toString();
+          const pTitle = (proj.title || proj.project_name || '').toString();
+          const pLoc = (proj.locality || '').toString();
+          if (matchesQuery(devId, devName, devMob, pCode, pTitle, pLoc, proj.developer_mobile)) {
+            results.push({
+              id: pCode || devId,
+              category: 'Project',
+              pageLocation: 'Project Management → Developer Master Vault',
+              icon: '🏗️',
+              title: pTitle || devName,
+              subtitle: `${pCode || devId} • Builder: ${devName} • 📞 ${devMob || 'N/A'}`,
+              badge: proj.otp_verified ? 'OTP VERIFIED' : 'PROJECT',
+              badgeColor: '#0284c7',
+              action: () => {
+                setActiveTab('project_management');
+                setActiveProjectSubTab('developer_master_vault');
+                setIsSearchFocused(false);
+              }
+            });
+          }
+        });
+      } else if (matchesQuery(devId, devName, devMob)) {
+        results.push({
+          id: devId,
+          category: 'Project',
+          pageLocation: 'Project Management → Developer Master Vault',
+          icon: '🏗️',
+          title: devName || devId,
+          subtitle: `${devId} • 📞 ${devMob || 'N/A'}`,
+          badge: 'DEVELOPER',
+          badgeColor: '#0284c7',
+          action: () => {
+            setActiveTab('project_management');
+            setActiveProjectSubTab('developer_master_vault');
             setIsSearchFocused(false);
           }
         });
@@ -2152,27 +2665,23 @@ export default function App() {
       const loc = (c.locality || c.city || '').toString();
       const stage = (c.stage || c.status || 'ACTIVE').toString();
 
-      if (
-        num.toLowerCase().includes(q) ||
-        name.toLowerCase().includes(q) ||
-        mobile.toLowerCase().includes(q) ||
-        email.toLowerCase().includes(q) ||
-        loc.toLowerCase().includes(q) ||
-        stage.toLowerCase().includes(q)
-      ) {
+      if (matchesQuery(num, name, mobile, email, loc, stage, c.matchingId, c.notes)) {
         results.push({
           id: num,
           category: 'Customer',
+          pageLocation: 'Customer Management → Customer 360 Profile',
           icon: '👤',
           title: name || num,
-          subtitle: `${num} • 📞 ${mobile || 'N/A'} • 📍 ${loc || 'Hyderabad'}`,
+          subtitle: `${num} • 📞 ${mobile || 'N/A'} • 📍 ${loc || 'N/A'}`,
           badge: stage,
           badgeColor: '#38bdf8',
           action: () => {
+            setSearchQuery('');
+            setCustSearchQuery('');
             setActiveTab('customer_management');
             setActiveCustomerSubTab('customer_360_profile');
+            setSelectedCust(c);
             if (typeof setSelectedCustomer360 === 'function') setSelectedCustomer360(c);
-            setSearchQuery('');
             setIsSearchFocused(false);
           }
         });
@@ -2181,62 +2690,160 @@ export default function App() {
 
     // 3. LEADS
     (leadsList || []).forEach((l: any) => {
-      const id = (l.lead_id || l.id || '').toString();
+      const id = (l.lead_number || l.lead_id || l.id || '').toString();
+      const custNo = (l.customer_number || '').toString();
       const name = (l.customer_name || l.name || '').toString();
       const mobile = (l.mobile || l.phone || '').toString();
-      const req = (l.requirement || l.preferred_locality || l.budget || '').toString();
-      const status = (l.status || 'NEW LEAD').toString();
+      const req = (l.requirement || l.preferred_locality || l.preferredArea || l.budget || '').toString();
+      const status = (l.call_disposition || l.lead_status || l.status || 'NEW LEAD').toString();
+      const stUp = status.toUpperCase();
+      const leadPageLocation = stUp === 'NOT_INTERESTED'
+        ? 'Lead Management → Not Interested'
+        : stUp === 'NO_RESPONSE'
+          ? 'Lead Management → No Response'
+          : (stUp === 'CALL_BACK_LATER' || stUp === 'CALLBACK')
+            ? 'Lead Management → Call Back Later'
+            : stUp === 'PENDING_CALL'
+              ? 'Lead Management → Pending Call'
+              : 'Lead Management → All Leads';
 
-      if (
-        id.toLowerCase().includes(q) ||
-        name.toLowerCase().includes(q) ||
-        mobile.toLowerCase().includes(q) ||
-        req.toLowerCase().includes(q) ||
-        status.toLowerCase().includes(q)
-      ) {
+      if (matchesQuery(id, custNo, name, mobile, req, status, l.notes, l.email, l.source, l.assigned_employee_name)) {
         results.push({
           id: id,
           category: 'Lead',
+          pageLocation: leadPageLocation,
           icon: '🎯',
           title: name || id,
-          subtitle: `${id} • 📞 ${mobile || 'N/A'} • ${req || 'Inbound Lead'}`,
+          subtitle: `${id}${custNo ? ` • ${custNo}` : ''} • 📞 ${mobile || 'N/A'}`,
           badge: status,
           badgeColor: status.includes('HOT') ? '#ef4444' : '#f59e0b',
           action: () => {
+            const todayStrLocal = getLocalTodayDateStr();
+            const targetLeadTab = matchesLeadInboxTab(l, 'not_interested', todayStrLocal)
+              ? 'not_interested'
+              : matchesLeadInboxTab(l, 'no_response', todayStrLocal)
+                ? 'no_response'
+                : matchesLeadInboxTab(l, 'call_back_later', todayStrLocal)
+                  ? 'call_back_later'
+                  : matchesLeadInboxTab(l, 'pending_call', todayStrLocal)
+                    ? 'pending_call'
+                    : 'all';
             setActiveTab('lead_management');
             setActiveLeadSubTab('lead_ingestion');
-            setSearchQuery('');
+            setLeadViewMode('inbox');
+            setLeadSourceFilter('ALL');
+            setLeadPriorityFilter('ALL');
+            setLeadStatusFilter('ALL');
+            setLeadInboxTab(targetLeadTab);
+            setSearchQuery(id || mobile || name);
             setIsSearchFocused(false);
           }
         });
       }
     });
 
-    // 4. MATCHES
+    // 4. MATCHES (cross-reference live Cost Sheet & Visit so pageLocation always shows where data actually lives)
     (matchingRequestsQueue || []).forEach((m: any) => {
-      const id = (m.requestId || m.id || '').toString();
+      const id = (m.matchingId || m.requestId || m.id || '').toString();
+      const custNo = (m.customerNumber || m.customerId || '').toString();
       const custName = (m.customerName || '').toString();
+      const mobile = (m.mobile || m.phone || m.customerMobile || '').toString();
+      const cleanMob = mobile.replace(/\D/g, '');
       const pCode = (m.propertyCode || m.propCode || '').toString();
+      const linkedCsId = (m.costSheetId || '').toString().trim();
       const status = (m.status || 'MATCHED').toString();
+      const stUp = status.toUpperCase();
 
-      if (
-        id.toLowerCase().includes(q) ||
-        custName.toLowerCase().includes(q) ||
-        pCode.toLowerCase().includes(q) ||
-        status.toLowerCase().includes(q)
-      ) {
+      const linkedCs = (individualCostSheets || []).find((cs: any) => {
+        const csId = String(cs.costSheetId || cs.id || '').trim();
+        const csCustNo = String(cs.customerId || cs.customerNumber || '').trim();
+        const csMob = String(cs.mobile || cs.customerSnapshot?.mobile || '').replace(/\D/g, '');
+        if (linkedCsId && csId && csId.toLowerCase() === linkedCsId.toLowerCase()) return true;
+        if (custNo && csCustNo && csCustNo.toLowerCase() === custNo.toLowerCase()) return true;
+        if (cleanMob.length >= 10 && csMob.length >= 10 && csMob.slice(-10) === cleanMob.slice(-10)) return true;
+        return false;
+      });
+      const linkedCsSt = String(linkedCs?.status || '').toUpperCase();
+
+      const linkedVisit = ([...(scheduledVisits || []), ...(visitPlans || [])]).find((v: any) => {
+        const vCustNo = String(v.customerNumber || v.customerId || '').trim();
+        const vMob = String(v.mobile || v.customerMobile || '').replace(/\D/g, '');
+        const vCsId = String(v.costSheetId || '').trim();
+        if (linkedCsId && vCsId && vCsId.toLowerCase() === linkedCsId.toLowerCase()) return true;
+        if (custNo && vCustNo && vCustNo.toLowerCase() === custNo.toLowerCase()) return true;
+        if (cleanMob.length >= 10 && vMob.length >= 10 && vMob.slice(-10) === cleanMob.slice(-10)) return true;
+        return false;
+      });
+      const linkedVisitSt = String(linkedVisit?.status || '').toUpperCase();
+
+      const isShiftedToVisit = Boolean(linkedVisit) || linkedCsSt === 'CONVERTED_TO_VISIT';
+      const isShiftedToCsFollowup = !isShiftedToVisit && linkedCsSt === 'SENT_TO_FOLLOWUP';
+      const isShiftedToCs = !isShiftedToVisit && !isShiftedToCsFollowup && (
+        Boolean(linkedCs && linkedCsSt !== 'SHIFTED_TO_MATCHING' && linkedCsSt !== 'NOT_INTERESTED' && linkedCsSt !== 'CANCELLED') ||
+        Boolean(linkedCsId) ||
+        stUp === 'COST_SHEET_CREATED' ||
+        stUp === 'CONVERTED'
+      );
+
+      let matchPageLocation = 'Matching Management → AI Matching Engine';
+      let matchNav = () => {
+        setActiveTab('matching_management');
+        setActiveMatchingSubTab('ai_matching_engine');
+      };
+
+      if (isShiftedToVisit) {
+        if (linkedVisitSt === 'SENT_TO_FOLLOWUP' || linkedVisitSt === 'FOLLOWUP') {
+          matchPageLocation = 'Visit Management → Need to Followup';
+          matchNav = () => { setActiveTab('visit_management'); setActiveVisitSubTab('need_to_followup'); };
+        } else if (linkedVisitSt === 'COMPLETED' || linkedVisitSt === 'VISIT_DONE' || linkedVisitSt === 'OTP_VERIFIED' || linkedVisit?.otpVerified) {
+          matchPageLocation = 'Visit Management → OTP Verification & Check-In';
+          matchNav = () => { setActiveTab('visit_management'); setActiveVisitSubTab('visit_otp_checkin'); };
+        } else {
+          matchPageLocation = 'Visit Management → Scheduled Site Visits';
+          matchNav = () => { setActiveTab('visit_management'); setActiveVisitSubTab('visit_scheduler'); };
+        }
+      } else if (isShiftedToCsFollowup) {
+        matchPageLocation = 'Cost Sheet Sharing → Need to Followup';
+        matchNav = () => { setActiveTab('cost_sheet_share'); setActiveCostSheetShareSubTab('need_to_followup'); };
+      } else if (linkedCsSt === 'NOT_INTERESTED') {
+        matchPageLocation = 'Lead Management → Not Interested';
+        matchNav = () => { setActiveTab('lead_management'); setActiveLeadSubTab('lead_ingestion'); };
+      } else if (linkedCsSt === 'CANCELLED') {
+        matchPageLocation = 'Cost Sheet Sharing → Cancelled';
+        matchNav = () => { setActiveTab('cost_sheet_share'); setActiveCostSheetShareSubTab('individual_cost_sheets'); };
+      } else if (isShiftedToCs) {
+        matchPageLocation = 'Cost Sheet Sharing → Master Cost Sheets';
+        matchNav = () => { setActiveTab('cost_sheet_share'); setActiveCostSheetShareSubTab('individual_cost_sheets'); };
+      }
+
+      if (matchesQuery(id, custNo, custName, mobile, pCode, status, linkedCsId, m.notes, m.preferredArea, m.preferredLocality, m.propertyTitle)) {
         results.push({
           id: id,
           category: 'Match',
+          pageLocation: matchPageLocation,
           icon: '⚡',
-          title: `Match #${id}`,
-          subtitle: `👤 ${custName} ➔ 🏢 ${pCode || 'Properties'}`,
-          badge: status,
-          badgeColor: '#a855f7',
+          title: custName ? `${custName} (${id})` : `Match #${id}`,
+          subtitle: `👤 ${custName || 'Customer'} • 📞 ${mobile || 'N/A'} ➔ 🏢 ${pCode || linkedCsId || 'Properties'}`,
+          badge: isShiftedToCsFollowup ? 'SENT_TO_FOLLOWUP' : status,
+          badgeColor: isShiftedToCsFollowup ? '#f59e0b' : '#a855f7',
           action: () => {
-            setActiveTab('matching_management');
-            setActiveMatchingSubTab('ai_matching_engine');
-            setSearchQuery('');
+            matchNav();
+            if (matchPageLocation === 'Matching Management → AI Matching Engine') {
+              setMatchingSearchQuery(custName || mobile || id);
+            } else if (matchPageLocation === 'Lead Management → Not Interested') {
+              setLeadViewMode('inbox');
+              setLeadSourceFilter('ALL');
+              setLeadPriorityFilter('ALL');
+              setLeadStatusFilter('ALL');
+              setLeadInboxTab('not_interested');
+              setSearchQuery(mobile || custName || id);
+            } else if (matchPageLocation === 'Visit Management → Need to Followup') {
+              setSearchQuery(mobile || custName || linkedCsId || id);
+            } else if (matchPageLocation === 'Cost Sheet Sharing → Need to Followup') {
+              setSearchQuery(mobile || custName || linkedCsId || id);
+            } else {
+              setSearchQuery(linkedCsId || mobile || custName || id);
+            }
             setIsSearchFocused(false);
           }
         });
@@ -2246,30 +2853,63 @@ export default function App() {
     // 5. COST SHEETS
     (individualCostSheets || []).forEach((cs: any) => {
       const id = (cs.costSheetId || cs.id || '').toString();
-      const cust = (cs.customerName || cs.clientName || '').toString();
+      const cust = (cs.customerName || cs.clientName || cs.customerSnapshot?.customerName || '').toString();
+      const mobile = (cs.mobile || cs.customerSnapshot?.mobile || '').toString();
+      const pCode = (cs.propertyCode || cs.propertySnapshot?.propertyCode || '').toString();
       const propTitle = (cs.propertySnapshot?.propertyTitle || cs.propertyTitle || '').toString();
       const total = (cs.grandTotal || cs.totalAmount || '').toString();
       const status = (cs.status || 'OFFICIAL').toString();
+      const stUp = status.toUpperCase();
 
-      if (
-        id.toLowerCase().includes(q) ||
-        cust.toLowerCase().includes(q) ||
-        propTitle.toLowerCase().includes(q) ||
-        total.toLowerCase().includes(q) ||
-        status.toLowerCase().includes(q)
-      ) {
+      const csPageLocation = stUp === 'CONVERTED_TO_VISIT'
+        ? 'Visit Management → Scheduled Site Visits'
+        : stUp === 'SENT_TO_FOLLOWUP'
+          ? 'Cost Sheet Sharing → Need to Followup'
+          : stUp === 'SHIFTED_TO_MATCHING'
+            ? 'Matching Management → AI Matching Engine'
+            : stUp === 'NOT_INTERESTED'
+              ? 'Lead Management → Not Interested'
+              : stUp === 'CANCELLED'
+                ? 'Cost Sheet Sharing → Cancelled'
+                : 'Cost Sheet Sharing → Master Cost Sheets';
+
+      if (matchesQuery(id, cust, mobile, pCode, propTitle, total, status, cs.customerId, cs.customerNumber, cs.matchingId, cs.requestId, cs.notes, cs.remarks)) {
         results.push({
           id: id,
           category: 'Cost Sheet',
+          pageLocation: csPageLocation,
           icon: '📄',
-          title: `Cost Sheet #${id}`,
-          subtitle: `👤 ${cust || 'Client'} • 🏢 ${propTitle || 'Property'}`,
+          title: cust ? `${cust} • ${id}` : `Cost Sheet #${id}`,
+          subtitle: `📞 ${mobile || 'N/A'} • 🏢 ${propTitle || pCode || 'Property'}`,
           badge: status,
           badgeColor: '#ec4899',
           action: () => {
-            setActiveTab('cost_sheet_share');
-            setActiveCostSheetShareSubTab('individual_cost_sheets');
-            setSearchQuery('');
+            if (stUp === 'CONVERTED_TO_VISIT') {
+              setActiveTab('visit_management');
+              setActiveVisitSubTab('visit_scheduler');
+              setSearchQuery(mobile || cust || id);
+            } else if (stUp === 'SHIFTED_TO_MATCHING') {
+              setActiveTab('matching_management');
+              setActiveMatchingSubTab('ai_matching_engine');
+              setMatchingSearchQuery(cust || mobile || id);
+            } else if (stUp === 'NOT_INTERESTED') {
+              setActiveTab('lead_management');
+              setActiveLeadSubTab('lead_ingestion');
+              setLeadViewMode('inbox');
+              setLeadSourceFilter('ALL');
+              setLeadPriorityFilter('ALL');
+              setLeadStatusFilter('ALL');
+              setLeadInboxTab('not_interested');
+              setSearchQuery(mobile || cust || id);
+            } else if (stUp === 'SENT_TO_FOLLOWUP') {
+              setActiveTab('cost_sheet_share');
+              setActiveCostSheetShareSubTab('need_to_followup');
+              setSearchQuery(mobile || cust || id);
+            } else {
+              setActiveTab('cost_sheet_share');
+              setActiveCostSheetShareSubTab('individual_cost_sheets');
+              setSearchQuery(id || mobile || cust);
+            }
             setIsSearchFocused(false);
           }
         });
@@ -2277,32 +2917,103 @@ export default function App() {
     });
 
     // 6. VISITS
-    (scheduledVisits || visitPlans || []).forEach((v: any) => {
-      const id = (v.visitPlanId || v.visitScheduleId || v.id || '').toString();
+    ([...(scheduledVisits || []), ...(visitPlans || [])]).forEach((v: any) => {
+      const id = (v.visitId || v.visitPlanId || v.visitScheduleId || v.id || '').toString();
       const cust = (v.customerName || '').toString();
+      const mobile = (v.mobile || v.customerMobile || '').toString();
+      const pCode = (v.propertyCode || (v.stops && v.stops[0]?.propertyCode) || '').toString();
       const prop = (v.propertyTitle || (v.stops && v.stops[0]?.propertyTitle) || '').toString();
       const date = (v.visitDate || '').toString();
       const status = (v.status || 'SCHEDULED').toString();
+      const stUp = status.toUpperCase();
 
-      if (
-        id.toLowerCase().includes(q) ||
-        cust.toLowerCase().includes(q) ||
-        prop.toLowerCase().includes(q) ||
-        date.toLowerCase().includes(q) ||
-        status.toLowerCase().includes(q)
-      ) {
+      const visitPageLocation = stUp === 'SENT_TO_FOLLOWUP' || stUp === 'FOLLOWUP'
+        ? 'Visit Management → Need to Followup'
+        : stUp === 'NOT_INTERESTED'
+          ? 'Lead Management → Not Interested'
+          : (stUp === 'COMPLETED' || stUp === 'VISIT_DONE' || stUp === 'OTP_VERIFIED' || v.otpVerified)
+            ? 'Visit Management → OTP Verification & Check-In'
+            : 'Visit Management → Scheduled Site Visits';
+
+      if (matchesQuery(id, cust, mobile, pCode, prop, date, status, v.costSheetId, v.customerNumber, v.customerId, v.notes, v.remarks)) {
         results.push({
           id: id,
           category: 'Visit',
+          pageLocation: visitPageLocation,
           icon: '📅',
-          title: `Site Visit #${id}`,
-          subtitle: `👤 ${cust} • 🗓️ ${date || 'Today'} • 🏢 ${prop || 'Site'}`,
+          title: cust ? `${cust} • ${id}` : `Site Visit #${id}`,
+          subtitle: `📞 ${mobile || 'N/A'} • 🗓️ ${date || 'Scheduled'} • 🏢 ${prop || pCode || 'Site'}`,
           badge: status,
           badgeColor: '#06b6d4',
           action: () => {
-            setActiveTab('visit_management');
-            setActiveVisitSubTab('visit_scheduler');
-            setSearchQuery('');
+            if (stUp === 'NOT_INTERESTED') {
+              setActiveTab('lead_management');
+              setActiveLeadSubTab('lead_ingestion');
+              setLeadViewMode('inbox');
+              setLeadSourceFilter('ALL');
+              setLeadPriorityFilter('ALL');
+              setLeadStatusFilter('ALL');
+              setLeadInboxTab('not_interested');
+              setSearchQuery(mobile || cust || id);
+            } else if (stUp === 'SENT_TO_FOLLOWUP' || stUp === 'FOLLOWUP') {
+              setActiveTab('visit_management');
+              setActiveVisitSubTab('need_to_followup');
+              setSearchQuery(mobile || cust || id);
+            } else if (stUp === 'COMPLETED' || stUp === 'VISIT_DONE' || stUp === 'OTP_VERIFIED' || v.otpVerified) {
+              setActiveTab('visit_management');
+              setActiveVisitSubTab('visit_otp_checkin');
+              setSearchQuery(id || mobile || cust);
+            } else {
+              setActiveTab('visit_management');
+              setActiveVisitSubTab('visit_scheduler');
+              setSearchQuery(id || mobile || cust);
+            }
+            setIsSearchFocused(false);
+          }
+        });
+      }
+    });
+
+    // 6B. FOLLOW-UPS (COST SHEET & VISIT MANAGEMENT)
+    (followups || []).forEach((fol: any) => {
+      if (!fol) return;
+      const id = String(fol.id || '').trim();
+      if (!id) return;
+      const isCsFol =
+        fol.followup_category === 'COST_SHEET' ||
+        String(fol.visitScheduleId || '').trim() === 'N/A (Cost Sheet)' ||
+        (!fol.followup_category && id.toUpperCase().startsWith('FOL-CS-'));
+      const cust = String(fol.customerName || '').trim();
+      const custNo = String(fol.customerNumber || '').trim();
+      const mobile = String(fol.customerMobile || '').trim();
+      const prop = String(fol.propertyTitle || '').trim();
+      const pCode = String(fol.propertyCode || '').trim();
+      const csIdsStr = Array.isArray(fol.costSheetIds) && fol.costSheetIds.length > 0
+        ? fol.costSheetIds.join(', ')
+        : String(fol.costSheetId || '');
+      const visitId = String(fol.visitScheduleId || '').trim();
+      const status = String(fol.status || 'PENDING').trim();
+      const notes = String(fol.remarks || fol.notes || '').trim();
+
+      if (matchesQuery(id, fol.linkedVisitFollowupId, cust, custNo, mobile, prop, pCode, csIdsStr, visitId, status, notes)) {
+        results.push({
+          id,
+          category: 'Follow-up',
+          pageLocation: isCsFol ? 'Cost Sheet Sharing → Need to Followup' : 'Visit Management → Need to Followup',
+          icon: '📌',
+          title: cust ? `${cust} • ${id}` : `Follow-up #${id}`,
+          subtitle: `📞 ${mobile || 'N/A'} • ${csIdsStr || visitId || prop || 'Follow-up'} • 📅 ${fol.followupDate || ''}`,
+          badge: status,
+          badgeColor: '#f59e0b',
+          action: () => {
+            setSearchQuery(id);
+            if (isCsFol) {
+              setActiveTab('cost_sheet_share');
+              setActiveCostSheetShareSubTab('need_to_followup');
+            } else {
+              setActiveTab('visit_management');
+              setActiveVisitSubTab('need_to_followup');
+            }
             setIsSearchFocused(false);
           }
         });
@@ -2311,28 +3022,25 @@ export default function App() {
 
     // 7. AGREEMENTS
     (agreements || []).forEach((ag: any) => {
-      const id = (ag.agreementId || ag.id || '').toString();
-      const cust = (ag.customerName || ag.client_name || '').toString();
+      const id = (ag.agreement_code || ag.agreementId || ag.id || '').toString();
+      const cust = (ag.customerName || ag.client_name || ag.customer_name || '').toString();
+      const mobile = (ag.mobile || ag.customerMobile || '').toString();
       const code = (ag.propertyCode || ag.property_code || '').toString();
       const status = (ag.status || 'EXECUTED').toString();
 
-      if (
-        id.toLowerCase().includes(q) ||
-        cust.toLowerCase().includes(q) ||
-        code.toLowerCase().includes(q) ||
-        status.toLowerCase().includes(q)
-      ) {
+      if (matchesQuery(id, cust, mobile, code, status, ag.customerNumber, ag.customer_number, ag.propertyTitle, ag.property_title)) {
         results.push({
           id: id,
           category: 'Agreement',
+          pageLocation: 'Agreement Management',
           icon: '📜',
-          title: `Agreement #${id}`,
-          subtitle: `👤 ${cust} • 🏢 ${code}`,
+          title: cust ? `${cust} • ${id}` : `Agreement #${id}`,
+          subtitle: `📞 ${mobile || 'N/A'} • 🏢 ${code || 'N/A'}`,
           badge: status,
           badgeColor: '#6366f1',
           action: () => {
             setActiveTab('agreement_management');
-            setSearchQuery('');
+            setSearchQuery(id || mobile || cust);
             setIsSearchFocused(false);
           }
         });
@@ -2341,28 +3049,26 @@ export default function App() {
 
     // 8. BOOKINGS
     (bookings || []).forEach((b: any) => {
-      const id = (b.bookingId || b.id || '').toString();
-      const cust = (b.customerName || b.buyerName || '').toString();
-      const unit = (b.unitNo || b.flatNo || '').toString();
+      const id = (b.booking_code || b.bookingId || b.id || '').toString();
+      const cust = (b.customer_name || b.customerName || b.buyerName || '').toString();
+      const mobile = (b.customer_mobile || b.mobile || '').toString();
+      const pCode = (b.property_code || b.propertyCode || '').toString();
+      const unit = (b.flat_no || b.unitNo || b.flatNo || '').toString();
       const status = (b.status || 'CONFIRMED').toString();
 
-      if (
-        id.toLowerCase().includes(q) ||
-        cust.toLowerCase().includes(q) ||
-        unit.toLowerCase().includes(q) ||
-        status.toLowerCase().includes(q)
-      ) {
+      if (matchesQuery(id, cust, mobile, pCode, unit, status, b.customer_number, b.customerNumber, b.property_title, b.propertyTitle)) {
         results.push({
           id: id,
           category: 'Booking',
+          pageLocation: 'Booking Management',
           icon: '🎟️',
-          title: `Booking #${id}`,
-          subtitle: `👤 ${cust} • 🚪 Unit ${unit}`,
+          title: cust ? `${cust} • ${id}` : `Booking #${id}`,
+          subtitle: `📞 ${mobile || 'N/A'} • 🏢 ${pCode || 'Unit'} ${unit}`,
           badge: status,
           badgeColor: '#8b5cf6',
           action: () => {
             setActiveTab('booking_management');
-            setSearchQuery('');
+            setSearchQuery(id || mobile || cust);
             setIsSearchFocused(false);
           }
         });
@@ -2371,39 +3077,220 @@ export default function App() {
 
     // 9. BILLING / INVOICES
     (invoices || []).forEach((inv: any) => {
-      const id = (inv.invoiceNumber || inv.id || '').toString();
-      const cust = (inv.customerName || inv.clientName || '').toString();
-      const amt = (inv.totalAmount || inv.amount || '').toString();
-      const status = (inv.status || 'PAID').toString();
+      const id = (inv.invoice_number || inv.invoiceNumber || inv.id || '').toString();
+      const cust = (inv.customer_name || inv.customerName || inv.developer_name || inv.clientName || '').toString();
+      const mobile = (inv.customer_mobile || inv.developer_mobile || inv.mobile || '').toString();
+      const amt = (inv.total_invoice_amount || inv.totalAmount || inv.amount || '').toString();
+      const status = (inv.payment_status || inv.status || 'UNPAID_PENDING').toString();
+      const prop = (inv.property_title || inv.property_code || '').toString();
+      const payRef = (inv.payment_ref || '').toString();
 
-      if (
-        id.toLowerCase().includes(q) ||
-        cust.toLowerCase().includes(q) ||
-        amt.toLowerCase().includes(q) ||
-        status.toLowerCase().includes(q)
-      ) {
+      if (matchesQuery(id, cust, mobile, amt, status, prop, payRef, inv.customer_number, inv.property_code)) {
         results.push({
           id: id,
           category: 'Billing',
+          pageLocation: 'Billing Management',
           icon: '💳',
-          title: `Invoice #${id}`,
-          subtitle: `👤 ${cust} • 💰 ₹${amt}`,
+          title: cust ? `${cust} • ${id}` : `Invoice #${id}`,
+          subtitle: `📞 ${mobile || 'N/A'} • 💰 ₹${amt}${prop ? ` • 🏢 ${prop}` : ''}`,
           badge: status,
           badgeColor: '#14b8a6',
           action: () => {
             setActiveTab('billing_management');
-            setSearchQuery('');
+            setSearchQuery(id || mobile || cust);
             setIsSearchFocused(false);
           }
         });
       }
     });
 
-    return results;
-  }, [searchQuery, properties, customers, leadsList, matchingRequestsQueue, individualCostSheets, scheduledVisits, visitPlans, agreements, bookings, invoices]);
+    // 10. PROPERTY SOURCING REQUESTS
+    (sourcingRequests || []).forEach((sr: any) => {
+      const id = (sr.requestId || sr.id || '').toString();
+      const cust = (sr.customerName || sr.name || '').toString();
+      const mobile = (sr.mobile || sr.phone || '').toString();
+      const loc = (sr.preferredLocality || sr.locality || '').toString();
+      const status = (sr.status || 'OPEN').toString();
+
+      if (matchesQuery(id, cust, mobile, loc, status, sr.customerNumber, sr.propertyTitle, sr.notes)) {
+        results.push({
+          id: id,
+          category: 'Sourcing',
+          pageLocation: 'Property Sourcing Requests',
+          icon: '📋',
+          title: cust ? `${cust} • ${id}` : `Sourcing #${id}`,
+          subtitle: `📞 ${mobile || 'N/A'} • 📍 ${loc || 'N/A'}`,
+          badge: status,
+          badgeColor: '#f97316',
+          action: () => {
+            setActiveTab('property_sourcing');
+            setIsSearchFocused(false);
+          }
+        });
+      }
+    });
+
+    // 11. RECYCLE BIN
+    (recycledItems || []).forEach((r: any) => {
+      const orig = r.originalData || {};
+      const id = (orig.property_code || orig.code || orig.lead_number || orig.customer_number || r.id || '').toString();
+      const title = (r.title || orig.title || orig.name || orig.customer_name || id).toString();
+      const mobile = (orig.mobile || orig.phone || orig.developer_mobile || '').toString();
+      const cat = (r.category || r.type || 'Item').toString();
+
+      if (matchesQuery(id, title, mobile, cat, r.id)) {
+        results.push({
+          id: id || r.id,
+          category: 'Recycle Bin',
+          pageLocation: 'Recycle Bin (Deleted Items)',
+          icon: '🗑️',
+          title: title,
+          subtitle: `${cat} • ${id}${mobile ? ` • 📞 ${mobile}` : ''}`,
+          badge: 'DELETED',
+          badgeColor: '#ef4444',
+          action: () => {
+            setActiveTab('recycle_bin');
+            setIsSearchFocused(false);
+          }
+        });
+      }
+    });
+
+    // If user didn't search a specific document prefix, show each customer ONLY in their current live stage
+    const isSpecificDocQuery = /^(cost-sheet-|fol-|srm-(mat|inv|agr|bkg|vs|lead|cus|prop|proj|dev)-)/i.test(q);
+    if (isSpecificDocQuery) {
+      return results;
+    }
+
+    const getStageRank = (r: (typeof results)[number]): number => {
+      const b = String(r.badge || '').toUpperCase();
+      if (r.category === 'Booking') return 80;
+      if (r.category === 'Billing') return 70;
+      if (r.category === 'Agreement') return 60;
+      if (r.category === 'Follow-up') return 58;
+      if (r.category === 'Visit') {
+        if (b === 'NOT_INTERESTED') return 22;
+        if (b === 'SENT_TO_FOLLOWUP' || b === 'FOLLOWUP') return 57;
+        return 55;
+      }
+      if (r.category === 'Cost Sheet') {
+        if (b === 'CONVERTED_TO_VISIT' || b === 'NOT_INTERESTED' || b === 'CANCELLED' || b === 'SHIFTED_TO_MATCHING') return 5;
+        if (b === 'SENT_TO_FOLLOWUP') return 50;
+        return 48;
+      }
+      if (r.category === 'Match') {
+        if (
+          r.pageLocation !== 'Matching Management → AI Matching Engine' ||
+          b === 'COST_SHEET_CREATED' ||
+          b === 'CONVERTED' ||
+          b === 'CANCELLED' ||
+          b === 'NOT_INTERESTED'
+        ) return 4;
+        return 45;
+      }
+      if (r.category === 'Lead') return b === 'NOT_INTERESTED' ? 25 : 20;
+      if (r.category === 'Customer') return 10;
+      if (r.category === 'Recycle Bin') return 1;
+      return 0;
+    };
+
+    const extractCustomerKey = (r: (typeof results)[number]): string => {
+      const mobMatch = String(r.subtitle || '').match(/📞\s*([+\d\s-]{7,})/);
+      if (mobMatch) {
+        const digits = mobMatch[1].replace(/\D/g, '');
+        if (digits.length >= 10) return `mob:${digits.slice(-10)}`;
+        if (digits.length >= 7) return `mob:${digits}`;
+      }
+      const rawName = String(r.title || '').split('•')[0].split('(')[0].trim().toLowerCase();
+      if (rawName && !rawName.startsWith('cost sheet #') && !rawName.startsWith('site visit #') && !rawName.startsWith('match #')) {
+        return `name:${rawName}`;
+      }
+      return `id:${r.category}:${r.id}`;
+    };
+
+    const nonCustomerResults: typeof results = [];
+    const bestByCustomer = new Map<string, { item: (typeof results)[number]; rank: number }>();
+
+    results.forEach((r) => {
+      if (r.category === 'Property' || r.category === 'Project' || r.category === 'Sourcing') {
+        nonCustomerResults.push(r);
+        return;
+      }
+      const key = extractCustomerKey(r);
+      const rank = getStageRank(r);
+      const existing = bestByCustomer.get(key);
+      if (!existing || rank > existing.rank) {
+        bestByCustomer.set(key, { item: r, rank });
+      }
+    });
+
+    return [
+      ...nonCustomerResults,
+      ...Array.from(bestByCustomer.values())
+        .sort((a, b) => b.rank - a.rank)
+        .map(v => v.item)
+    ];
+  }, [properties, developers, customers, leadsList, matchingRequestsQueue, individualCostSheets, scheduledVisits, visitPlans, followups, agreements, bookings, invoices, sourcingRequests, recycledItems]);
+
+  const universalSearchResults = useMemo(
+    () => computeUniversalSearchMatches(searchQuery),
+    [computeUniversalSearchMatches, searchQuery]
+  );
+
+  // Resolve the EXACT live storage location & one-click navigation action for every Call Alert
+  // using the same Universal Search ranking engine (Booking > Billing > Agreement > Follow-up > Visit > Cost Sheet > Match > Lead > Customer)
+  const alertLiveMatchMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeUniversalSearchMatches>[number]>();
+    (uniqueNotifications || []).forEach((notif: any) => {
+      if (!notif || !notif.id) return;
+      const mobDigits = String(notif.mobile || '').replace(/\D/g, '');
+      const custNo = String(notif.customer_number || '').trim();
+      const custName = String(notif.customer_name || '').trim();
+      const isGenericName = /^(customer|lead|site visitor|registered customer|website inquirer)$/i.test(custName);
+      const docId = String(notif.followupId || notif.site_visit_code || notif.leadNumber || notif.searchKey || '').trim();
+
+      const lookupKey =
+        mobDigits.length >= 10
+          ? mobDigits.slice(-10)
+          : custNo
+            ? custNo
+            : (custName && !isGenericName)
+              ? custName
+              : docId;
+
+      if (!lookupKey) return;
+      const matches = computeUniversalSearchMatches(lookupKey).filter(
+        r => r.category !== 'Property' && r.category !== 'Project' && r.category !== 'Sourcing'
+      );
+
+      // For an explicit Follow-up or Site Visit alert, prefer that exact document when present
+      if (notif.sourceType === 'FOLLOWUP' && notif.followupId) {
+        const exactFol = computeUniversalSearchMatches(String(notif.followupId)).find(r => r.category === 'Follow-up');
+        if (exactFol && (!matches[0] || !['Booking', 'Billing', 'Agreement'].includes(matches[0].category))) {
+          map.set(notif.id, exactFol);
+          return;
+        }
+      }
+      if (notif.sourceType === 'VISIT' && notif.site_visit_code) {
+        const exactVisit = computeUniversalSearchMatches(String(notif.site_visit_code)).find(r => r.category === 'Visit');
+        if (exactVisit && (!matches[0] || !['Booking', 'Billing', 'Agreement', 'Follow-up'].includes(matches[0].category))) {
+          map.set(notif.id, exactVisit);
+          return;
+        }
+      }
+
+      if (matches.length > 0) {
+        map.set(notif.id, matches[0]);
+      }
+    });
+    return map;
+  }, [uniqueNotifications, computeUniversalSearchMatches]);
 
   const filteredUniversalResults = useMemo(() => {
     if (searchCategoryFilter === 'ALL') return universalSearchResults;
+    if (searchCategoryFilter === 'Need to Followup' || searchCategoryFilter === 'Follow-up') {
+      return universalSearchResults.filter(r => r.category === 'Follow-up' || r.pageLocation.includes('Need to Followup'));
+    }
     return universalSearchResults.filter(r => r.category === searchCategoryFilter);
   }, [universalSearchResults, searchCategoryFilter]);
 
@@ -2411,6 +3298,9 @@ export default function App() {
     const counts: Record<string, number> = { ALL: universalSearchResults.length };
     universalSearchResults.forEach(r => {
       counts[r.category] = (counts[r.category] || 0) + 1;
+      if (r.category === 'Follow-up' || r.pageLocation.includes('Need to Followup')) {
+        counts['Need to Followup'] = (counts['Need to Followup'] || 0) + 1;
+      }
     });
     return counts;
   }, [universalSearchResults]);
@@ -2423,7 +3313,7 @@ export default function App() {
   const [bankDetails, setBankDetails] = useState<any[]>([]);
 
   // Forms
-  const [newUserForm, setNewUserForm] = useState<any>({ username: '', full_name: '', email: '', password: '', mobile: '', role: 'SALES_EXEC', branch_name: 'Kolkata Branch', department: 'Sales Operations', team_name: 'Kolkata Expansion Team', manager_name: 'Avishek Das (Super Admin)' });
+  const [newUserForm, setNewUserForm] = useState<any>({ username: '', full_name: '', email: '', password: '', mobile: '', role: 'SALES_EXEC', branch_name: 'Head Office (Kolkata)', department: 'Sales Operations', team_name: 'Corporate Leadership Squad', manager_name: 'Avishek Das (Super Admin)' });
   const [editingUser, setEditingUser] = useState<any | null>(null);
 
   const [showSecurityAuditModal, setShowSecurityAuditModal] = useState<{ open: boolean; user: any } | null>(null);
@@ -2560,19 +3450,6 @@ export default function App() {
         return import('./components/ProjectManagementView').then(m => m.exportPropertyCSVData(properties, developers, downloadFormattedCSV));
     }
   };
-
-  const handleToggleSelectAllProperties = () => {
-    if (selectedPropertyIds.length === properties.length) setSelectedPropertyIds([]);
-    else setSelectedPropertyIds(properties.map(p => p.id));
-  };
-
-  const handleToggleSelectProperty = (id: string) => {
-    if (selectedPropertyIds.includes(id)) setSelectedPropertyIds(selectedPropertyIds.filter(i => i !== id));
-    else setSelectedPropertyIds([...selectedPropertyIds, id]);
-  };
-
-
-
 
   // 📍 MAXIMUM DETAILED GPS REVERSE GEOCODING ADDRESS DETECTOR ENGINE
   const detectLocalityFromCoords = async (latStr: string, lngStr: string): Promise<{ locality: string; fullAddress: string; rawDetails: any }> => {
@@ -2752,9 +3629,9 @@ export default function App() {
     setEditingTeamId(t.id);
     setNewTeamForm({
       team_name: t.team_name || '',
-      branch_name: t.branch_name || 'Kolkata Branch',
+      branch_name: t.branch_name || 'Head Office (Kolkata)',
       department: t.department || 'Sales Operations',
-      leader_name: t.leader_name || 'Abinash Roy (Admin)',
+      leader_name: t.leader_name || 'Avishek Das (Super Admin)',
       monthly_target: t.monthly_target || '15 Property Units'
     });
     setShowTeamModal(true);
@@ -3009,23 +3886,36 @@ export default function App() {
 
   if (isPublicPayRoute) {
     const urlParams = new URLSearchParams(window.location.search);
-    const targetInvNo = urlParams.get('inv') || urlParams.get('pay_inv') || (invoices[0]?.invoice_number || 'SRM-INV-CUS-2026-000001');
-    const matchedInv = invoices.find(i => i.invoice_number === targetInvNo) || invoices[0] || {
-      invoice_number: targetInvNo,
-      customer_name: 'Customer',
-      property_title: 'Property Invoice',
-      total_invoice_amount: 0,
-      created_date: new Date().toISOString().split('T')[0]
-    };
+    const targetInvNo = (urlParams.get('inv') || urlParams.get('pay_inv') || '').trim();
+    const rawAmtParam = urlParams.get('amt');
+    const parsedAmt = rawAmtParam ? parseFloat(String(rawAmtParam).replace(/[^0-9.]/g, '')) : NaN;
+    const requestedAmount = !isNaN(parsedAmt) && parsedAmt > 0 ? parsedAmt : undefined;
+    const matchedInv = targetInvNo ? invoices.find(i => i.invoice_number === targetInvNo) : undefined;
 
     return (
       <React.Suspense fallback={<div style={{ minHeight: '100vh', background: '#0f172a', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>Loading Payment Portal...</div>}>
-        <PublicInvoiceCheckoutView 
-        invoice={matchedInv} 
-        onSettlePayment={(settledInvNo, txnId) => {
-          setInvoices(prev => prev.map(i => i.invoice_number === settledInvNo ? { ...i, payment_status: 'PAID_SETTLED', payment_mode: 'ONLINE', payment_ref: txnId } : i));
-        }} 
-      />
+        <PublicInvoiceCheckoutView
+          invoiceNumber={targetInvNo}
+          requestedAmount={requestedAmount}
+          initialInvoice={matchedInv}
+          bankDetails={bankDetails}
+          apiBaseUrl={getBackendApiUrl('')}
+          onPaymentProofSubmitted={(submittedInvNo, refData) => {
+            setInvoices(prev => prev.map(i =>
+              i.invoice_number === submittedInvNo
+                ? {
+                    ...i,
+                    payment_status: 'VERIFICATION_PENDING',
+                    payment_mode: refData.payment_mode,
+                    payment_ref: refData.payment_ref,
+                    payer_name: refData.payer_name,
+                    payer_upi_id: refData.payer_upi_id,
+                    payment_submitted_at: refData.payment_submitted_at
+                  }
+                : i
+            ));
+          }}
+        />
       </React.Suspense>
     );
   }
@@ -3535,6 +4425,12 @@ export default function App() {
                   } else if (q.startsWith('SRM-CS-') || q.startsWith('SRM-CSS-') || q.startsWith('CS-') || q.startsWith('COST-SHEET-')) {
                     setActiveTab('cost_sheet_share');
                     setActiveCostSheetShareSubTab('individual_cost_sheets');
+                  } else if (q.startsWith('FOL-CS-')) {
+                    setActiveTab('cost_sheet_share');
+                    setActiveCostSheetShareSubTab('need_to_followup');
+                  } else if (q.startsWith('FOL-')) {
+                    setActiveTab('visit_management');
+                    setActiveVisitSubTab('need_to_followup');
                   } else if (q.startsWith('SRM-VS-') || q.startsWith('VIS-')) {
                     setActiveTab('visit_management');
                     setActiveVisitSubTab('visit_scheduler');
@@ -3586,7 +4482,7 @@ export default function App() {
                     {/* CATEGORY FILTER CHIPS */}
                     {universalSearchResults.length > 0 && (
                       <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '2px' }}>
-                        {['ALL', 'Property', 'Customer', 'Lead', 'Match', 'Cost Sheet', 'Visit', 'Agreement', 'Booking', 'Billing'].map(cat => {
+                        {['ALL', 'Need to Followup', 'Property', 'Project', 'Customer', 'Lead', 'Match', 'Cost Sheet', 'Visit', 'Agreement', 'Booking', 'Billing', 'Sourcing', 'Recycle Bin'].map(cat => {
                           const count = searchCategoryCounts[cat] || 0;
                           if (cat !== 'ALL' && count === 0) return null;
                           const isActive = searchCategoryFilter === cat;
@@ -3598,8 +4494,8 @@ export default function App() {
                                 padding: '3px 10px',
                                 borderRadius: '16px',
                                 border: isActive ? '1px solid #38bdf8' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
-                                background: isActive ? '#0284c7' : (isLight ? '#ffffff' : '#0f172a'),
-                                color: isActive ? '#ffffff' : (isLight ? '#475569' : '#94a3b8'),
+                                background: isActive ? '#0284c7' : (cat === 'Need to Followup' ? 'rgba(245, 158, 11, 0.18)' : (isLight ? '#ffffff' : '#0f172a')),
+                                color: isActive ? '#ffffff' : (cat === 'Need to Followup' ? '#fbbf24' : (isLight ? '#475569' : '#94a3b8')),
                                 fontSize: '0.72rem',
                                 fontWeight: '700',
                                 cursor: 'pointer',
@@ -3609,7 +4505,7 @@ export default function App() {
                                 gap: '4px'
                               }}
                             >
-                              {cat === 'ALL' ? '🌐 All' : cat} ({count})
+                              {cat === 'ALL' ? '🌐 All' : cat === 'Need to Followup' ? '📌 Need to Followup' : cat} ({count})
                             </button>
                           );
                         })}
@@ -3664,6 +4560,9 @@ export default function App() {
                               <span style={{ fontSize: '0.74rem', color: isLight ? '#64748b' : '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }}>
                                 {res.subtitle}
                               </span>
+                              <span style={{ fontSize: '0.7rem', fontWeight: '800', color: isLight ? '#0369a1' : '#38bdf8', marginTop: '3px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                📂 Stored in: {res.pageLocation}
+                              </span>
                             </div>
                           </div>
 
@@ -3684,7 +4583,7 @@ export default function App() {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: isMobile ? '8px' : '10px', width: isMobile ? '100%' : 'auto', justifyContent: isMobile ? 'space-between' : 'flex-end', flexWrap: 'nowrap' }}>
 
-            {/* 🔔 FOLLOW-UP CALL ALERTS NOTIFICATION BELL */}
+            {/* 🔔 LIVE DYNAMIC FOLLOW-UP CALL ALERTS NOTIFICATION BELL */}
             <div style={{ position: 'relative', flex: isMobile ? 1 : 'none', display: 'flex' }}>
               <button
                 type="button"
@@ -3692,9 +4591,9 @@ export default function App() {
                 style={{
                   width: isMobile ? '100%' : 'auto',
                   justifyContent: 'center',
-                  background: uniqueNotifications.filter(n => !n.is_read).length > 0 ? 'rgba(239, 68, 68, 0.2)' : (isLight ? '#f1f5f9' : '#1e293b'),
-                  color: uniqueNotifications.filter(n => !n.is_read).length > 0 ? '#ef4444' : (isLight ? '#0284c7' : '#38bdf8'),
-                  border: uniqueNotifications.filter(n => !n.is_read).length > 0 ? '1px solid #ef4444' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
+                  background: overdueAlertCount > 0 ? 'rgba(239, 68, 68, 0.2)' : (uniqueNotifications.length > 0 ? 'rgba(245, 158, 11, 0.18)' : (isLight ? '#f1f5f9' : '#1e293b')),
+                  color: overdueAlertCount > 0 ? '#ef4444' : (uniqueNotifications.length > 0 ? '#f59e0b' : (isLight ? '#0284c7' : '#38bdf8')),
+                  border: overdueAlertCount > 0 ? '1px solid #ef4444' : (uniqueNotifications.length > 0 ? '1px solid #f59e0b' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155')),
                   padding: isMobile ? '8px 10px' : '8px 12px',
                   borderRadius: '6px',
                   fontWeight: '800',
@@ -3706,82 +4605,147 @@ export default function App() {
                   position: 'relative',
                   whiteSpace: 'nowrap'
                 }}
-                title="View Scheduled Follow-Up Call Alerts"
+                title={`${overdueAlertCount} Overdue • ${todayAlertCount} Due Today`}
               >
-                <PhoneCall size={14} color={uniqueNotifications.filter(n => !n.is_read).length > 0 ? '#ef4444' : '#38bdf8'} />
+                <PhoneCall size={14} color={overdueAlertCount > 0 ? '#ef4444' : (uniqueNotifications.length > 0 ? '#f59e0b' : '#38bdf8')} />
                 <span>{isMobile ? 'Alerts' : 'Call Alerts'}</span>
-                {uniqueNotifications.filter(n => !n.is_read).length > 0 && (
-                  <span style={{ background: '#ef4444', color: '#ffffff', fontSize: '0.68rem', fontWeight: '900', padding: '1px 6px', borderRadius: '10px', marginLeft: '2px' }}>
-                    {uniqueNotifications.filter(n => !n.is_read).length}
+                {uniqueNotifications.length > 0 && (
+                  <span style={{ background: overdueAlertCount > 0 ? '#ef4444' : '#f59e0b', color: '#ffffff', fontSize: '0.68rem', fontWeight: '900', padding: '1px 6px', borderRadius: '10px', marginLeft: '2px' }}>
+                    {uniqueNotifications.length}
                   </span>
                 )}
               </button>
 
               {/* DROPDOWN MENU */}
               {showNotificationDrawer && (
-                <div style={{ position: 'absolute', left: isMobile ? 0 : 'auto', right: 0, top: '42px', width: isMobile ? '300px' : '380px', background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #0284c7', borderRadius: '12px', boxShadow: '0 10px 30px rgba(0,0,0,0.4)', zIndex: 1000, padding: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '8px' }}>
+                <div style={{ position: 'absolute', left: isMobile ? 0 : 'auto', right: 0, top: '42px', width: isMobile ? '310px' : '420px', background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #0284c7', borderRadius: '12px', boxShadow: '0 10px 30px rgba(0,0,0,0.4)', zIndex: 1000, padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '8px', gap: '8px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <PhoneCall size={16} color="#38bdf8" />
-                      <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>
-                        🔔 CALL ALERTS & FOLLOW-UPS
+                      <h4 style={{ fontSize: '0.88rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>
+                        LIVE CALL ALERTS
                       </h4>
                     </div>
-                    <span style={{ fontSize: '0.7rem', color: '#fbbf24', fontWeight: '800' }}>
-                      {uniqueNotifications.length} Active Alerts
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.68rem', fontWeight: '800' }}>
+                      {overdueAlertCount > 0 && (
+                        <span style={{ background: 'rgba(239,68,68,0.18)', color: '#ef4444', padding: '2px 7px', borderRadius: '10px' }}>
+                          {overdueAlertCount} Overdue
+                        </span>
+                      )}
+                      {todayAlertCount > 0 && (
+                        <span style={{ background: 'rgba(245,158,11,0.18)', color: '#f59e0b', padding: '2px 7px', borderRadius: '10px' }}>
+                          {todayAlertCount} Today
+                        </span>
+                      )}
+                      {uniqueNotifications.length === 0 && (
+                        <span style={{ color: '#22c55e' }}>0 Active</span>
+                      )}
+                    </div>
                   </div>
 
-                  <div style={{ maxHeight: '320px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {uniqueNotifications.length === 0 ? (
+                  {/* DYNAMIC FILTER TABS */}
+                  {uniqueNotifications.length > 0 && (
+                    <div style={{ display: 'flex', gap: '4px', overflowX: 'auto', paddingBottom: '2px' }}>
+                      {([
+                        { key: 'ALL', label: `All (${uniqueNotifications.length})` },
+                        { key: 'OVERDUE', label: `Overdue (${overdueAlertCount})` },
+                        { key: 'TODAY', label: `Today (${todayAlertCount})` },
+                        { key: 'FOLLOWUP', label: `Follow-ups (${uniqueNotifications.filter(n => n.sourceType === 'FOLLOWUP').length})` },
+                        { key: 'LEAD', label: `Leads (${uniqueNotifications.filter(n => n.sourceType === 'LEAD').length})` },
+                        { key: 'VISIT', label: `Visits (${uniqueNotifications.filter(n => n.sourceType === 'VISIT').length})` }
+                      ] as const).map(tab => {
+                        const isActive = alertFilterTab === tab.key;
+                        if (tab.key !== 'ALL' && tab.label.endsWith('(0)')) return null;
+                        return (
+                          <button
+                            key={tab.key}
+                            type="button"
+                            onClick={() => setAlertFilterTab(tab.key)}
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: '12px',
+                              border: isActive ? '1px solid #38bdf8' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
+                              background: isActive ? '#0284c7' : (isLight ? '#f8fafc' : '#0f172a'),
+                              color: isActive ? '#ffffff' : (isLight ? '#475569' : '#94a3b8'),
+                              fontSize: '0.68rem',
+                              fontWeight: '800',
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div style={{ maxHeight: '340px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {filteredAlerts.length === 0 ? (
                       <div style={{ textAlign: 'center', padding: '20px', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.8rem' }}>
-                        🎉 No active call alerts. All follow-ups completed!
+                        🎉 No active call alerts in this view!
                       </div>
                     ) : (
-                      uniqueNotifications.map(notif => (
-                        <div key={notif.id} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: notif.priority === 'HIGH' ? '1px solid #ef4444' : '1px solid #0284c7', borderRadius: '8px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <strong style={{ fontSize: '0.8rem', color: notif.title.includes('No Response') ? '#eab308' : '#38bdf8' }}>
-                              {notif.title}
-                            </strong>
-                            <span style={{ fontSize: '0.68rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>
-                              📅 {notif.scheduled_date} {notif.scheduled_time}
+                      filteredAlerts.map(notif => {
+                        const liveMatch = alertLiveMatchMap.get(notif.id);
+                        const displayStoredLocation = liveMatch?.pageLocation || notif.storageLocation;
+                        return (
+                        <div key={notif.id} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: notif.isOverdue ? '1px solid #ef4444' : '1px solid #0284c7', borderRadius: '8px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
+                              <span style={{ fontSize: '0.62rem', fontWeight: '900', color: notif.isOverdue ? '#f87171' : '#fbbf24', letterSpacing: '0.4px' }}>
+                                {notif.sourceLabel}{liveMatch?.badge ? ` • ${liveMatch.badge}` : ''}
+                              </span>
+                              <strong style={{ fontSize: '0.78rem', color: notif.isOverdue ? '#f87171' : '#38bdf8' }}>
+                                {notif.isOverdue ? '⚠️ ' : '📞 '}{notif.title}
+                              </strong>
+                            </div>
+                            <span style={{ fontSize: '0.66rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                              📅 {notif.displayDate || notif.scheduled_date}{notif.displayTime ? ` • ${notif.displayTime}` : ''}
                             </span>
                           </div>
                           <div style={{ fontSize: '0.78rem', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700' }}>
-                            👤 {notif.customer_name} — <a href={`tel:${notif.mobile}`} style={{ color: '#38bdf8', textDecoration: 'none' }}>📞 {notif.mobile}</a>
+                            👤 {notif.customer_name}{notif.mobile ? <> — <a href={`tel:${notif.mobile}`} style={{ color: '#38bdf8', textDecoration: 'none' }}>{notif.mobile}</a></> : ''}
                           </div>
-                          <div style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontStyle: 'italic' }}>
-                            "{notif.message}"
-                          </div>
-                          <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
+                          {notif.message && (
+                            <div style={{ fontSize: '0.71rem', color: isLight ? '#64748b' : '#94a3b8', fontStyle: 'italic' }}>
+                              "{notif.message}"
+                            </div>
+                          )}
+                          {displayStoredLocation && (
+                            <div style={{ fontSize: '0.67rem', color: isLight ? '#0369a1' : '#7dd3fc', fontWeight: '700', background: isLight ? '#e0f2fe' : 'rgba(2, 132, 199, 0.14)', border: isLight ? '1px solid #bae6fd' : '1px solid rgba(56, 189, 248, 0.25)', borderRadius: '4px', padding: '3px 6px' }}>
+                              📂 Stored in: {displayStoredLocation}
+                            </div>
+                          )}
+                          <div style={{ display: 'flex', gap: '6px', marginTop: '3px' }}>
+                            {notif.mobile && (
+                              <a
+                                href={`tel:${notif.mobile}`}
+                                style={{ background: '#16a34a', color: '#ffffff', textDecoration: 'none', padding: '4px 9px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}
+                              >
+                                📞 Call
+                              </a>
+                            )}
                             <button
                               type="button"
-                              onClick={() => {
-                                setShowNotificationDrawer(false);
-                                setActiveTab('lead_management');
-                                setLeadInboxTab(notif.title.includes('No Response') ? 'no_response' : 'call_back_later');
-                              }}
+                              onClick={() => handleOpenAlertRecord(notif, liveMatch)}
                               style={{ flex: 1, background: '#0284c7', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '800', cursor: 'pointer' }}
+                              title={displayStoredLocation ? `Open directly in ${displayStoredLocation}` : 'Open record'}
                             >
-                              📞 Call Customer & View Record
+                              View Record
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                setSystemNotifications(prev => {
-                                  const next = prev.filter(n => n.id !== notif.id);
-                                  syncAllToMongoDB({ notifications: next });
-                                  return next;
-                                });
-                              }}
-                              style={{ background: 'rgba(239, 68, 68, 0.2)', color: '#ef4444', border: '1px solid #ef4444', padding: '4px 8px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '800', cursor: 'pointer' }}
+                              onClick={() => handleCompleteAlert(notif)}
+                              style={{ background: 'rgba(34, 197, 94, 0.16)', color: '#22c55e', border: '1px solid #22c55e', padding: '4px 8px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '800', cursor: 'pointer', flexShrink: 0 }}
+                              title="Mark this follow-up alert as Done"
                             >
                               ✓ Done
                             </button>
                           </div>
                         </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
 
@@ -3789,12 +4753,16 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        setSystemNotifications([]);
-                        syncAllToMongoDB({ notifications: [] });
+                        const dynamicIds = uniqueNotifications.map(n => n.id);
+                        persistDismissedAlert(dynamicIds);
+                        if (systemNotifications.length > 0) {
+                          setSystemNotifications([]);
+                          syncAllToMongoDB({ notifications: [] });
+                        }
                       }}
                       style={{ background: 'none', border: 'none', color: '#ef4444', fontSize: '0.72rem', fontWeight: '800', cursor: 'pointer' }}
                     >
-                      Clear All Alerts
+                      Dismiss All Alerts
                     </button>
                     {isMobile && (
                       <button
@@ -3952,1623 +4920,54 @@ export default function App() {
           
           {/* CATEGORY 1: MAIN DASHBOARD (ADVANCED BI CONTROL CENTER) */}
           {activeTab === 'main_dashboard' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
-              
-              {/* TOP BI CONTROL HEADER & ROLE CONTEXT BADGE */}
-              <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: windowWidth <= 640 ? '12px' : '20px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: isLight ? '0 4px 16px rgba(0,0,0,0.04)' : 'none', boxSizing: 'border-box', maxWidth: '100%', overflow: 'hidden' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                      <img 
-                        src="/swaramayi-logo.png" 
-                        alt="Swaramayi Logo" 
-                        style={{ height: '42px', objectFit: 'contain', background: '#ffffff', padding: '4px 10px', borderRadius: '10px', boxShadow: '0 2px 10px rgba(0,0,0,0.2)' }} 
-                      />
-                      <h2 style={{ fontSize: windowWidth <= 640 ? '1.15rem' : '1.4rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>SWARAMAYI REAL ESTATE MARKETING</h2>
-                    </div>
-                    <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>
-                      Role View: <strong style={{ color: '#0284c7' }}>{currentRole}</strong> • Scope: <strong style={{ color: '#16a34a' }}>ALL DATA DRILL-DOWN ENABLED</strong> • Updated: Real-time Live Records
-                    </p>
-                  </div>
-
-                  {/* QUICK ACTIONS BUTTON SUITE */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <button onClick={handleOpenLeadModal} style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '8px 12px', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <UserPlus size={14} /> + Add Customer
-                    </button>
-                    <button onClick={() => { setActiveTab('project_management'); setActiveProjectSubTab('add_property_master'); }} style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '8px 12px', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Building2 size={14} /> + Add Property
-                    </button>
-                    <button onClick={() => alert(`⚡ Running Smart Property Matching Engine across ${customers.length} customer requirements...`)} style={{ background: 'rgba(168, 85, 247, 0.2)', color: isLight ? '#7e22ce' : '#c084fc', border: '1px solid rgba(168, 85, 247, 0.4)', padding: '8px 12px', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Zap size={14} /> Find Matches
-                    </button>
-                    <button onClick={() => alert('📅 Opening Site Visit Scheduler...')} style={{ background: 'rgba(56, 189, 248, 0.2)', color: isLight ? '#0284c7' : '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.4)', padding: '8px 12px', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Calendar size={14} /> Schedule Visit
-                    </button>
-                    <button onClick={() => alert('📄 Opening Booking Creator...')} style={{ background: 'rgba(74, 222, 128, 0.2)', color: isLight ? '#15803d' : '#4ade80', border: '1px solid rgba(74, 222, 128, 0.4)', padding: '8px 12px', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <FileCheck size={14} /> Create Booking
-                    </button>
-                  </div>
-                </div>
-
-                {/* GLOBAL DASHBOARD FILTERS TOOLBAR */}
-                <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(1, 1fr)' : windowWidth <= 1024 ? 'repeat(2, 1fr)' : 'repeat(3, 1fr)', gap: windowWidth <= 640 ? '6px' : '8px', alignItems: 'center', borderTop: isLight ? '1px solid #e2e8f0' : '1px solid #334155', paddingTop: '10px', width: '100%', boxSizing: 'border-box' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', width: windowWidth <= 640 ? 'fit-content' : '100%', maxWidth: windowWidth <= 640 ? '300px' : '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: windowWidth <= 640 ? '3px 8px' : '4px 8px', borderRadius: '6px', boxSizing: 'border-box' }}>
-                    <Calendar size={13} color={isLight ? '#64748b' : '#94a3b8'} style={{ flexShrink: 0 }} />
-                    <span style={{ fontSize: windowWidth <= 640 ? '0.68rem' : '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', whiteSpace: 'nowrap', flexShrink: 0 }}>Date Range:</span>
-                    <select value={dateFilter} onChange={(e: any) => setDateFilter(e.target.value)} style={{ background: 'transparent', color: isLight ? '#0f172a' : '#ffffff', border: 'none', fontSize: windowWidth <= 640 ? '0.7rem' : '0.75rem', fontWeight: '700', flex: '1', minWidth: '0', cursor: 'pointer', outline: 'none', padding: '1px 0' }}>
-                      <option value="today" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>Today</option>
-                      <option value="yesterday" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>Yesterday</option>
-                      <option value="this_week" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>This Week</option>
-                      <option value="last_week" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>Last Week</option>
-                      <option value="this_month" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>This Month</option>
-                      <option value="last_month" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>Last Month</option>
-                      <option value="this_quarter" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>This Quarter</option>
-                      <option value="this_year" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>This Year</option>
-                    </select>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', width: windowWidth <= 640 ? 'fit-content' : '100%', maxWidth: windowWidth <= 640 ? '300px' : '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: windowWidth <= 640 ? '3px 8px' : '4px 8px', borderRadius: '6px', boxSizing: 'border-box' }}>
-                    <Building size={13} color={isLight ? '#64748b' : '#94a3b8'} style={{ flexShrink: 0 }} />
-                    <span style={{ fontSize: windowWidth <= 640 ? '0.68rem' : '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', whiteSpace: 'nowrap', flexShrink: 0 }}>Branch:</span>
-                    <select value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)} style={{ background: 'transparent', color: isLight ? '#0f172a' : '#ffffff', border: 'none', fontSize: windowWidth <= 640 ? '0.7rem' : '0.75rem', fontWeight: '700', flex: '1', minWidth: '0', cursor: 'pointer', outline: 'none', padding: '1px 0' }}>
-                      <option value="ALL" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>All Branches</option>
-                      {branches.map((b: any, i: number) => (
-                        <option key={b.id || i} value={b.branch_name} style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>{b.branch_name}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', width: windowWidth <= 640 ? 'fit-content' : '100%', maxWidth: windowWidth <= 640 ? '300px' : '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: windowWidth <= 640 ? '3px 8px' : '4px 8px', borderRadius: '6px', boxSizing: 'border-box' }}>
-                    <Users size={13} color={isLight ? '#64748b' : '#94a3b8'} style={{ flexShrink: 0 }} />
-                    <span style={{ fontSize: windowWidth <= 640 ? '0.68rem' : '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', whiteSpace: 'nowrap', flexShrink: 0 }}>Team:</span>
-                    <select value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)} style={{ background: 'transparent', color: isLight ? '#0f172a' : '#ffffff', border: 'none', fontSize: windowWidth <= 640 ? '0.7rem' : '0.75rem', fontWeight: '700', flex: '1', minWidth: '0', cursor: 'pointer', outline: 'none', padding: '1px 0' }}>
-                      <option value="ALL" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>All Teams</option>
-                      {teams.map((t: any, i: number) => {
-                        const tName = typeof t === 'string' ? t : (t.team_name || t.name);
-                        return (
-                          <option key={t.id || i} value={tName} style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>
-                            {tName}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', width: windowWidth <= 640 ? 'fit-content' : '100%', maxWidth: windowWidth <= 640 ? '300px' : '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: windowWidth <= 640 ? '3px 8px' : '4px 8px', borderRadius: '6px', boxSizing: 'border-box' }}>
-                    <UserCheck size={13} color={isLight ? '#64748b' : '#94a3b8'} style={{ flexShrink: 0 }} />
-                    <span style={{ fontSize: windowWidth <= 640 ? '0.68rem' : '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', whiteSpace: 'nowrap', flexShrink: 0 }}>Salesperson:</span>
-                    <select value={salespersonFilter} onChange={(e) => setSalespersonFilter(e.target.value)} style={{ background: 'transparent', color: isLight ? '#0f172a' : '#ffffff', border: 'none', fontSize: windowWidth <= 640 ? '0.7rem' : '0.75rem', fontWeight: '700', flex: '1', minWidth: '0', cursor: 'pointer', outline: 'none', padding: '1px 0' }}>
-                      <option value="ALL" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>All Salespeople</option>
-                      {dynamicSalesExecutives.map((exec: any) => (
-                        <option key={exec.id || exec.name} value={exec.name} style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>
-                          {exec.name} ({exec.designation?.split(' ')[0] || 'Executive'})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* 1. TOP-LEVEL INTERACTIVE KPI CARDS GRID (12 CARDS WITH REAL-TIME DYNAMIC DATA & DRILL-DOWN) */}
-              {(() => {
-                // Combine customers, leadsList, matchingRequestsQueue, cost sheets, visits, bookings, agreements, and invoices to form complete customer pool
-                const matchingCusts = (matchingRequestsQueue || []).map((m: any) => ({
-                  id: m.requestId || m.id || `CUS-${Date.now()}`,
-                  customer_number: m.customerNumber || m.customerId || m.customer_number || `SRM-CUS-2026-${(m.mobile || '').slice(-6) || '000001'}`,
-                  customerNumber: m.customerNumber || m.customerId || m.customer_number,
-                  name: m.customerName || m.name || m.customer_name || 'Customer',
-                  full_name: m.customerName || m.name || m.customer_name || 'Customer',
-                  mobile: m.mobile || m.phone || m.custMobile || '',
-                  phone: m.mobile || m.phone || m.custMobile || '',
-                  created_at: m.requestDate || m.date || m.created_at || new Date().toISOString(),
-                  priority: m.priority || 'HOT',
-                  lead_score: 88,
-                  score: 88,
-                  status: m.status || 'NEW_LEAD',
-                  assigned_salesperson: m.assignedExecutive || m.salesPersonName || m.assigned_salesperson,
-                  assigned_to: m.assignedExecutive || m.salesPersonName || m.assigned_to,
-                  assigned_employee_name: m.assignedExecutive || m.salesPersonName,
-                  is_new_today: true
-                }));
-
-                const costSheetCusts = (individualCostSheets || []).map((cs: any) => {
-                  const snap = cs.customerSnapshot || {};
-                  const cName = cs.customerName || snap.customerName || cs.name || 'Customer';
-                  const cMob = cs.mobile || cs.customerMobile || snap.mobile || '';
-                  const cleanM = cMob.replace(/\D/g, '');
-                  const cNum = cs.customerNumber || cs.customerId || snap.customerNumber || snap.customerId || (cleanM ? `SRM-CUS-2026-${cleanM.slice(-6)}` : '');
-                  return {
-                    id: `CUS-${cNum}`,
-                    customer_number: cNum,
-                    customerNumber: cNum,
-                    name: cName,
-                    full_name: cName,
-                    mobile: cMob,
-                    phone: cMob,
-                    email: cs.email || snap.email || '',
-                    budget: cs.budget || '₹35L - ₹50L',
-                    status: 'COST_SHEET_CREATED',
-                    created_at: cs.createdAt || cs.created_at || new Date().toISOString()
-                  };
-                });
-
-                const visitCusts = (scheduledVisits || []).map((v: any) => {
-                  const cName = v.customerName || v.customer_name || v.name || 'Customer';
-                  const cMob = v.mobile || v.phone || v.customerMobile || '';
-                  const cleanM = cMob.replace(/\D/g, '');
-                  const cNum = v.customerNumber || v.customer_number || v.customerId || (cleanM ? `SRM-CUS-2026-${cleanM.slice(-6)}` : '');
-                  return {
-                    id: `CUS-${cNum}`,
-                    customer_number: cNum,
-                    customerNumber: cNum,
-                    name: cName,
-                    full_name: cName,
-                    mobile: cMob,
-                    phone: cMob,
-                    budget: v.budget || '₹35L - ₹50L',
-                    status: 'SITE_VISIT_SCHEDULED',
-                    created_at: v.visitDate || v.date || new Date().toISOString()
-                  };
-                });
-
-                const bookingCusts = (bookings || []).map((b: any) => {
-                  const cName = b.customer_name || b.customerName || b.name || 'Customer';
-                  const cMob = b.mobile || b.phone || b.customerMobile || '';
-                  const cleanM = cMob.replace(/\D/g, '');
-                  const cNum = b.customer_number || b.customerNumber || b.customerId || (cleanM ? `SRM-CUS-2026-${cleanM.slice(-6)}` : '');
-                  return {
-                    id: `CUS-${cNum}`,
-                    customer_number: cNum,
-                    customerNumber: cNum,
-                    name: cName,
-                    full_name: cName,
-                    mobile: cMob,
-                    phone: cMob,
-                    budget: b.booking_value ? `₹${(b.booking_value / 100000).toFixed(2)}L` : '₹35L - ₹50L',
-                    status: 'BOOKING_CONFIRMED',
-                    created_at: b.created_at || b.booking_date || new Date().toISOString()
-                  };
-                });
-
-                // Filter out recycled records from dashboard counts
-                const dashboardRecycledSet = new Set<string>();
-                (recycledItems || []).forEach((r: any) => {
-                  extractAllIdentifiers(r).forEach(id => dashboardRecycledSet.add(id));
-                });
-
-                // Uncompleted leads in leadsList are NOT customers until 9 steps are completed
-                const combinedPool = [
-                  ...customers, 
-                  ...matchingCusts, 
-                  ...costSheetCusts, 
-                  ...visitCusts, 
-                  ...bookingCusts
-                ].filter(c => !isItemInRecycledSet(c, dashboardRecycledSet));
-
-                const deduplicatedPool = dedupeCustomerList(combinedPool);
-
-                // Filter customers dynamically based on active filters
-                const rawFilteredCusts = deduplicatedPool.filter(c => {
-                  if (!c) return false;
-                  if (isItemInRecycledSet(c, dashboardRecycledSet)) return false;
-                  if (salespersonFilter !== 'ALL') {
-                    const assigned = (c.assigned_salesperson || c.assigned_to || c.assigned_employee_name || c.salesPersonName || c.assigned_employee_id || '').toLowerCase();
-                    if (!assigned.includes(salespersonFilter.toLowerCase())) return false;
-                  }
-                  if (branchFilter !== 'ALL' && c.branch && !c.branch.toLowerCase().includes(branchFilter.toLowerCase().replace(' branch', ''))) return false;
-                  return true;
-                });
-                const filteredCusts = dedupeCustomerList(rawFilteredCusts).filter(c => !isItemInRecycledSet(c, dashboardRecycledSet));
-
-                const totalCustomers = filteredCusts.length;
-
-                const filteredActiveLeads = filteredCusts.filter(c => 
-                  c.status !== 'CLOSED' && c.status !== 'DEAL_CLOSED' && c.status !== 'REJECTED' && c.status !== 'LOST' && c.status !== 'CANCELLED'
-                );
-                const totalActiveLeads = filteredActiveLeads.length;
-
-                const todayObj = new Date();
-                const todayStrISO = todayObj.toISOString().slice(0, 10);
-                const todayStrLocale = todayObj.toLocaleDateString();
-                const filteredTodayLeads = filteredCusts.filter(c => {
-                  if (!c) return false;
-                  if (c.is_new_today || c.status === 'NEW_LEAD' || c.status === 'NEW' || c.status === 'FRESH') return true;
-                  const createdAt = c.created_at || c.createdAt || c.created_date || c.date;
-                  if (createdAt) {
-                    const createdAtStr = String(createdAt);
-                    if (createdAtStr.includes(todayStrISO) || createdAtStr.includes(todayStrLocale)) return true;
-                    try {
-                      const parsed = new Date(createdAt);
-                      if (!isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === todayStrISO) return true;
-                    } catch (e) {}
-                  }
-                  return false;
-                });
-                const totalNewLeadsToday = filteredTodayLeads.length;
-
-                const filteredHotLeads = filteredCusts.filter(c => 
-                  (c.lead_score && c.lead_score >= 80) || (c.score && c.score >= 80) || c.priority === 'HOT' || c.intent === 'HIGH' || c.lead_stage === 'HOT' || c.status === 'HOT' || c.status === 'HOT_LEAD'
-                );
-                const totalHotLeads = filteredHotLeads.length;
-
-                // Filter properties dynamically
-                const filteredProps = properties.filter(p => {
-                  if (branchFilter !== 'ALL' && p.locality && !p.locality.toLowerCase().includes(branchFilter.toLowerCase().replace(' branch', ''))) return false;
-                  return true;
-                });
-                const totalPropertyStock = filteredProps.length;
-
-                const availableProperties = filteredProps.filter(p => 
-                  p.status === 'LIVE' || p.status === 'AVAILABLE' || p.status === 'READY_TO_MOVE' || p.status === 'ACTIVE' || !p.status
-                );
-                const totalAvailable = availableProperties.length;
-
-                // Filter site visits dynamically
-                const allVisits = [
-                  ...siteVisits,
-                  ...visitPlans.flatMap(vp => vp.stops || []),
-                  ...scheduledVisits
-                ].filter(v => {
-                  if (salespersonFilter !== 'ALL' && v.assignedExecutive !== salespersonFilter && v.salesPersonName !== salespersonFilter) return false;
-                  if (v.customerName === 'Avishek Das' || v.visitId === 'SRM-VS-2026-000089' || v.stopId === 'SRM-VSTOP-2026-000089') return false;
-                  return true;
-                });
-                const totalSiteVisits = allVisits.length;
-
-                // Filter bookings dynamically
-                const filteredBookings = bookings.filter(b => {
-                  if (salespersonFilter !== 'ALL' && b.sales_executive !== salespersonFilter) return false;
-                  return true;
-                });
-                const totalBookingsCount = filteredBookings.length;
-
-                // Dynamic Financial Calculations from Live Bookings & Invoices
-                const sumExpBrokerage = filteredBookings.reduce((sum, b) => {
-                  const val = parsePriceToNumeric(b.brokerage_expected || b.brokerage_amount || b.commission_amount || b.agreed_commission);
-                  if (val > 0) return sum + val;
-                  const propPrice = parsePriceToNumeric(b.agreed_price || b.property_cost || b.final_price || '7500000');
-                  return sum + (propPrice * 0.02);
-                }, 0);
-                const displayExpectedBrokerage = `₹${(sumExpBrokerage / 100000).toFixed(2)}L`;
-
-                const sumRecBrokerage = filteredBookings.reduce((sum, b) => {
-                  return sum + parsePriceToNumeric(b.brokerage_received || b.received_amount || 0);
-                }, 0) + invoices.filter(i => i.payment_status === 'PAID_SETTLED').reduce((sum, i) => sum + (i.taxable_value || i.total_invoice_amount || 0), 0);
-
-                const displayReceivedBrokerage = `₹${(sumRecBrokerage / 100000).toFixed(2)}L`;
-
-                const sumPendBrokerage = Math.max(0, sumExpBrokerage - sumRecBrokerage);
-                const displayPendingBrokerage = `₹${(sumPendBrokerage / 100000).toFixed(2)}L`;
-
-                const sumReceivables = invoices.filter(i => i.payment_status !== 'PAID_SETTLED').reduce((sum, i) => sum + (i.total_invoice_amount || i.taxable_value || 0), 0);
-                const displayReceivables = `₹${(sumReceivables / 100000).toFixed(2)}L`;
-
-                return (
-                  <div>
-                    <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <Activity size={18} color="#0284c7" /> BUSINESS CONTROL CENTER - KEY PERFORMANCE INDICATORS
-                    </h3>
-                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(2, 1fr)' : windowWidth <= 1024 ? 'repeat(3, 1fr)' : 'repeat(6, 1fr)', gap: '12px' }}>
-                      
-                      {/* CARD 1: CUSTOMERS */}
-                      <div onClick={() => openDrillDown('CUSTOMERS MASTER LIST', filteredCusts)} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', transition: 'all 0.2s', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>CUSTOMERS</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '2px' }}>{totalCustomers}</h4>
-                        <span style={{ fontSize: '0.65rem', color: '#0284c7', fontWeight: '700' }}>Click &rarr; 360° List</span>
-                      </div>
-
-                      {/* CARD 2: ACTIVE LEADS */}
-                      <div onClick={() => openDrillDown('ACTIVE LEADS PIPELINE', filteredActiveLeads)} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>ACTIVE LEADS</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0284c7' : '#38bdf8', marginTop: '2px' }}>{totalActiveLeads}</h4>
-                        <span style={{ fontSize: '0.65rem', color: '#0284c7', fontWeight: '700' }}>Click &rarr; View Leads</span>
-                      </div>
-
-                      {/* CARD 3: NEW LEADS TODAY */}
-                      <div onClick={() => openDrillDown("TODAY'S NEW LEADS", filteredTodayLeads)} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>NEW LEADS TODAY</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#d97706' : '#fbbf24', marginTop: '2px' }}>{totalNewLeadsToday}</h4>
-                        <span style={{ fontSize: '0.65rem', color: isLight ? '#d97706' : '#fbbf24', fontWeight: '700' }}>Click &rarr; Fresh Leads</span>
-                      </div>
-
-                      {/* CARD 4: HOT LEADS */}
-                      <div onClick={() => openDrillDown('HOT LEADS PRIORITY LIST', filteredHotLeads)} style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #ef4444', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: '#dc2626', textTransform: 'uppercase', fontWeight: '800' }}>🔥 HOT LEADS</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#dc2626', marginTop: '2px' }}>{totalHotLeads}</h4>
-                        <span style={{ fontSize: '0.65rem', color: '#dc2626', fontWeight: '700' }}>Click &rarr; High Intent</span>
-                      </div>
-
-                      {/* CARD 5: PROPERTY STOCK */}
-                      <div onClick={() => openDrillDown('ACTIVE PROPERTY STOCK', filteredProps)} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>PROPERTY STOCK</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '2px' }}>{totalPropertyStock.toLocaleString()}</h4>
-                        <span style={{ fontSize: '0.65rem', color: '#0284c7', fontWeight: '700' }}>Click &rarr; Inventory</span>
-                      </div>
-
-                      {/* CARD 6: AVAILABLE */}
-                      <div onClick={() => openDrillDown('AVAILABLE PROPERTIES', availableProperties)} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>AVAILABLE</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#16a34a' : '#4ade80', marginTop: '2px' }}>{totalAvailable.toLocaleString()}</h4>
-                        <span style={{ fontSize: '0.65rem', color: isLight ? '#16a34a' : '#4ade80', fontWeight: '700' }}>Click &rarr; Live Stock</span>
-                      </div>
-
-                      {/* CARD 6: SITE VISITS */}
-                      <div onClick={() => openDrillDown('SITE VISITS SCHEDULED', allVisits)} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>SITE VISITS</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0284c7' : '#38bdf8', marginTop: '2px' }}>{totalSiteVisits}</h4>
-                        <span style={{ fontSize: '0.65rem', color: '#0284c7', fontWeight: '700' }}>Click &rarr; Visit Logs</span>
-                      </div>
-
-                      {/* CARD 7: BOOKINGS */}
-                      <div onClick={() => openDrillDown('CONFIRMED BOOKINGS', filteredBookings)} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>BOOKINGS</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#16a34a' : '#4ade80', marginTop: '2px' }}>{totalBookingsCount}</h4>
-                        <span style={{ fontSize: '0.65rem', color: isLight ? '#16a34a' : '#4ade80', fontWeight: '700' }}>Click &rarr; Bookings</span>
-                      </div>
-
-                      {/* CARD 8: EXPECTED BROKERAGE */}
-                      <div onClick={() => openDrillDown('EXPECTED BROKERAGE PIPELINE', filteredBookings)} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>EXPECTED BROKERAGE</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '2px' }}>{displayExpectedBrokerage}</h4>
-                        <span style={{ fontSize: '0.65rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>Pipeline Deals</span>
-                      </div>
-
-                      {/* CARD 9: RECEIVED BROKERAGE */}
-                      <div onClick={() => openDrillDown('RECEIVED BROKERAGE LEDGER', invoices.filter(i => i.payment_status === 'PAID_SETTLED'))} style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #22c55e', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#16a34a' : '#4ade80', textTransform: 'uppercase', fontWeight: '800' }}>RECEIVED BROKERAGE</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#16a34a' : '#4ade80', marginTop: '2px' }}>{displayReceivedBrokerage}</h4>
-                        <span style={{ fontSize: '0.65rem', color: isLight ? '#16a34a' : '#4ade80', fontWeight: '700' }}>✓ Invoiced & Paid</span>
-                      </div>
-
-                      {/* CARD 10: PENDING BROKERAGE */}
-                      <div onClick={() => openDrillDown('PENDING BROKERAGE LEDGER', invoices.filter(i => i.payment_status !== 'PAID_SETTLED'))} style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #f59e0b', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#d97706' : '#fbbf24', textTransform: 'uppercase', fontWeight: '800' }}>PENDING BROKERAGE</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#d97706' : '#fbbf24', marginTop: '2px' }}>{displayPendingBrokerage}</h4>
-                        <span style={{ fontSize: '0.65rem', color: isLight ? '#d97706' : '#fbbf24', fontWeight: '700' }}>Invoiced & Awaiting</span>
-                      </div>
-
-                      {/* CARD 11: RECEIVABLES */}
-                      <div onClick={() => openDrillDown('TOTAL RECEIVABLES DIRECTORY', invoices)} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>RECEIVABLES</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0284c7' : '#38bdf8', marginTop: '2px' }}>{displayReceivables}</h4>
-                        <span style={{ fontSize: '0.65rem', color: '#0284c7', fontWeight: '700' }}>Due Receipts</span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* SHIFTED PROJECT & PROPERTY INVENTORY SUMMARY METRICS & INTAKE TRACKER */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Building2 size={18} color="#0284c7" /> PROPERTY INVENTORY & DAILY INGESTION TRACKER
-                </h3>
-
-                {/* KPI EXECUTIVE SUMMARY METRICS GRID */}
-                  {(() => {
-                    const uniqueDevs = Array.from(new Set(properties.map(p => p.developer || p.project_name || p.project || p.builder).filter(Boolean))).length;
-
-                    const totalStockVal = properties.reduce((sum, p) => sum + parsePriceToNumeric(p.final_price || p.base_price), 0);
-                    const displayTotalStockVal = totalStockVal >= 10000000
-                      ? `₹${(totalStockVal / 10000000).toFixed(2)} Cr`
-                      : `₹${(totalStockVal / 100000).toFixed(2)} L`;
-
-                    const availableUnits = properties.filter(p => p.status === 'LIVE' || p.status === 'AVAILABLE' || p.status === 'READY_TO_MOVE' || p.status === 'ACTIVE' || !p.status).length;
-                    const underNegUnits = properties.filter(p => p.status === 'UNDER_NEGOTIATION' || p.status === 'TOKEN_LOCKED' || p.status === 'BLOCKED').length;
-                    const confirmedBookedUnits = properties.filter(p => p.status === 'BOOKED' || p.status === 'SOLD' || p.status === 'CONFIRMED').length || bookings.length;
-
-                    const pipelineVal = properties.reduce((sum, p) => {
-                      const pVal = parsePriceToNumeric(p.final_price || p.base_price);
-                      return sum + (pVal * 0.02);
-                    }, 0);
-                    const displayPipelineVal = pipelineVal >= 10000000
-                      ? `₹${(pipelineVal / 10000000).toFixed(2)} Cr`
-                      : `₹${(pipelineVal / 100000).toFixed(2)} L`;
-
-                    return (
-                      <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(2, 1fr)' : 'repeat(6, 1fr)', gap: '12px' }}>
-                        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                          <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>BUILDER PARTNERS</span>
-                          <h3 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#38bdf8' }}>{uniqueDevs} Projects</h3>
-                          <span style={{ fontSize: '0.7rem', color: '#4ade80', fontWeight: '700' }}>● Active MOUs</span>
-                        </div>
-
-                        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                          <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>TOTAL STOCK VALUE</span>
-                          <h3 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#4ade80' }}>{displayTotalStockVal}</h3>
-                          <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8' }}>Portfolio Valuation</span>
-                        </div>
-
-                        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                          <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>AVAILABLE UNITS</span>
-                          <h3 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#22c55e' }}>{availableUnits} Units</h3>
-                          <span style={{ fontSize: '0.7rem', color: '#22c55e', fontWeight: '800' }}>Ready for Booking</span>
-                        </div>
-
-                        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                          <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>UNDER NEGOTIATION</span>
-                          <h3 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#fbbf24' }}>{underNegUnits} Units</h3>
-                          <span style={{ fontSize: '0.7rem', color: '#fbbf24', fontWeight: '800' }}>Token Locked</span>
-                        </div>
-
-                        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                          <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>CONFIRMED BOOKED</span>
-                          <h3 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#a855f7' }}>{confirmedBookedUnits} Units</h3>
-                          <span style={{ fontSize: '0.7rem', color: '#a855f7', fontWeight: '800' }}>Sold & Executed</span>
-                        </div>
-
-                        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                          <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>BROKERAGE PIPELINE</span>
-                          <h3 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#38bdf8' }}>{displayPipelineVal}</h3>
-                          <span style={{ fontSize: '0.7rem', color: '#38bdf8', fontWeight: '800' }}>Avg 2.0% Commission</span>
-                        </div>
-                      </div>
-                    );
-                  })()}
-
-                  {/* DAILY PROPERTY INGESTION TRACKER & AUDIT CARD */}
-                  {(() => {
-                    const todayStr = getLocalTodayDateStr();
-                    const now = new Date();
-                    const startOfWeek = new Date(now);
-                    startOfWeek.setDate(now.getDate() - now.getDay());
-                    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-
-                    const addedTodayList = properties.filter(p => p.added_date === todayStr || p.created_at?.includes(todayStr));
-                    const addedTodayCount = addedTodayList.length;
-                    const addedTodayVal = addedTodayList.reduce((sum, p) => sum + parsePriceToNumeric(p.final_price || p.base_price), 0);
-                    const displayTodayVal = addedTodayVal >= 10000000 ? `₹${(addedTodayVal / 10000000).toFixed(2)} Cr` : `₹${(addedTodayVal / 100000).toFixed(2)} L`;
-
-                    const addedThisWeekList = properties.filter(p => p.added_date ? new Date(p.added_date) >= startOfWeek : properties.length > 0);
-                    const addedThisWeekCount = addedThisWeekList.length;
-                    const avgThisWeekPerDay = (addedThisWeekCount / 7).toFixed(1);
-
-                    const addedThisMonthList = properties.filter(p => p.added_date ? new Date(p.added_date) >= startOfMonth : properties.length > 0);
-                    const addedThisMonthCount = addedThisMonthList.length;
-                    const addedThisMonthVal = addedThisMonthList.reduce((sum, p) => sum + parsePriceToNumeric(p.final_price || p.base_price), 0);
-                    const displayMonthVal = addedThisMonthVal >= 10000000 ? `₹${(addedThisMonthVal / 10000000).toFixed(2)} Cr` : `₹${(addedThisMonthVal / 100000).toFixed(2)} L`;
-
-                    const velocity = (addedThisMonthCount / 30).toFixed(1);
-
-                    return (
-                      <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #38bdf8', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                          <div>
-                            <span style={{ fontSize: '0.75rem', color: '#38bdf8', fontWeight: '900', background: 'rgba(56, 189, 248, 0.15)', padding: '2px 8px', borderRadius: '4px' }}>
-                              📅 DAILY PROPERTY INTAKE TRACKER
-                            </span>
-                            <h3 style={{ fontSize: '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                              📈 Daily Property Addition Rate & Live Ingestion Audit Log
-                            </h3>
-                          </div>
-                          <div style={{ display: 'flex', gap: '10px' }}>
-                            <span style={{ background: '#22c55e', color: '#ffffff', padding: '6px 14px', borderRadius: '20px', fontWeight: '900', fontSize: '0.82rem' }}>
-                              🔥 +{addedTodayCount} PROPERTIES ADDED TODAY
-                            </span>
-                          </div>
-                        </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: '12px' }}>
-                          <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #22c55e', borderRadius: '10px', padding: '12px' }}>
-                            <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>ADDED TODAY ({todayStr})</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#22c55e', marginTop: '2px' }}>+{addedTodayCount} Properties</h4>
-                            <p style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>Est Value: {displayTodayVal}</p>
-                          </div>
-
-                          <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '12px' }}>
-                            <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>ADDED THIS WEEK</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#38bdf8', marginTop: '2px' }}>+{addedThisWeekCount} Properties</h4>
-                            <p style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>Avg {avgThisWeekPerDay} Props / Day</p>
-                          </div>
-
-                          <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '12px' }}>
-                            <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>ADDED THIS MONTH</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#fbbf24', marginTop: '2px' }}>+{addedThisMonthCount} Properties</h4>
-                            <p style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>Total {displayMonthVal} Added</p>
-                          </div>
-
-                          <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '12px' }}>
-                            <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>DAILY INGESTION VELOCITY</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#a855f7', marginTop: '2px' }}>{velocity} / Day</h4>
-                            <p style={{ fontSize: '0.72rem', color: '#4ade80', fontWeight: '800' }}>🟢 Live Dynamic Rate</p>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
-
-              {/* 2. VISUAL 11-STAGE SALES FUNNEL (DYNAMIC MASTER STATE COMPUTATION) */}
-              {(() => {
-                // Master records from live CRM state
-                const allLeads = [...leadsList, ...customers.filter(c => !leadsList.some(l => l.customer_number === c.customer_number))];
-                const stage1Count = allLeads.length;
-                const stage1Records = allLeads;
-
-                // Stage 2: Contacted
-                const stage2Records = allLeads.filter(l => (l.lead_status && l.lead_status !== 'NEW') || l.call_disposition);
-                const stage2Count = stage2Records.length;
-
-                // Stage 3: Qualified
-                const stage3Records = allLeads.filter(l => l.priority === 'HOT' || l.priority === 'HIGH' || l.status === 'QUALIFIED');
-                const stage3Count = stage3Records.length;
-
-                // Stage 4: Requirement Captured
-                const stage4Records = allLeads.filter(l => l.preferred_location || l.preferredArea || l.bhk || l.configuration);
-                const stage4Count = stage4Records.length;
-
-                // Stage 5: Property Matched
-                const stage5Records = matchingRequestsQueue;
-                const stage5Count = stage5Records.length;
-
-                // Stage 6: Property Sent
-                const stage6Records = costSheetShares;
-                const stage6Count = stage6Records.length;
-
-                // Stage 7: Interested
-                const stage7Records = allLeads.filter(l => l.lead_status === 'INTERESTED' || l.priority === 'HOT');
-                const stage7Count = stage7Records.length;
-
-                // Stage 8: Site Visit
-                const stage8Records = scheduledVisits;
-                const stage8Count = stage8Records.length;
-
-                // Stage 9: Negotiation
-                const stage9Records = allLeads.filter(l => l.lead_status === 'NEGOTIATION' || l.status === 'UNDER_NEGOTIATION');
-                const stage9Count = stage9Records.length;
-
-                // Stage 10: Booking
-                const stage10Records = bookings;
-                const stage10Count = stage10Records.length;
-
-                // Stage 11: Brokerage Generated
-                const stage11Records = invoices;
-                const stage11Count = stage11Records.length;
-
-                const funnelData = [
-                  { stage: '1. NEW LEAD', count: stage1Count, records: stage1Records, color: '#38bdf8' },
-                  { stage: '2. CONTACTED', count: stage2Count, records: stage2Records, color: '#0284c7' },
-                  { stage: '3. QUALIFIED', count: stage3Count, records: stage3Records, color: '#0369a1' },
-                  { stage: '4. REQUIREMENT CAPTURED', count: stage4Count, records: stage4Records, color: '#6366f1' },
-                  { stage: '5. PROPERTY MATCHED', count: stage5Count, records: stage5Records, color: '#8b5cf6' },
-                  { stage: '6. PROPERTY SENT', count: stage6Count, records: stage6Records, color: '#a855f7' },
-                  { stage: '7. INTERESTED', count: stage7Count, records: stage7Records, color: '#d946ef' },
-                  { stage: '8. SITE VISIT', count: stage8Count, records: stage8Records, color: '#ec4899' },
-                  { stage: '9. NEGOTIATION', count: stage9Count, records: stage9Records, color: '#f43f5e' },
-                  { stage: '10. BOOKING', count: stage10Count, records: stage10Records, color: '#22c55e' },
-                  { stage: '11. BROKERAGE GENERATED', count: stage11Count, records: stage11Records, color: '#16a34a' }
-                ];
-
-                const overallConversionPct = stage1Count > 0 ? ((stage10Count / stage1Count) * 100).toFixed(1) : '0.0';
-                const maxFunnelCount = Math.max(1, stage1Count, stage2Count, stage3Count, stage4Count, stage5Count, stage6Count, stage7Count, stage8Count, stage9Count, stage10Count, stage11Count);
-
-                return (
-                  <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                      <div>
-                        <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <TrendingUp size={18} color="#38bdf8" /> 11-STAGE ENTERPRISE SALES FUNNEL
-                        </h3>
-                        <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8' }}>Click any stage bar to drill down into stage CRM records & conversion analysis.</p>
-                      </div>
-                      <span style={{ background: 'rgba(74, 222, 128, 0.15)', color: '#4ade80', padding: '6px 14px', borderRadius: '20px', fontSize: '0.8rem', fontWeight: '800', border: '1px solid rgba(74, 222, 128, 0.3)' }}>
-                        Overall Lead Conversion: {overallConversionPct}% ({stage10Count} Bookings / {stage1Count.toLocaleString()} Leads)
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {funnelData.map((s, idx) => {
-                        const pct = stage1Count > 0 ? ((s.count / stage1Count) * 100).toFixed(1) : '0.0';
-                        const barPct = Math.max(s.count > 0 ? 4 : 0, Math.round((s.count / maxFunnelCount) * 100));
-                        const prevCount = idx === 0 ? s.count : funnelData[idx - 1].count;
-                        const convRate = idx === 0 ? '100%' : (prevCount > 0 ? `${((s.count / prevCount) * 100).toFixed(1)}%` : '0.0%');
-
-                        return (
-                          <div 
-                            key={idx} 
-                            onClick={() => openDrillDown(`FUNNEL STAGE: ${s.stage} (${s.count} RECORDS)`, s.records)} 
-                            style={{ 
-                              display: 'grid', 
-                              gridTemplateColumns: windowWidth <= 768 ? '1fr' : '220px 1fr 140px 100px', 
-                              alignItems: 'center', 
-                              gap: '12px', 
-                              padding: '8px 14px', 
-                              background: isLight ? '#f8fafc' : '#0f172a', 
-                              borderRadius: '8px', 
-                              cursor: 'pointer',
-                              border: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b',
-                              transition: 'transform 0.15s ease, background 0.15s ease'
-                            }}
-                            onMouseEnter={(e) => (e.currentTarget.style.background = isLight ? '#f1f5f9' : '#1e293b')}
-                            onMouseLeave={(e) => (e.currentTarget.style.background = isLight ? '#f8fafc' : '#0f172a')}
-                          >
-                            <span style={{ fontSize: '0.8rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>{s.stage}</span>
-                            <div style={{ background: isLight ? '#e2e8f0' : '#1e293b', height: '14px', borderRadius: '7px', overflow: 'hidden', width: '100%' }}>
-                              <div style={{ width: `${barPct}%`, background: s.color, height: '100%', borderRadius: '7px', transition: 'width 0.4s ease' }} />
-                            </div>
-                            <span style={{ fontSize: '0.8rem', fontWeight: '800', color: s.color }}>{s.count.toLocaleString()} Leads ({pct}%)</span>
-                            <span style={{ fontSize: '0.75rem', fontWeight: '700', color: isLight ? '#64748b' : '#94a3b8' }}>Conv: {convRate}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* 3. CUSTOMER REQUIREMENT & SMART PROPERTY MATCHING ENGINE */}
-              {(() => {
-                // Dynamic property matching calculator
-                const evaluateMatchScore = (c: any) => {
-                  if (!properties || properties.length === 0) return 0;
-                  let maxScore = 0;
-                  const cPrice = parsePriceToNumeric(c.budget);
-                  const cReq = `${c.configuration || ''} ${c.bhk || ''} ${c.preferredArea || ''} ${c.locality || ''}`.toLowerCase();
-
-                  properties.forEach((p: any) => {
-                    let score = 40;
-                    const pPrice = parsePriceToNumeric(p.final_price || p.base_price);
-                    if (cPrice > 0 && pPrice > 0) {
-                      const diff = Math.abs(cPrice - pPrice) / cPrice;
-                      if (diff <= 0.15) score += 30;
-                      else if (diff <= 0.3) score += 15;
-                    }
-                    const pReq = `${p.property_title || ''} ${p.title || ''} ${p.bhk || ''} ${p.location || ''} ${p.locality || ''}`.toLowerCase();
-                    if (cReq && pReq) {
-                      if ((cReq.includes('3bhk') && pReq.includes('3bhk')) || (cReq.includes('2bhk') && pReq.includes('2bhk')) || (cReq.includes('4bhk') && pReq.includes('4bhk'))) {
-                        score += 20;
-                      }
-                      if (c.preferredArea && pReq.includes(c.preferredArea.toLowerCase())) {
-                        score += 10;
-                      }
-                    }
-                    if (score > maxScore) maxScore = score;
-                  });
-                  return maxScore;
-                };
-
-                const activeReqsCount = customers.length;
-                const match90 = customers.filter(c => evaluateMatchScore(c) >= 90).length;
-                const match75_89 = customers.filter(c => { const s = evaluateMatchScore(c); return s >= 75 && s < 90; }).length;
-                const match60_74 = customers.filter(c => { const s = evaluateMatchScore(c); return s >= 60 && s < 75; }).length;
-                const matchNoMatch = customers.filter(c => evaluateMatchScore(c) < 60).length;
-
-                const waitingCustomers = customers.filter(c => c.status !== 'CLOSED' && c.status !== 'DEAL_CLOSED');
-
-                // Dynamic property stock aging calculation
-                const totalStockCount = properties.length;
-                const getStockAgeDays = (p: any) => {
-                  if (typeof p.days_on_market === 'number') return p.days_on_market;
-                  const dateStr = p.created_at || p.added_date || p.createdAt;
-                  if (!dateStr) return 0;
-                  const d = new Date(dateStr);
-                  if (isNaN(d.getTime())) return 0;
-                  return Math.floor(Math.abs(Date.now() - d.getTime()) / (1000 * 60 * 60 * 24));
-                };
-
-                const freshStock = properties.filter(p => getStockAgeDays(p) <= 30).length;
-                const activeStock = properties.filter(p => { const d = getStockAgeDays(p); return d > 30 && d <= 60; }).length;
-                const agingStock = properties.filter(p => { const d = getStockAgeDays(p); return d > 60 && d <= 90; }).length;
-                const slowStock = properties.filter(p => { const d = getStockAgeDays(p); return d > 90 && d <= 180; }).length;
-                const deadStock = properties.filter(p => getStockAgeDays(p) > 180).length;
-
-                // Compute follow-ups dynamically from live customer records
-                const todayStr = getLocalTodayDateStr();
-                const tomorrowDate = new Date();
-                tomorrowDate.setDate(tomorrowDate.getDate() + 1);
-                const tomorrowStr = tomorrowDate.toISOString().split('T')[0];
-
-                const activeCustomersList = customers.filter(c => c.status !== 'CLOSED' && c.status !== 'DEAL_CLOSED' && c.status !== 'REJECTED');
-
-                const overdueList = activeCustomersList.filter(c => c.next_followup && c.next_followup < todayStr);
-                const todayList = activeCustomersList.filter(c => c.next_followup === todayStr || (!c.next_followup && (c.priority === 'HOT' || c.priority === 'HIGH')));
-                const tomorrowList = activeCustomersList.filter(c => c.next_followup === tomorrowStr);
-                const upcomingList = activeCustomersList.filter(c => c.next_followup && c.next_followup > tomorrowStr);
-
-                const activeFollowupRows = 
-                  followupSubTab === 'overdue' ? overdueList :
-                  followupSubTab === 'today' ? todayList :
-                  followupSubTab === 'tomorrow' ? tomorrowList : upcomingList;
-
-                return (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                    
-                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 1024 ? '1fr' : '1fr 1fr', gap: '20px' }}>
-                      
-                      {/* SMART PROPERTY MATCHING ENGINE */}
-                      <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <Sparkles size={18} color="#c084fc" /> SMART PROPERTY MATCHING ENGINE
-                          </h3>
-                          <span style={{ fontSize: '0.75rem', color: '#c084fc', fontWeight: '800' }}>{activeReqsCount} Active Requirements</span>
-                        </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(1, 1fr)' : windowWidth <= 1024 ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: '10px' }}>
-                          <div onClick={() => openDrillDown('EXCELLENT 90%+ MATCHES', customers.filter(c => evaluateMatchScore(c) >= 90))} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #22c55e', padding: '12px', borderRadius: '8px', textAlign: 'center', cursor: 'pointer' }}>
-                            <span style={{ fontSize: '0.68rem', color: '#4ade80', fontWeight: '800' }}>90%+ MATCH</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#4ade80' }}>{match90}</h4>
-                          </div>
-                          <div onClick={() => openDrillDown('GOOD 75-89% MATCHES', customers.filter(c => { const s = evaluateMatchScore(c); return s >= 75 && s < 90; }))} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #38bdf8', padding: '12px', borderRadius: '8px', textAlign: 'center', cursor: 'pointer' }}>
-                            <span style={{ fontSize: '0.68rem', color: '#38bdf8', fontWeight: '800' }}>75–89% MATCH</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#38bdf8' }}>{match75_89}</h4>
-                          </div>
-                          <div onClick={() => openDrillDown('ALTERNATIVE 60-74% MATCHES', customers.filter(c => { const s = evaluateMatchScore(c); return s >= 60 && s < 75; }))} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #fbbf24', padding: '12px', borderRadius: '8px', textAlign: 'center', cursor: 'pointer' }}>
-                            <span style={{ fontSize: '0.68rem', color: '#fbbf24', fontWeight: '800' }}>60–74% MATCH</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#fbbf24' }}>{match60_74}</h4>
-                          </div>
-                          <div onClick={() => openDrillDown('NO MATCH REQUIREMENTS', customers.filter(c => evaluateMatchScore(c) < 60))} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #ef4444', padding: '12px', borderRadius: '8px', textAlign: 'center', cursor: 'pointer' }}>
-                            <span style={{ fontSize: '0.68rem', color: '#f87171', fontWeight: '800' }}>NO MATCH</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#ef4444' }}>{matchNoMatch}</h4>
-                          </div>
-                        </div>
-
-                        <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '14px' }}>
-                          <span style={{ fontSize: '0.8rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'block', marginBottom: '8px' }}>
-                            🚨 CUSTOMERS WAITING FOR PROPERTY RECOMMENDATION ({waitingCustomers.length})
-                          </span>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                            {waitingCustomers.length === 0 ? (
-                              <div style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', fontStyle: 'italic' }}>
-                                No pending customer requirements waiting for recommendations.
-                              </div>
-                            ) : (
-                              waitingCustomers.slice(0, 3).map((c, i) => (
-                                <div key={c.id || i} style={{ display: 'flex', flexDirection: windowWidth <= 640 ? 'column' : 'row', justifyContent: 'space-between', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', gap: '8px', background: isLight ? '#ffffff' : '#1e293b', padding: '10px 12px', borderRadius: '6px', fontSize: '0.78rem' }}>
-                                  <div>
-                                    <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{c.name}</strong> <span style={{ color: isLight ? '#64748b' : '#94a3b8' }}>({c.requirements || `${c.configuration || '3 BHK'} • ${c.locality || 'Location'}`})</span>
-                                    <br /><span style={{ color: '#4ade80', fontWeight: '700' }}>{properties.length} Matched Properties Available</span>
-                                  </div>
-                                  <button onClick={() => alert(`Sending property matches to ${c.name} (${c.mobile || c.phone || 'Customer'})...`)} style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.72rem', width: windowWidth <= 640 ? '100%' : 'auto', textAlign: 'center' }}>
-                                    Send Recommendations
-                                  </button>
-                                </div>
-                              ))
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* 4. PROPERTY INVENTORY AGING & AUTOMATED MATCH ALERTS */}
-                      <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                        <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', justifyContent: 'space-between', alignItems: isMobile ? 'flex-start' : 'center', gap: isMobile ? '6px' : '0' }}>
-                          <h3 style={{ fontSize: isMobile ? '0.95rem' : '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <Clock size={18} color="#fbbf24" /> PROPERTY STOCK AGING & DEAD INVENTORY
-                          </h3>
-                          <span style={{ fontSize: '0.75rem', color: '#fbbf24', fontWeight: '800' }}>Total Stock: {totalStockCount} Units</span>
-                        </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(3, 1fr)' : 'repeat(5, 1fr)', gap: '8px' }}>
-                          {[
-                            { range: '0–30 Days', count: freshStock, label: 'Fresh Stock', color: '#4ade80' },
-                            { range: '31–60 Days', count: activeStock, label: 'Active', color: '#38bdf8' },
-                            { range: '61–90 Days', count: agingStock, label: 'Aging', color: '#fbbf24' },
-                            { range: '91–180 Days', count: slowStock, label: 'Slow', color: '#f97316' },
-                            { range: '180+ Days', count: deadStock, label: 'Stale / Dead', color: '#ef4444' }
-                          ].map((a, idx) => (
-                            <div key={idx} onClick={() => openDrillDown(`STOCK AGING: ${a.range}`, properties)} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: `1px solid ${a.color}`, padding: isMobile ? '8px 6px' : '10px', borderRadius: '8px', textAlign: 'center', cursor: 'pointer' }}>
-                              <span style={{ fontSize: isMobile ? '0.72rem' : '0.65rem', color: a.color, fontWeight: '800', display: 'block', whiteSpace: 'nowrap' }}>{a.range}</span>
-                              <h4 style={{ fontSize: isMobile ? '1.3rem' : '1.2rem', fontWeight: '900', color: a.color, margin: isMobile ? '2px 0' : '0' }}>{a.count}</h4>
-                              <span style={{ fontSize: isMobile ? '0.68rem' : '0.6rem', color: isLight ? '#64748b' : '#94a3b8', display: 'block' }}>{a.label}</span>
-                            </div>
-                          ))}
-                        </div>
-
-                        {/* PRICE DROP & NEW PROPERTY AUTOMATED ALERTS */}
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                          {properties.length === 0 ? (
-                            <div style={{ background: 'rgba(56, 189, 248, 0.08)', border: '1px solid rgba(56, 189, 248, 0.25)', padding: '12px 14px', borderRadius: '8px', fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                              ℹ️ No active property stock in database. Ingest properties to trigger real-time price drop & automated customer match alerts.
-                            </div>
-                          ) : (
-                            <>
-                              <div style={{ background: 'rgba(234, 179, 8, 0.1)', border: '1px solid rgba(234, 179, 8, 0.4)', padding: '10px 14px', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <div>
-                                  <span style={{ fontSize: '0.72rem', color: '#fbbf24', fontWeight: '800' }}>🚨 PRICE DROP ALERT → NEW CUSTOMER MATCHES</span>
-                                  <p style={{ fontSize: '0.78rem', color: isLight ? '#0f172a' : '#ffffff' }}>{properties[0]?.title || properties[0]?.property_title || 'Active Inventory Unit'} • Budget matches active!</p>
-                                </div>
-                                <button onClick={() => alert('Notifying matched budget customers of price drop!')} style={{ background: '#f59e0b', color: '#ffffff', border: 'none', padding: '5px 10px', borderRadius: '4px', fontWeight: '800', fontSize: '0.72rem', cursor: 'pointer' }}>
-                                  Notify Customers
-                                </button>
-                              </div>
-
-                              <div style={{ background: 'rgba(56, 189, 248, 0.1)', border: '1px solid rgba(56, 189, 248, 0.4)', padding: '10px 14px', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <div>
-                                  <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontWeight: '800' }}>✨ NEW PROPERTY ADDED → MATCH FOUND</span>
-                                  <p style={{ fontSize: '0.78rem', color: isLight ? '#0f172a' : '#ffffff' }}>{properties[0]?.title || 'Property Master'} • Matched with active buyers</p>
-                                </div>
-                                <button onClick={() => alert('Opening matched buyer profiles...')} style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '5px 10px', borderRadius: '4px', fontWeight: '800', fontSize: '0.72rem', cursor: 'pointer' }}>
-                                  View Buyers
-                                </button>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                    </div>
-
-                    {/* 5. FOLLOW-UP CONTROL CENTER & HOT LEAD CONTROL */}
-                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                        <div>
-                          <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <PhoneCall size={18} color="#ef4444" /> FOLLOW-UP MANAGEMENT & HOT LEAD CONTROL
-                          </h3>
-                          <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8' }}>Categorized follow-up actions with instant WhatsApp and Calling triggers.</p>
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(2, 1fr)' : 'repeat(4, auto)', gap: '6px', width: windowWidth <= 640 ? '100%' : 'auto' }}>
-                          <button onClick={() => setFollowupSubTab('overdue')} style={{ padding: '6px 10px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '800', background: followupSubTab === 'overdue' ? '#ef4444' : (isLight ? '#f1f5f9' : '#0f172a'), color: followupSubTab === 'overdue' ? '#ffffff' : (isLight ? '#0f172a' : '#ffffff'), border: followupSubTab === 'overdue' ? 'none' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'), cursor: 'pointer', textAlign: 'center' }}>
-                            OVERDUE ({overdueList.length})
-                          </button>
-                          <button onClick={() => setFollowupSubTab('today')} style={{ padding: '6px 10px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '800', background: followupSubTab === 'today' ? '#0284c7' : (isLight ? '#f1f5f9' : '#0f172a'), color: followupSubTab === 'today' ? '#ffffff' : (isLight ? '#0f172a' : '#ffffff'), border: followupSubTab === 'today' ? 'none' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'), cursor: 'pointer', textAlign: 'center' }}>
-                            DUE TODAY ({todayList.length})
-                          </button>
-                          <button onClick={() => setFollowupSubTab('tomorrow')} style={{ padding: '6px 10px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '800', background: followupSubTab === 'tomorrow' ? '#0284c7' : (isLight ? '#f1f5f9' : '#0f172a'), color: followupSubTab === 'tomorrow' ? '#ffffff' : (isLight ? '#0f172a' : '#ffffff'), border: followupSubTab === 'tomorrow' ? 'none' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'), cursor: 'pointer', textAlign: 'center' }}>
-                            DUE TOMORROW ({tomorrowList.length})
-                          </button>
-                          <button onClick={() => setFollowupSubTab('upcoming')} style={{ padding: '6px 10px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '800', background: followupSubTab === 'upcoming' ? '#0284c7' : (isLight ? '#f1f5f9' : '#0f172a'), color: followupSubTab === 'upcoming' ? '#ffffff' : (isLight ? '#0f172a' : '#ffffff'), border: followupSubTab === 'upcoming' ? 'none' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'), cursor: 'pointer', textAlign: 'center' }}>
-                            UPCOMING ({upcomingList.length})
-                          </button>
-                        </div>
-                      </div>
-
-                      {windowWidth <= 768 ? (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                          {activeFollowupRows.length > 0 ? (
-                            activeFollowupRows.map((c, i) => (
-                              <div key={c.id || c.customer_number || i} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '12px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '6px' }}>
-                                  <div>
-                                    <strong style={{ fontSize: '0.88rem', color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>{c.name}</strong>
-                                    <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8' }}>📞 {c.phone || c.mobile || 'N/A'}</span>
-                                  </div>
-                                  <span style={{ background: followupSubTab === 'overdue' ? 'rgba(239, 68, 68, 0.2)' : 'rgba(56, 189, 248, 0.2)', color: followupSubTab === 'overdue' ? '#ef4444' : '#38bdf8', padding: '3px 8px', borderRadius: '6px', fontWeight: '800', fontSize: '0.72rem' }}>
-                                    {c.next_followup || followupSubTab.toUpperCase()}
-                                  </span>
-                                </div>
-
-                                <div style={{ fontSize: '0.78rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', background: isLight ? '#ffffff' : '#1e293b', padding: '8px', borderRadius: '8px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                  <div><span style={{ color: '#64748b' }}>Salesperson:</span> <strong style={{ color: '#38bdf8', display: 'block' }}>{c.assigned_salesperson || c.assigned_to || 'Unassigned'}</strong></div>
-                                  <div><span style={{ color: '#64748b' }}>Property:</span> <strong style={{ color: isLight ? '#0f172a' : '#e2e8f0', display: 'block' }}>{c.preferred_project || c.matchedProperty || (properties.length > 0 ? properties[0]?.title : 'Master Stock')}</strong></div>
-                                </div>
-
-                                {(c.notes || c.customerResponse) && (
-                                  <div style={{ fontSize: '0.75rem', color: '#fbbf24', background: isLight ? '#fefce8' : '#1e293b', border: isLight ? '1px solid #fef08a' : '1px solid #334155', padding: '6px 8px', borderRadius: '6px' }}>
-                                    💬 {c.notes || c.customerResponse}
-                                  </div>
-                                )}
-
-                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '4px' }}>
-                                  <a href={`tel:${c.phone || c.mobile || ''}`} style={{ background: '#22c55e', color: '#ffffff', textDecoration: 'none', padding: '8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '800', textAlign: 'center', display: 'block' }}>📞 Call</a>
-                                  <a href={`https://api.whatsapp.com/send?phone=${(c.phone || c.mobile || '').replace(/[^0-9]/g, '')}`} target="_blank" rel="noopener noreferrer" style={{ background: '#25d366', color: '#ffffff', textDecoration: 'none', padding: '8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '800', textAlign: 'center', display: 'block' }}>💬 WhatsApp</a>
-                                </div>
-                              </div>
-                            ))
-                          ) : (
-                            <div style={{ padding: '20px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.85rem', background: isLight ? '#f8fafc' : '#0f172a', borderRadius: '12px' }}>
-                              🟢 <strong>No Follow-up Tasks in {followupSubTab.toUpperCase()} Category</strong>.
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-                            <thead>
-                              <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
-                                <th style={{ padding: '10px' }}>Customer</th>
-                                <th style={{ padding: '10px' }}>Salesperson</th>
-                                <th style={{ padding: '10px' }}>Last Property Sent</th>
-                                <th style={{ padding: '10px' }}>Customer Response</th>
-                                <th style={{ padding: '10px' }}>Next Follow-up</th>
-                                <th style={{ padding: '10px', textAlign: 'center' }}>Quick Action</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {activeFollowupRows.length > 0 ? (
-                                activeFollowupRows.map((c, i) => (
-                                  <tr key={c.id || c.customer_number || i} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                                    <td style={{ padding: '10px', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>
-                                      {c.name} <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '400' }}>({c.phone || c.mobile || 'N/A'})</span>
-                                    </td>
-                                    <td style={{ padding: '10px', color: '#38bdf8' }}>{c.assigned_salesperson || c.assigned_to || 'Unassigned'}</td>
-                                    <td style={{ padding: '10px' }}>{c.preferred_project || c.matchedProperty || (properties.length > 0 ? properties[0]?.title : 'Master Stock')}</td>
-                                    <td style={{ padding: '10px', color: '#fbbf24' }}>{c.notes || c.customerResponse || 'Follow-up Scheduled'}</td>
-                                    <td style={{ padding: '10px' }}>
-                                      <span style={{ background: followupSubTab === 'overdue' ? 'rgba(239, 68, 68, 0.2)' : 'rgba(56, 189, 248, 0.2)', color: followupSubTab === 'overdue' ? '#ef4444' : '#38bdf8', padding: '2px 6px', borderRadius: '4px', fontWeight: '800', fontSize: '0.72rem' }}>
-                                        {c.next_followup || followupSubTab.toUpperCase()}
-                                      </span>
-                                    </td>
-                                    <td style={{ padding: '10px', textAlign: 'center' }}>
-                                      <div style={{ display: 'flex', gap: '4px', justifyContent: 'center' }}>
-                                        <a href={`tel:${c.phone || c.mobile || ''}`} style={{ background: '#22c55e', color: '#ffffff', textDecoration: 'none', padding: '4px 8px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '800' }}>Call</a>
-                                        <a href={`https://api.whatsapp.com/send?phone=${(c.phone || c.mobile || '').replace(/[^0-9]/g, '')}`} target="_blank" rel="noopener noreferrer" style={{ background: '#25d366', color: isLight ? '#0f172a' : '#ffffff', textDecoration: 'none', padding: '4px 8px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '800' }}>WhatsApp</a>
-                                      </div>
-                                    </td>
-                                  </tr>
-                                ))
-                              ) : (
-                                <tr>
-                                  <td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.85rem' }}>
-                                    🟢 <strong>No Follow-up Tasks in {followupSubTab.toUpperCase()} Category</strong>. Click "+ Add Customer" or schedule new follow-ups.
-                                  </td>
-                                </tr>
-                              )}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* 6. SALESPERSON PERFORMANCE & TEAM COMPARISON */}
-              <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 1024 ? '1fr' : '2fr 1fr', gap: '20px' }}>
-                {(() => {
-                  const uniqueSalespeople = Array.from(new Set([
-                    ...customers.map(c => c.assigned_salesperson || c.assigned_to).filter(Boolean),
-                    ...leadsList.map(l => l.assigned_salesperson || l.assignedTo).filter(Boolean),
-                    ...bookings.map(b => b.sales_executive).filter(Boolean)
-                  ]));
-
-                  const salesData = uniqueSalespeople.map(name => {
-                    const spLeads = customers.filter(c => c.assigned_salesperson === name || c.assigned_to === name).length;
-                    const spQual = customers.filter(c => (c.assigned_salesperson === name || c.assigned_to === name) && (c.priority === 'HOT' || c.status === 'QUALIFIED')).length;
-                    const spMatch = matchingRequestsQueue.filter(r => r.assignedExecutive === name).length;
-                    const spVisit = scheduledVisits.filter(v => v.assignedExecutive === name || v.salesPersonName === name).length;
-                    const spBkgList = bookings.filter(b => b.sales_executive === name);
-                    const spBkg = spBkgList.length;
-                    const spBrkVal = spBkgList.reduce((sum, b) => sum + parsePriceToNumeric(b.brokerage_amount || b.commission_amount || 0), 0);
-                    const spBrk = `₹${(spBrkVal / 100000).toFixed(2)}L`;
-                    const spConv = spLeads > 0 ? ((spBkg / spLeads) * 100).toFixed(1) + '%' : '0.0%';
-
-                    return { name, leads: spLeads, qual: spQual, match: spMatch, visit: spVisit, bkg: spBkg, brk: spBrk, conv: spConv };
-                  });
-
-                  return (
-                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                      <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <Award size={18} color="#4ade80" /> SALESPERSON PERFORMANCE MATRIX
-                      </h3>
-                      {windowWidth <= 768 ? (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                          {salesData.length > 0 ? (
-                            salesData.map((sp, i) => (
-                              <div key={i} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '12px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                  <strong style={{ fontSize: '0.88rem', color: isLight ? '#0f172a' : '#ffffff' }}>👤 {sp.name}</strong>
-                                  <span style={{ background: 'rgba(251, 191, 36, 0.2)', color: '#fbbf24', padding: '2px 8px', borderRadius: '6px', fontWeight: '800', fontSize: '0.72rem' }}>
-                                    Conv: {sp.conv}
-                                  </span>
-                                </div>
-
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', fontSize: '0.75rem', textAlign: 'center' }}>
-                                  <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                    <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Leads</span>
-                                    <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{sp.leads}</strong>
-                                  </div>
-                                  <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                    <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Qualified</span>
-                                    <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{sp.qual}</strong>
-                                  </div>
-                                  <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                    <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Matches</span>
-                                    <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{sp.match}</strong>
-                                  </div>
-                                  <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                    <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Visits</span>
-                                    <strong style={{ color: '#38bdf8' }}>{sp.visit}</strong>
-                                  </div>
-                                  <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                    <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Bookings</span>
-                                    <strong style={{ color: '#4ade80' }}>{sp.bkg}</strong>
-                                  </div>
-                                  <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                    <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Brokerage</span>
-                                    <strong style={{ color: '#4ade80' }}>{sp.brk}</strong>
-                                  </div>
-                                </div>
-                              </div>
-                            ))
-                          ) : (
-                            <div style={{ padding: '16px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.8rem' }}>
-                              No salesperson performance data available.
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
-                            <thead>
-                              <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
-                                <th style={{ padding: '8px' }}>Salesperson</th>
-                                <th style={{ padding: '8px' }}>Leads</th>
-                                <th style={{ padding: '8px' }}>Qualified</th>
-                                <th style={{ padding: '8px' }}>Matches</th>
-                                <th style={{ padding: '8px' }}>Visits</th>
-                                <th style={{ padding: '8px' }}>Bookings</th>
-                                <th style={{ padding: '8px' }}>Brokerage</th>
-                                <th style={{ padding: '8px' }}>Conv %</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {salesData.length > 0 ? (
-                                salesData.map((sp, i) => (
-                                  <tr key={i} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                                    <td style={{ padding: '8px', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>{sp.name}</td>
-                                    <td style={{ padding: '8px' }}>{sp.leads}</td>
-                                    <td style={{ padding: '8px' }}>{sp.qual}</td>
-                                    <td style={{ padding: '8px' }}>{sp.match}</td>
-                                    <td style={{ padding: '8px', color: '#38bdf8' }}>{sp.visit}</td>
-                                    <td style={{ padding: '8px', color: '#4ade80', fontWeight: '800' }}>{sp.bkg}</td>
-                                    <td style={{ padding: '8px', color: '#4ade80', fontWeight: '800' }}>{sp.brk}</td>
-                                    <td style={{ padding: '8px', color: '#fbbf24', fontWeight: '800' }}>{sp.conv}</td>
-                                  </tr>
-                                ))
-                              ) : (
-                                <tr>
-                                  <td colSpan={8} style={{ padding: '16px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8' }}>
-                                    No salesperson performance data available.
-                                  </td>
-                                </tr>
-                              )}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                {(() => {
-                  const normalizeStr = (v: any) => String(v || '').trim().toLowerCase();
-                  const normalizePhone10 = (v: any) => {
-                    const d = String(v || '').replace(/\D/g, '');
-                    return d.length >= 10 ? d.slice(-10) : d;
-                  };
-
-                  const activeTeams = Array.isArray(teams) ? teams : [];
-                  const teamStats = activeTeams.map((t: any, idx: number) => {
-                    const tId = normalizeStr(t.id);
-                    const tName = String(t.team_name || t.name || `Team ${idx + 1}`).trim();
-                    const tNameLow = tName.toLowerCase();
-                    const tBranchLow = normalizeStr(t.branch_name || t.branch);
-                    const tLeaderClean = String(t.leader_name || '').replace(/Rajesh V[ae]rma/gi, 'Avishek Das').trim();
-                    const tLeaderLow = tLeaderClean.toLowerCase();
-
-                    const memberNames = new Set<string>();
-                    if (tLeaderLow) memberNames.add(tLeaderLow);
-                    (users || []).forEach((u: any) => {
-                      const uTeamId = normalizeStr(u.team_id);
-                      const uTeamName = normalizeStr(u.team_name || u.team);
-                      const uBranch = normalizeStr(u.branch || u.branch_name);
-                      const uName = normalizeStr(u.name || u.full_name);
-                      if (
-                        (tId && uTeamId === tId) ||
-                        (tNameLow && uTeamName === tNameLow) ||
-                        (tBranchLow && uBranch === tBranchLow)
-                      ) {
-                        if (uName) memberNames.add(uName);
-                      }
-                    });
-
-                    const isSingleTeam = activeTeams.length === 1;
-                    const matchesTeam = (rec: any) => {
-                      if (!rec) return false;
-                      const rTeamId = normalizeStr(rec.team_id);
-                      const rTeamName = normalizeStr(rec.team_name || rec.team);
-                      if (tId && rTeamId === tId) return true;
-                      if (tNameLow && rTeamName === tNameLow) return true;
-
-                      const rOwner = normalizeStr(rec.assigned_to || rec.salesperson || rec.advisor_name || rec.lead_owner || rec.created_by);
-                      if (rOwner && (memberNames.has(rOwner) || (tLeaderLow && rOwner.includes(tLeaderLow)))) return true;
-
-                      const rBranch = normalizeStr(rec.branch || rec.branch_name);
-                      if (tBranchLow && rBranch && (rBranch === tBranchLow || rBranch.includes(tBranchLow) || tBranchLow.includes(rBranch))) return true;
-
-                      // If there is only one active team and record has no conflicting team/branch, attribute to that team
-                      if (isSingleTeam && !rTeamId && !rTeamName && !rBranch) return true;
-                      return false;
-                    };
-
-                    // Deduplicate leads + customers for this team
-                    const seenKeys = new Set<string>();
-                    let leadsCount = 0;
-                    const addLeadIfUnique = (item: any) => {
-                      const num = normalizeStr(item.customer_number || item.customer_id || item.customerNumber);
-                      const mob = normalizePhone10(item.mobile || item.phone || item.customer_mobile);
-                      const key = num ? `num:${num}` : mob ? `mob:${mob}` : `id:${normalizeStr(item.id || item.name || item.customer_name)}`;
-                      if (seenKeys.has(key)) return;
-                      seenKeys.add(key);
-                      leadsCount += 1;
-                    };
-
-                    (leadsList || []).filter(matchesTeam).forEach(addLeadIfUnique);
-                    (customers || []).filter(matchesTeam).forEach(addLeadIfUnique);
-
-                    const allVisits = [...(scheduledVisits || []), ...(siteVisits || [])];
-                    const seenVisitIds = new Set<string>();
-                    const visitsCount = allVisits.filter((v: any) => {
-                      if (!matchesTeam(v)) return false;
-                      const vKey = normalizeStr(v.id || `${v.customer_number || v.customerName || ''}-${v.visit_date || v.date || ''}`);
-                      if (vKey && seenVisitIds.has(vKey)) return false;
-                      if (vKey) seenVisitIds.add(vKey);
-                      return true;
-                    }).length;
-
-                    const teamBkgs = (bookings || []).filter((b: any) => {
-                      const st = normalizeStr(b?.status);
-                      if (st === 'cancelled' || st === 'rejected') return false;
-                      return matchesTeam(b);
-                    });
-                    const bkgCount = teamBkgs.length;
-
-                    let brkVal = teamBkgs.reduce((sum: number, b: any) => sum + parsePriceToNumeric(b.brokerage_amount || b.commission_amount || 0), 0);
-                    if (brkVal === 0 && bkgCount > 0) {
-                      const bkgCustNums = new Set(teamBkgs.map((b: any) => normalizeStr(b.customer_number || b.customerNumber)).filter(Boolean));
-                      const bkgPropCodes = new Set(teamBkgs.map((b: any) => normalizeStr(b.property_code || b.propertyCode)).filter(Boolean));
-                      brkVal = (invoices || [])
-                        .filter((inv: any) => {
-                          const st = normalizeStr(inv?.status);
-                          if (st === 'cancelled') return false;
-                          const cN = normalizeStr(inv.customer_number || inv.customerNumber);
-                          const pC = normalizeStr(inv.property_code || inv.propertyCode);
-                          return (cN && bkgCustNums.has(cN)) || (pC && bkgPropCodes.has(pC));
-                        })
-                        .reduce((sum: number, inv: any) => sum + parsePriceToNumeric(inv.total_invoice_amount || inv.taxable_value || 0), 0);
-                    }
-                    const brkFormatted = `₹${(brkVal / 100000).toFixed(2)}L`;
-
-                    return {
-                      id: t.id || `team-${idx}`,
-                      name: tName,
-                      branch: t.branch_name || t.branch || '',
-                      leader: tLeaderClean || 'Not Assigned',
-                      leads: leadsCount,
-                      visits: visitsCount,
-                      bookings: bkgCount,
-                      brk: brkFormatted,
-                      accent: idx % 2 === 0 ? '#38bdf8' : '#fbbf24'
-                    };
-                  });
-
-                  return (
-                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                      <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <Layers size={18} color="#38bdf8" /> TEAM COMPARISON
-                      </h3>
-                      {teamStats.length > 0 ? (
-                        teamStats.map((tm) => (
-                          <div key={tm.id} style={{ background: isLight ? '#f8fafc' : '#0f172a', padding: '12px', borderRadius: '8px', border: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                              <span style={{ fontSize: '0.78rem', color: tm.accent, fontWeight: '800', textTransform: 'uppercase' }}>{tm.name}</span>
-                              {tm.branch && (
-                                <span style={{ fontSize: '0.68rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>
-                                  {tm.branch} • Lead: {tm.leader}
-                                </span>
-                              )}
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginTop: '6px' }}>
-                              <span>Leads: <strong>{tm.leads}</strong> | Visits: <strong>{tm.visits}</strong></span>
-                              <strong style={{ color: '#4ade80' }}>{tm.bookings} Bookings ({tm.brk})</strong>
-                            </div>
-                          </div>
-                        ))
-                      ) : (
-                        <div style={{ padding: '16px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.82rem' }}>
-                          No teams configured yet. Add teams in Role &amp; Management.
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-
-              {/* 7. DEVELOPER PERFORMANCE & MARKETING ROI */}
-              <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 1024 ? '1fr' : '1fr 1fr', gap: '20px' }}>
-                {(() => {
-                  const uniqueDevs = Array.from(new Set(properties.map(p => p.developer || p.project_name || p.project || p.builder).filter(Boolean)));
-                  const devData = uniqueDevs.map(dev => {
-                    const stock = properties.filter(p => p.developer === dev || p.project_name === dev || p.project === dev || p.builder === dev).length;
-                    const visits = scheduledVisits.filter(v => v.developer === dev || v.propertyTitle?.includes(dev)).length;
-                    const devBkgs = bookings.filter(b => b.developer === dev || b.project_name === dev);
-                    const bkgCount = devBkgs.length;
-                    const brkVal = devBkgs.reduce((sum, b) => sum + parsePriceToNumeric(b.brokerage_amount || b.commission_amount || 0), 0);
-                    const brk = `₹${(brkVal / 100000).toFixed(2)}L`;
-
-                    return { dev, stock, visits, bkg: bkgCount, brk };
-                  });
-
-                  return (
-                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                      <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <Building2 size={18} color="#38bdf8" /> DEVELOPER PERFORMANCE RANKING
-                      </h3>
-                      {windowWidth <= 768 ? (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                          {devData.length > 0 ? (
-                            devData.map((d, i) => (
-                              <div key={i} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '12px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                <strong style={{ fontSize: '0.88rem', color: isLight ? '#0f172a' : '#ffffff' }}>🏢 {d.dev}</strong>
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', fontSize: '0.75rem', textAlign: 'center' }}>
-                                  <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                    <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Stock</span>
-                                    <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{d.stock}</strong>
-                                  </div>
-                                  <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                    <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Visits</span>
-                                    <strong style={{ color: '#38bdf8' }}>{d.visits}</strong>
-                                  </div>
-                                  <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                    <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Bookings</span>
-                                    <strong style={{ color: '#4ade80' }}>{d.bkg}</strong>
-                                  </div>
-                                  <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                    <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Brokerage</span>
-                                    <strong style={{ color: '#4ade80' }}>{d.brk}</strong>
-                                  </div>
-                                </div>
-                              </div>
-                            ))
-                          ) : (
-                            <div style={{ padding: '16px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.8rem' }}>
-                              No developers in inventory.
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
-                            <thead>
-                              <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
-                                <th style={{ padding: '8px' }}>Developer</th>
-                                <th style={{ padding: '8px' }}>Stock</th>
-                                <th style={{ padding: '8px' }}>Visits</th>
-                                <th style={{ padding: '8px' }}>Bookings</th>
-                                <th style={{ padding: '8px' }}>Brokerage</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {devData.length > 0 ? (
-                                devData.map((d, i) => (
-                                  <tr key={i} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                                    <td style={{ padding: '8px', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>{d.dev}</td>
-                                    <td style={{ padding: '8px' }}>{d.stock}</td>
-                                    <td style={{ padding: '8px' }}>{d.visits}</td>
-                                    <td style={{ padding: '8px', color: '#4ade80', fontWeight: '800' }}>{d.bkg}</td>
-                                    <td style={{ padding: '8px', color: '#4ade80', fontWeight: '800' }}>{d.brk}</td>
-                                  </tr>
-                                ))
-                              ) : (
-                                <tr>
-                                  <td colSpan={5} style={{ padding: '16px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8' }}>
-                                    No developers in inventory.
-                                  </td>
-                                </tr>
-                              )}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                {(() => {
-                  type RoiChannel = 'Meta / Facebook' | 'Google Ads' | 'WhatsApp' | '99acres / Portal' | 'Website' | 'Referral' | 'Others';
-                  const CHANNELS: Array<{ name: RoiChannel; costPerLead: number }> = [
-                    { name: 'Meta / Facebook', costPerLead: 350 },
-                    { name: 'Google Ads', costPerLead: 450 },
-                    { name: 'WhatsApp', costPerLead: 150 },
-                    { name: '99acres / Portal', costPerLead: 350 },
-                    { name: 'Website', costPerLead: 0 },
-                    { name: 'Referral', costPerLead: 0 },
-                    { name: 'Others', costPerLead: 0 }
-                  ];
-
-                  const normalizeSourceChannel = (rawSource?: string): RoiChannel => {
-                    const s = String(rawSource || '').trim().toLowerCase();
-                    if (!s) return 'Others';
-                    if (s.includes('facebook') || s.includes('meta') || s.includes('instagram') || s === 'fb') return 'Meta / Facebook';
-                    if (s.includes('google') || s.includes('adwords') || s.includes('gads')) return 'Google Ads';
-                    if (s.includes('whatsapp') || s.includes('wa ')) return 'WhatsApp';
-                    if (s.includes('99acres') || s.includes('99acrs') || s.includes('99 acres') || s.includes('portal') || s.includes('magicbricks') || s.includes('housing')) return '99acres / Portal';
-                    if (s.includes('website') || s === 'web' || s.includes('swaramayi')) return 'Website';
-                    if (s.includes('referral') || s.includes('partner') || s.includes('developer')) return 'Referral';
-                    return 'Others';
-                  };
-
-                  const normalizeId = (val: any) => String(val || '').trim().toLowerCase();
-                  const normalizePhone10 = (val: any) => {
-                    const d = String(val || '').replace(/\D/g, '');
-                    return d.length >= 10 ? d.slice(-10) : d;
-                  };
-
-                  const sourceByCustNum = new Map<string, RoiChannel>();
-                  const sourceByPhone = new Map<string, RoiChannel>();
-                  const sourceByName = new Map<string, RoiChannel>();
-                  const custMapByNum = new Map<string, any>();
-                  const custMapByPhone = new Map<string, any>();
-
-                  (customers || []).forEach((c: any) => {
-                    const cNum = normalizeId(c.customer_number || c.customer_id || c.customerNumber);
-                    const cMob = normalizePhone10(c.mobile || c.phone);
-                    if (cNum) custMapByNum.set(cNum, c);
-                    if (cMob && cMob.length >= 7) custMapByPhone.set(cMob, c);
-                  });
-
-                  const leadCounts: Record<RoiChannel, number> = {
-                    'Meta / Facebook': 0, 'Google Ads': 0, 'WhatsApp': 0,
-                    '99acres / Portal': 0, 'Website': 0, 'Referral': 0, 'Others': 0
-                  };
-                  const seenKeys = new Set<string>();
-
-                  const registerLeadSource = (item: any, fallbackSrc?: string) => {
-                    const cNum = normalizeId(item.customer_number || item.customer_id || item.customerNumber);
-                    const cMob = normalizePhone10(item.mobile || item.phone || item.customer_mobile);
-                    const cName = normalizeId(item.customer_name || item.full_name || item.name);
-                    const dedupeKey = cNum ? `num:${cNum}` : cMob ? `mob:${cMob}` : cName ? `name:${cName}` : '';
-                    if (dedupeKey && seenKeys.has(dedupeKey)) return;
-                    if (dedupeKey) seenKeys.add(dedupeKey);
-
-                    const ch = normalizeSourceChannel(item.source || item.lead_source || fallbackSrc || '');
-                    leadCounts[ch] += 1;
-                    if (cNum) sourceByCustNum.set(cNum, ch);
-                    if (cMob && cMob.length >= 7) sourceByPhone.set(cMob, ch);
-                    if (cName && cName.length > 2) sourceByName.set(cName, ch);
-                  };
-
-                  (leadsList || []).forEach((l: any) => {
-                    const cNum = normalizeId(l.customer_number || l.customer_id);
-                    const cMob = normalizePhone10(l.mobile || l.phone || l.customer_mobile);
-                    const linked = (cNum && custMapByNum.get(cNum)) || (cMob && custMapByPhone.get(cMob));
-                    registerLeadSource(l, linked?.lead_source || linked?.source);
-                  });
-                  (customers || []).forEach((c: any) => registerLeadSource(c));
-
-                  const resolveChannelForRecord = (rec: any): RoiChannel => {
-                    const cNum = normalizeId(rec?.customer_number || rec?.customerNumber || rec?.customerId || rec?.customer_id);
-                    const cMob = normalizePhone10(rec?.customer_mobile || rec?.customerMobile || rec?.mobile || rec?.phone);
-                    const cName = normalizeId(rec?.customer_name || rec?.customerName || rec?.full_name || rec?.name);
-                    if (cNum && sourceByCustNum.has(cNum)) return sourceByCustNum.get(cNum)!;
-                    if (cMob && cMob.length >= 7 && sourceByPhone.has(cMob)) return sourceByPhone.get(cMob)!;
-                    if (cName && sourceByName.has(cName)) return sourceByName.get(cName)!;
-                    if (rec?.source || rec?.lead_source || rec?.leadSource) {
-                      return normalizeSourceChannel(rec.source || rec.lead_source || rec.leadSource);
-                    }
-                    return 'Others';
-                  };
-
-                  const campaignData = CHANNELS.map(ch => {
-                    const leadsCount = leadCounts[ch.name];
-                    const chBkgs = (bookings || []).filter((b: any) => {
-                      const st = normalizeId(b?.status);
-                      if (st === 'cancelled' || st === 'rejected') return false;
-                      return resolveChannelForRecord(b) === ch.name;
-                    });
-                    const bkgCount = chBkgs.length;
-                    let brkVal = chBkgs.reduce((sum: number, b: any) => sum + parsePriceToNumeric(b.brokerage_amount || b.commission_amount || 0), 0);
-                    if (brkVal === 0 && bkgCount > 0) {
-                      const bkgCustNums = new Set(chBkgs.map((b: any) => normalizeId(b.customer_number || b.customerNumber)).filter(Boolean));
-                      const bkgPropCodes = new Set(chBkgs.map((b: any) => normalizeId(b.property_code || b.propertyCode)).filter(Boolean));
-                      brkVal = (invoices || [])
-                        .filter((inv: any) => {
-                          if (normalizeId(inv?.status) === 'cancelled') return false;
-                          const cN = normalizeId(inv.customer_number || inv.customerNumber);
-                          const pC = normalizeId(inv.property_code || inv.propertyCode);
-                          return (cN && bkgCustNums.has(cN)) || (pC && bkgPropCodes.has(pC));
-                        })
-                        .reduce((sum: number, inv: any) => sum + parsePriceToNumeric(inv.total_invoice_amount || inv.taxable_value || 0), 0);
-                    }
-                    const brk = `₹${(brkVal / 100000).toFixed(2)}L`;
-                    const spendVal = leadsCount * ch.costPerLead;
-                    const spend = spendVal > 0 ? `₹${spendVal.toLocaleString('en-IN')}` : '₹0';
-                    const roi = spendVal > 0 && brkVal > 0
-                      ? `${Math.round(((brkVal - spendVal) / spendVal) * 100)}%`
-                      : brkVal > 0 ? 'Organic' : '0%';
-
-                    return { ch: ch.name, spend, leads: leadsCount, bkg: bkgCount, brk, roi };
-                  });
-
-                  return (
-                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                      <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <DollarSign size={18} color="#4ade80" /> MARKETING CAMPAIGN ROI TRACKER
-                      </h3>
-                      {windowWidth <= 768 ? (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                          {campaignData.map((m, i) => (
-                            <div key={i} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '12px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <strong style={{ fontSize: '0.88rem', color: isLight ? '#0f172a' : '#ffffff' }}>📢 {m.ch}</strong>
-                                <span style={{ background: 'rgba(251, 191, 36, 0.2)', color: '#fbbf24', padding: '2px 8px', borderRadius: '6px', fontWeight: '800', fontSize: '0.72rem' }}>
-                                  ROI: {m.roi}
-                                </span>
-                              </div>
-                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', fontSize: '0.75rem', textAlign: 'center' }}>
-                                <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Spend</span>
-                                  <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{m.spend}</strong>
-                                </div>
-                                <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Leads</span>
-                                  <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{m.leads}</strong>
-                                </div>
-                                <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Bookings</span>
-                                  <strong style={{ color: '#4ade80' }}>{m.bkg}</strong>
-                                </div>
-                                <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Brokerage</span>
-                                  <strong style={{ color: '#4ade80' }}>{m.brk}</strong>
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
-                            <thead>
-                              <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
-                                <th style={{ padding: '8px' }}>Channel</th>
-                                <th style={{ padding: '8px' }}>Spend</th>
-                                <th style={{ padding: '8px' }}>Leads</th>
-                                <th style={{ padding: '8px' }}>Bookings</th>
-                                <th style={{ padding: '8px' }}>Brokerage</th>
-                                <th style={{ padding: '8px' }}>ROI</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {campaignData.map((m, i) => (
-                                <tr key={i} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                                  <td style={{ padding: '8px', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>{m.ch}</td>
-                                  <td style={{ padding: '8px' }}>{m.spend}</td>
-                                  <td style={{ padding: '8px' }}>{m.leads}</td>
-                                  <td style={{ padding: '8px', color: '#4ade80' }}>{m.bkg}</td>
-                                  <td style={{ padding: '8px', color: '#4ade80', fontWeight: '800' }}>{m.brk}</td>
-                                  <td style={{ padding: '8px', color: '#fbbf24', fontWeight: '800' }}>{m.roi}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-
-              {/* 8. "NEEDS YOUR ATTENTION" PRIORITY ACTION CENTER */}
-              {(() => {
-                const hotLeadsNoFollowup = customers.filter(c => (c.priority === 'HOT' || (c.lead_score && c.lead_score >= 80)) && !c.next_followup);
-                const overdueInvoices = invoices.filter(i => i.payment_status !== 'PAID_SETTLED');
-                const overdueBrkVal = overdueInvoices.reduce((sum, i) => sum + (i.total_invoice_amount || i.taxable_value || 0), 0);
-                const displayOverdueBrk = overdueBrkVal >= 10000000 ? `₹${(overdueBrkVal / 10000000).toFixed(2)} Cr` : `₹${(overdueBrkVal / 100000).toFixed(2)} Lakhs`;
-
-                const waitingCusts = customers.filter(c => c.status !== 'CLOSED' && c.status !== 'DEAL_CLOSED' && c.status !== 'REJECTED');
-                const pendingBookings = bookings.filter(b => b.status === 'PENDING' || b.status === 'UNDER_APPROVAL' || !b.status);
-                const agingInventory = properties.filter(p => (p.days_on_market && p.days_on_market >= 90) || p.status === 'STALE');
-                const pendingMatchReqs = matchingRequestsQueue.filter(r => r.status === 'PENDING' || !r.status);
-
-                const priorityActions = [
-                  { 
-                    priority: 'CRITICAL', 
-                    title: `${hotLeadsNoFollowup.length} Hot Leads have no follow-up scheduled`, 
-                    desc: 'Customers with high lead score currently have zero upcoming activities.', 
-                    action: 'Assign Follow-up',
-                    onClick: () => { setActiveTab('customer_management'); setActiveCustomerSubTab('customer_master_vault'); }
-                  },
-                  { 
-                    priority: 'CRITICAL', 
-                    title: `${displayOverdueBrk} Brokerage Payment Pending / Overdue`, 
-                    desc: `${overdueInvoices.length} invoices pending payment settlement past due date.`, 
-                    action: 'Collect Payment',
-                    onClick: () => { setActiveTab('billing_management'); }
-                  },
-                  { 
-                    priority: 'HIGH', 
-                    title: `${waitingCusts.length} Customers waiting for Property Recommendations`, 
-                    desc: 'Active customer requirements queued for property match sharing.', 
-                    action: 'Send Recommendations',
-                    onClick: () => { setActiveTab('matching_management'); setActiveMatchingSubTab('ai_matching_engine'); }
-                  },
-                  { 
-                    priority: 'HIGH', 
-                    title: `${pendingBookings.length} Bookings awaiting Management Approval`, 
-                    desc: 'Pending booking applications awaiting approval & payment verification.', 
-                    action: 'Review Approvals',
-                    onClick: () => { setActiveTab('booking_management'); }
-                  },
-                  { 
-                    priority: 'MEDIUM', 
-                    title: `${agingInventory.length} Properties aging past 90+ days requiring verification`, 
-                    desc: 'Inventory stock aging on market needing developer price re-negotiation.', 
-                    action: 'Re-verify Stock',
-                    onClick: () => { setActiveTab('project_management'); setActiveProjectSubTab('property_master'); }
-                  },
-                  { 
-                    priority: 'LOW', 
-                    title: `${pendingMatchReqs.length} Inbound Property Matching Requests queued`, 
-                    desc: 'Requirement submissions pending AI property matching & cost sheet creation.', 
-                    action: 'Process Queue',
-                    onClick: () => { setActiveTab('matching_management'); setActiveMatchingSubTab('ai_matching_engine'); }
-                  }
-                ];
-
-                const activeCount = priorityActions.filter(act => !act.title.startsWith('0 ')).length;
-
-                // 30-Day Dynamic Forecast Calculations
-                const hotLeadsCount = customers.filter(c => c.priority === 'HOT' || c.status === 'QUALIFIED').length;
-                const expectedBookingsCount = Math.max(bookings.length, Math.round(hotLeadsCount * 0.4));
-                const expectedBrokerageVal = expectedBookingsCount * 125000;
-                const displayExpBrokerage = expectedBrokerageVal >= 10000000 ? `₹${(expectedBrokerageVal / 10000000).toFixed(2)} Cr` : `₹${(expectedBrokerageVal / 100000).toFixed(2)} Lakhs`;
-                
-                const expectedReceivablesVal = overdueBrkVal > 0 ? overdueBrkVal : Math.round(expectedBrokerageVal * 0.5);
-                const displayExpReceivables = expectedReceivablesVal >= 10000000 ? `₹${(expectedReceivablesVal / 10000000).toFixed(2)} Cr` : `₹${(expectedReceivablesVal / 100000).toFixed(2)} Lakhs`;
-
-                return (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #ef4444', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                        <h3 style={{ fontSize: '1.1rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <AlertTriangle size={20} color="#ef4444" /> "NEEDS YOUR ATTENTION" PRIORITY ACTION CENTER
-                        </h3>
-                        <span style={{ background: '#ef4444', color: '#ffffff', padding: '4px 10px', borderRadius: '20px', fontSize: '0.75rem', fontWeight: '900' }}>
-                          {activeCount} Priority Management Items
-                        </span>
-                      </div>
-
-                      <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 1024 ? '1fr' : 'repeat(2, 1fr)', gap: '12px' }}>
-                        {priorityActions.map((act, i) => (
-                          <div key={i} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '10px', display: 'flex', flexDirection: windowWidth <= 640 ? 'column' : 'row', justifyContent: 'space-between', alignItems: windowWidth <= 640 ? 'stretch' : 'center', gap: '12px' }}>
-                            <div>
-                              <span style={{ background: act.priority === 'CRITICAL' ? 'rgba(239,68,68,0.2)' : act.priority === 'HIGH' ? 'rgba(245,158,11,0.2)' : 'rgba(56,189,248,0.2)', color: act.priority === 'CRITICAL' ? '#ef4444' : act.priority === 'HIGH' ? '#fbbf24' : '#38bdf8', padding: '2px 6px', borderRadius: '4px', fontWeight: '900', fontSize: '0.65rem' }}>{act.priority}</span>
-                              <h4 style={{ fontSize: '0.85rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', marginTop: '4px' }}>{act.title}</h4>
-                              <p style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>{act.desc}</p>
-                            </div>
-                            <button onClick={act.onClick} style={{ background: act.priority === 'CRITICAL' ? '#ef4444' : '#0284c7', color: '#ffffff', border: 'none', padding: '8px 12px', borderRadius: '6px', fontWeight: '800', fontSize: '0.75rem', cursor: 'pointer', flexShrink: 0, width: windowWidth <= 640 ? '100%' : 'auto', textAlign: 'center' }}>
-                              {act.action}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* 9. PREDICTIVE FORECASTING WIDGET */}
-                    <div style={{ background: 'linear-gradient(135deg, #1e1b4b 0%, #311b92 100%)', border: '1px solid #6366f1', borderRadius: '16px', padding: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <Sparkles size={20} color="#a5b4fc" />
-                          <h3 style={{ fontSize: '1.1rem', fontWeight: '900', color: '#ffffff' }}>30-DAY BUSINESS FORECAST (DYNAMIC PROJECTION)</h3>
-                        </div>
-                        <p style={{ fontSize: '0.8rem', color: '#c7d2fe', marginTop: '2px' }}>
-                          Calculated in real-time from active negotiations, hot lead scores, and site visit conversion velocity.
-                        </p>
-                      </div>
-
-                      <div style={{ display: 'flex', gap: '24px', flexWrap: 'wrap' }}>
-                        <div>
-                          <span style={{ fontSize: '0.7rem', color: '#a5b4fc', textTransform: 'uppercase', fontWeight: '800' }}>EXPECTED BOOKINGS</span>
-                          <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#ffffff' }}>{expectedBookingsCount} Deals</h4>
-                        </div>
-                        <div>
-                          <span style={{ fontSize: '0.7rem', color: '#a5b4fc', textTransform: 'uppercase', fontWeight: '800' }}>EXPECTED BROKERAGE</span>
-                          <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#4ade80' }}>{displayExpBrokerage}</h4>
-                        </div>
-                        <div>
-                          <span style={{ fontSize: '0.7rem', color: '#a5b4fc', textTransform: 'uppercase', fontWeight: '800' }}>EXPECTED RECEIVABLES</span>
-                          <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#38bdf8' }}>{displayExpReceivables}</h4>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-
-            </div>
+            <MainDashboardView
+              isLight={isLight}
+              windowWidth={windowWidth}
+              isMobile={isMobile}
+              currentRole={currentRole}
+              dateFilter={dateFilter}
+              setDateFilter={setDateFilter}
+              branchFilter={branchFilter}
+              setBranchFilter={setBranchFilter}
+              teamFilter={teamFilter}
+              setTeamFilter={setTeamFilter}
+              salespersonFilter={salespersonFilter}
+              setSalespersonFilter={setSalespersonFilter}
+              followupSubTab={followupSubTab}
+              setFollowupSubTab={setFollowupSubTab}
+              customers={customers}
+              leadsList={leadsList}
+              properties={properties}
+              developers={developers}
+              bookings={bookings}
+              invoices={invoices}
+              siteVisits={siteVisits}
+              visitPlans={visitPlans}
+              scheduledVisits={scheduledVisits}
+              followups={followups}
+              recycledItems={recycledItems}
+              branches={branches}
+              teams={teams}
+              users={users}
+              dynamicSalesExecutives={dynamicSalesExecutives}
+              matchingRequestsQueue={matchingRequestsQueue}
+              individualCostSheets={individualCostSheets}
+              costSheetShares={costSheetShares}
+              handleOpenLeadModal={handleOpenLeadModal}
+              openDrillDown={openDrillDown}
+              dedupeCustomerList={dedupeCustomerList}
+              setActiveTab={setActiveTab}
+              setActiveProjectSubTab={setActiveProjectSubTab}
+              setActiveCustomerSubTab={setActiveCustomerSubTab}
+              setActiveMatchingSubTab={setActiveMatchingSubTab}
+              setActiveLeadSubTab={setActiveLeadSubTab}
+              setLeadInboxTab={setLeadInboxTab}
+              setLeadPriorityFilter={setLeadPriorityFilter}
+              setLeadStatusFilter={setLeadStatusFilter}
+              setActiveVisitSubTab={setActiveVisitSubTab}
+              setPropertyStatusFilter={setPropertyStatusFilter}
+              setBillingStatusFilter={setBillingStatusFilter}
+            />
           )}
 
           {/* CATEGORY 2: ADVANCED ROLE, USER & MANAGEMENT CONTROL SYSTEM (RBAC) */}
@@ -5612,7 +5011,7 @@ export default function App() {
               setScheduledVisits={setScheduledVisits}
               bookings={bookings}
               setBookings={setBookings}
-              syncAllToMongoDB={syncAllToMongoDB}
+              syncAllToMongoDB={syncAllToMongoDBVoid}
               loggedInUser={loggedInUser}
             />
           )}
@@ -5626,6 +5025,8 @@ export default function App() {
               windowWidth={windowWidth}
               activeProjectSubTab={activeProjectSubTab}
               setActiveProjectSubTab={setActiveProjectSubTab}
+              propertyStatusFilter={propertyStatusFilter}
+              setPropertyStatusFilter={setPropertyStatusFilter}
               properties={properties}
               setProperties={setProperties}
               developers={developers}
@@ -5651,7 +5052,7 @@ export default function App() {
               setActiveRadius={setActiveRadius}
               calculateIndividualCostSheet={calculateIndividualCostSheet}
               formatIndianRupees={formatIndianRupees}
-              syncAllToMongoDB={syncAllToMongoDB}
+              syncAllToMongoDB={syncAllToMongoDBVoid}
               bookings={bookings}
               invoices={invoices}
               agreements={agreements}
@@ -5701,7 +5102,7 @@ export default function App() {
               setCustomers={setCustomers}
               onRecycleItem={handleRecycleItem}
               recycledItems={recycledItems}
-              syncAllToMongoDB={syncAllToMongoDB}
+              syncAllToMongoDB={syncAllToMongoDBVoid}
               scheduledVisits={scheduledVisits}
               visitPlans={visitPlans}
               projectVisitAgreements={projectVisitAgreements}
@@ -5751,7 +5152,7 @@ export default function App() {
               scheduledVisits={scheduledVisits}
               visitPlans={visitPlans}
               users={users}
-              syncAllToMongoDB={syncAllToMongoDB}
+              syncAllToMongoDB={syncAllToMongoDBVoid}
               setActiveTab={setActiveTab}
               setBillingInvoiceCategory={setBillingInvoiceCategory}
               setSearchQuery={setSearchQuery}
@@ -5811,7 +5212,7 @@ export default function App() {
               agreements={agreements}
               onRecycleItem={handleRecycleItem}
               recycledItems={recycledItems}
-              syncAllToMongoDB={syncAllToMongoDB}
+              syncAllToMongoDB={syncAllToMongoDBVoid}
               leadsList={leadsList}
               setLeadsList={setLeadsList}
             />
@@ -5838,9 +5239,10 @@ export default function App() {
               onRecycleItem={handleRecycleItem}
               recycledItems={recycledItems}
               setRecycledItems={setRecycledItems}
-              syncAllToMongoDB={syncAllToMongoDB}
+              syncAllToMongoDB={syncAllToMongoDBVoid}
               bankDetails={bankDetails}
               setBankDetails={setBankDetails}
+              setShowUpdateRequirementModal={setShowUpdateRequirementModal}
             />
           )}
 
@@ -5875,13 +5277,14 @@ export default function App() {
               setActiveVisitSubTab={setActiveVisitSubTab}
               scheduledVisits={scheduledVisits}
               visitPlans={visitPlans}
-              syncAllToMongoDB={syncAllToMongoDB}
+              syncAllToMongoDB={syncAllToMongoDBVoid}
               selectedMatchingId={selectedMatchingId}
               setSelectedMatchingId={setSelectedMatchingId}
               customers={customers}
               properties={properties}
               setSelectedCust={setSelectedCust}
               setShowShiftToMatchingModal={setShowShiftToMatchingModal}
+              setShowNotInterestedModal={setShowNotInterestedModal}
               onRecycleItem={handleRecycleItem}
               recycledItems={recycledItems}
               setUpdateReqForm={setUpdateReqForm}
@@ -5949,13 +5352,14 @@ export default function App() {
               setShowUpdateRequirementModal={setShowUpdateRequirementModal}
               setShowLiveRouteTrackingModal={setShowLiveRouteTrackingModal}
               setShowShiftToMatchingModal={setShowShiftToMatchingModal}
+              setShowNotInterestedModal={setShowNotInterestedModal}
               handleReturnVisitToCostSheet={handleReturnVisitToCostSheet}
               bookings={bookings}
               setBookings={setBookings}
               setScheduledVisits={setScheduledVisits}
               setVisitPlans={setVisitPlans}
               setProperties={setProperties}
-              syncAllToMongoDB={syncAllToMongoDB}
+              syncAllToMongoDB={syncAllToMongoDBVoid}
               onRecycleItem={handleRecycleItem}
               recycledItems={recycledItems}
               users={users}
@@ -5971,12 +5375,14 @@ export default function App() {
               isLight={isLight}
               billingInvoiceCategory={billingInvoiceCategory}
               setBillingInvoiceCategory={setBillingInvoiceCategory}
+              billingStatusFilter={billingStatusFilter}
+              setBillingStatusFilter={setBillingStatusFilter}
               invoices={invoices}
               setInvoices={setInvoices}
               bookings={bookings}
               setBookings={setBookings}
               setActiveTab={setActiveTab}
-              syncAllToMongoDB={syncAllToMongoDB}
+              syncAllToMongoDB={syncAllToMongoDBVoid}
               searchQuery={searchQuery}
               matchesSearchQuery={matchesSearchQuery}
               currentRole={currentRole}
@@ -6008,7 +5414,7 @@ export default function App() {
               handleOpenSecurityAuditModal={handleOpenSecurityAuditModal}
               loggedInUser={loggedInUser}
               setUsers={setUsers}
-              syncAllToMongoDB={syncAllToMongoDB}
+              syncAllToMongoDB={syncAllToMongoDBVoid}
             />
           )}
 
@@ -6053,7 +5459,7 @@ export default function App() {
               setBookings={setBookings}
               individualCostSheets={individualCostSheets}
               properties={properties}
-              syncAllToMongoDB={syncAllToMongoDB}
+              syncAllToMongoDB={syncAllToMongoDBVoid}
               setActiveTab={setActiveTab}
               generateNextBookingCode={generateNextBookingCode}
             />
@@ -6074,7 +5480,7 @@ export default function App() {
               customers={customers}
               properties={properties}
               setProperties={setProperties}
-              syncAllToMongoDB={syncAllToMongoDB}
+              syncAllToMongoDB={syncAllToMongoDBVoid}
               onRecycleItem={handleRecycleItem}
               recycledItems={recycledItems}
               projectVisitAgreements={projectVisitAgreements}
@@ -6143,7 +5549,7 @@ export default function App() {
         properties={properties}
         developers={developers}
         generateNextPvaCode={generateNextPvaCode}
-        syncAllToMongoDB={syncAllToMongoDB}
+        syncAllToMongoDB={syncAllToMongoDBVoid}
       />
 
 
@@ -6221,7 +5627,7 @@ export default function App() {
         setShowSkipStopModal={setShowSkipStopModal}
         setShowAddPropertyRouteModal={setShowAddPropertyRouteModal}
         generateNextVisitCode={generateNextVisitCode}
-        syncAllToMongoDB={syncAllToMongoDB}
+        syncAllToMongoDB={syncAllToMongoDBVoid}
       />
 
       {/* MODAL: DEVELOPER CUSTOMER INTRODUCTION REPORT */}
@@ -6385,7 +5791,7 @@ export default function App() {
           setSelectedCust={setSelectedCust}
           setActiveTab={setActiveTab}
           setActiveMatchingSubTab={setActiveMatchingSubTab}
-          syncAllToMongoDB={syncAllToMongoDB}
+          syncAllToMongoDB={syncAllToMongoDBVoid}
           onClose={() => setShowUpdateRequirementModal(null)}
           renderLocalityInput={(val, onChange) => (
             <LocationAutocompleteInput
@@ -6432,6 +5838,26 @@ export default function App() {
         formatBudgetSummaryText={formatBudgetSummaryText}
         normalizeBudgetUnit={normalizeBudgetUnit}
         dynamicSalesExecutives={dynamicSalesExecutives}
+        liveStep2Duplicate={liveStep2Duplicate}
+      />
+
+      <NotInterestedModal
+        modal={showNotInterestedModal}
+        onClose={() => setShowNotInterestedModal(null)}
+        isLight={isLight}
+        leadsList={leadsList}
+        setLeadsList={setLeadsList}
+        customers={customers}
+        setCustomers={setCustomers}
+        individualCostSheets={individualCostSheets}
+        setIndividualCostSheets={setIndividualCostSheets}
+        scheduledVisits={scheduledVisits}
+        setScheduledVisits={setScheduledVisits}
+        visitPlans={visitPlans}
+        setVisitPlans={setVisitPlans}
+        syncAllToMongoDB={syncAllToMongoDBVoid}
+        setActiveTab={setActiveTab}
+        setLeadInboxTab={setLeadInboxTab}
       />
 
     </div>

@@ -1154,7 +1154,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
           priority: m.priority || 'HOT',
           quality_score: m.leadScore || m.completenessScore || m.score || 100,
           source: m.source || 'Lead Intake & AI Matching',
-          assigned_salesperson: m.assignedExecutive || 'Abinash Roy (Admin)',
+          assigned_salesperson: m.assignedExecutive || 'Avishek Das (Super Admin)',
           created_at: m.created_at || m.createdAt || m.date || new Date().toISOString(),
           is_deleted: false,
           matchingData: m
@@ -1899,7 +1899,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
         { label: 'Site Visit Schedule ID', value: (item.items && item.items.length > 0) ? item.items.map((i: any) => i.id).join(', ') : item.id },
         { label: 'Scheduled Date & Time', value: '20 Aug 2026 at 03:30 PM' },
         { label: 'Target Property Site', value: (item.items && item.items.length > 0) ? item.items.map((i: any) => i.name).join(', ') : 'Site Lounge' },
-        { label: 'Assigned Escorting Manager', value: cust?.assigned_employee_id || 'Abinash Roy (Admin)' },
+        { label: 'Assigned Escorting Manager', value: cust?.assigned_employee_id || 'Avishek Das (Super Admin)' },
         { label: 'Visit Confirmation Status', value: 'CONFIRMED BY CUSTOMER' },
         { label: 'Pickup / Transport Required', value: 'Self-Arranged Private Drive' },
         { label: 'Calendar Event Hash', value: 'CAL-HYD-882910' }
@@ -1925,7 +1925,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
         { label: 'Visit Completion Record ID', value: (item.items && item.items.length > 0) ? item.items.map((i: any) => i.id).join(', ') : item.id },
         { label: 'Units Inspected', value: (item.items && item.items.length > 0) ? item.items.map((i: any) => i.name).join(', ') : 'Property Tour Completed' },
         { label: 'Total Tour Duration', value: '45 Minutes' },
-        { label: 'Accompanying Executive', value: cust?.assigned_employee_id || 'Abinash Roy (Admin)' },
+        { label: 'Accompanying Executive', value: cust?.assigned_employee_id || 'Avishek Das (Super Admin)' },
         { label: 'Physical Visit Result', value: 'FULL SITE TOUR COMPLETED' },
         { label: 'Completed Date & Time', value: '20 Aug 2026, 04:15 PM' }
       ],
@@ -3155,7 +3155,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                 <span style={{ background: '#0284c7', color: '#ffffff', padding: '2px 10px', borderRadius: '12px', fontSize: '0.75rem', fontWeight: '800', fontFamily: 'monospace' }}>{activeCust.customer_number}</span>
                 <span style={{ background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', padding: '2px 8px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: '800' }}>● COMPANY OWNED ASSET</span>
               </div>
-              <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '4px' }}>Assigned Executive: <strong>{activeCust.assigned_salesperson || 'Abinash Roy (Admin)'}</strong> | Team Leader: <strong>{activeCust.team_leader || 'Management'}</strong></p>
+              <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '4px' }}>Assigned Executive: <strong>{activeCust.assigned_salesperson || 'Avishek Das (Super Admin)'}</strong> | Team Leader: <strong>{activeCust.team_leader || 'Management'}</strong></p>
             </div>
 
             <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>

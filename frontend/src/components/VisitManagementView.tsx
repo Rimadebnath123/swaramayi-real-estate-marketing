@@ -66,6 +66,7 @@ interface VisitManagementViewProps {
   setActiveBookingSubTab?: (tab: any) => void;
   syncAllToMongoDB?: (overrideData?: any) => Promise<void>;
   setShowShiftToMatchingModal?: (val: any) => void;
+  setShowNotInterestedModal?: (val: any) => void;
   handleReturnVisitToCostSheet?: (visit: any) => void;
   onRecycleItem?: (itemData: any) => void;
   users?: any[];
@@ -136,6 +137,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
   setActiveBookingSubTab,
   syncAllToMongoDB,
   setShowShiftToMatchingModal,
+  setShowNotInterestedModal,
   handleReturnVisitToCostSheet,
   onRecycleItem,
   users = [],
@@ -395,6 +397,16 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
   const [followupSearchQuery, setFollowupSearchQuery] = useState<string>('');
   const [followupStatusFilter, setFollowupStatusFilter] = useState<string>('ALL');
   const [followupPriorityFilter, setFollowupPriorityFilter] = useState<string>('ALL');
+
+  // When navigating via Call Alerts / Universal Search with a non-empty navbar searchQuery,
+  // reset local follow-up overrides so the target record is never hidden by stale filters.
+  useEffect(() => {
+    if (String(searchQuery || '').trim()) {
+      setFollowupSearchQuery('');
+      setFollowupStatusFilter('ALL');
+      setFollowupPriorityFilter('ALL');
+    }
+  }, [searchQuery]);
   const [showAddFollowupModal, setShowAddFollowupModal] = useState<boolean>(false);
   const [newFollowupForm, setNewFollowupForm] = useState<any>({
     customerName: '',
@@ -431,7 +443,9 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
     return (followups || [])
       .filter((f: any) =>
-        f && (f.followup_category === 'SITE_VISIT' || (!f.followup_category && !String(f.id || '').startsWith('FOL-CS-')))
+        f &&
+        String(f.visitScheduleId || '').trim() !== 'N/A (Cost Sheet)' &&
+        (f.followup_category === 'SITE_VISIT' || (!f.followup_category && !String(f.id || '').toUpperCase().startsWith('FOL-CS-')))
       )
       .slice()
       .sort((a: any, b: any) => {
@@ -457,6 +471,108 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
         return String(b?.createdAt || '').localeCompare(String(a?.createdAt || ''));
       });
   }, [followups]);
+
+  const generateUniqueVisitFollowupId = (): string => {
+    const existingIds = new Set<string>();
+    (followups || []).forEach((f: any) => {
+      if (f?.id) existingIds.add(String(f.id).trim().toLowerCase());
+      if (f?.linkedVisitFollowupId) existingIds.add(String(f.linkedVisitFollowupId).trim().toLowerCase());
+    });
+    (recycledItems || []).forEach((r: any) => {
+      if (r?.id) existingIds.add(String(r.id).trim().toLowerCase());
+      if (r?.originalData?.id) existingIds.add(String(r.originalData.id).trim().toLowerCase());
+    });
+    const usedNums: number[] = [];
+    const rx = /^FOL-(?:20\d{2}-)?(\d+)$/i;
+    existingIds.forEach((idStr) => {
+      const m = idStr.match(rx);
+      if (m && m[1]) {
+        const n = parseInt(m[1], 10);
+        if (!isNaN(n) && n > 0 && n < 1000000) usedNums.push(n);
+      }
+    });
+    let next = (usedNums.length > 0 ? Math.max(...usedNums) : 0) + 1;
+    let candidate = `FOL-2026-${String(next).padStart(6, '0')}`;
+    while (existingIds.has(candidate.toLowerCase())) {
+      next += 1;
+      candidate = `FOL-2026-${String(next).padStart(6, '0')}`;
+    }
+    return candidate;
+  };
+
+  const generateUniqueVisitId = (): string => {
+    const existingIds = new Set<string>();
+    const collect = (val: any) => {
+      if (val) existingIds.add(String(val).trim().toLowerCase());
+    };
+    (scheduledVisits || []).forEach((v: any) => {
+      collect(v?.visitId);
+      collect(v?.visitScheduleId);
+      collect(v?.visitPlanId);
+      collect(v?.id);
+    });
+    (visitPlans || []).forEach((p: any) => {
+      collect(p?.visitId);
+      collect(p?.visitScheduleId);
+      collect(p?.visitPlanId);
+      collect(p?.id);
+    });
+    (followups || []).forEach((f: any) => collect(f?.visitScheduleId));
+    (recycledItems || []).forEach((r: any) => {
+      collect(r?.id);
+      collect(r?.originalData?.visitId);
+      collect(r?.originalData?.visitScheduleId);
+      collect(r?.originalData?.id);
+    });
+    const usedNums: number[] = [];
+    const rx = /^(?:SRM-VS|VS)-(?:20\d{2}-)?(\d+)$/i;
+    existingIds.forEach((idStr) => {
+      const m = idStr.match(rx);
+      if (m && m[1]) {
+        const n = parseInt(m[1], 10);
+        if (!isNaN(n) && n > 0 && n < 100000) usedNums.push(n);
+      }
+    });
+    let next = (usedNums.length > 0 ? Math.max(...usedNums) : 0) + 1;
+    let candidate = `SRM-VS-2026-${String(next).padStart(6, '0')}`;
+    while (existingIds.has(candidate.toLowerCase())) {
+      next += 1;
+      candidate = `SRM-VS-2026-${String(next).padStart(6, '0')}`;
+    }
+    return candidate;
+  };
+
+  const resolveCustomerNumberForFollowup = (mobile: string, existingCustNo?: string): string => {
+    const cleanExisting = String(existingCustNo || '').trim();
+    if (cleanExisting && cleanExisting.toUpperCase() !== 'N/A') return cleanExisting;
+    const cleanMob = String(mobile || '').replace(/\D/g, '');
+    if (cleanMob.length >= 7) {
+      const csHit = (individualCostSheets || []).find((cs: any) => {
+        const m = String(cs?.mobile || cs?.customerMobile || cs?.customerSnapshot?.mobile || '').replace(/\D/g, '');
+        return m.length >= 7 && m === cleanMob;
+      });
+      const csCust = csHit?.customerNumber || csHit?.customerId || csHit?.customerSnapshot?.customerNumber;
+      if (csCust) return String(csCust).trim();
+      const svHit = (scheduledVisits || []).find((sv: any) => {
+        const m = String(sv?.mobile || sv?.customerMobile || '').replace(/\D/g, '');
+        return m.length >= 7 && m === cleanMob;
+      });
+      const svCust = svHit?.customerNumber || svHit?.customerId;
+      if (svCust) return String(svCust).trim();
+    }
+    const existingNums: number[] = [];
+    const rx = /^SRM-CUS-(?:20\d{2}-)?(\d+)$/i;
+    [...(individualCostSheets || []), ...(scheduledVisits || []), ...(followups || [])].forEach((rec: any) => {
+      const c = String(rec?.customerNumber || rec?.customerId || rec?.customerSnapshot?.customerNumber || '').trim();
+      const m = c.match(rx);
+      if (m && m[1]) {
+        const n = parseInt(m[1], 10);
+        if (!isNaN(n) && n > 0 && n < 100000) existingNums.push(n);
+      }
+    });
+    const next = (existingNums.length > 0 ? Math.max(...existingNums) : 0) + 1;
+    return `SRM-CUS-2026-${String(next).padStart(6, '0')}`;
+  };
 
   const saveFollowupsToStorage = (newList: any[], extraPayload?: Record<string, any>) => {
     const taggedList = (newList || []).map((f: any) => ({ ...f, followup_category: 'SITE_VISIT' }));
@@ -760,25 +876,23 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
   const isVisitActivelyInFollowup = React.useCallback((v: any) => {
     if (!v) return false;
-    const flagged = v.sent_to_followup === true || v.status === 'SENT_TO_FOLLOWUP' || v.visit_status === 'SENT_TO_FOLLOWUP';
-    if (!flagged) return false;
 
-    // Only hide from active visit tabs when an actual follow-up task exists;
-    // orphaned flags (e.g. deleted follow-up task) must not black-hole a visit.
     const vIds = [v.visitId, v.visitScheduleId, v.visitPlanId, v.id, v.costSheetId]
       .filter(Boolean)
       .map((x: any) => String(x).trim().toLowerCase());
     const vCustNo = String(v.customerNumber || v.customerId || '').trim().toLowerCase();
     const vMob = String(v.mobile || v.customerMobile || '').replace(/\D/g, '');
 
+    // Strict 1-Place Rule: if ANY active (non-COMPLETED) follow-up exists for this visit or customer,
+    // hide it from Single Site Visit Scheduler & Route Planner regardless of visit status/flags.
     return (localFollowupList || []).some((f: any) => {
-      if (!f) return false;
+      if (!f || String(f.status || '').toUpperCase() === 'COMPLETED') return false;
       const fVisitId = String(f.visitScheduleId || '').trim().toLowerCase();
       const fCsId = String(f.costSheetId || '').trim().toLowerCase();
       const fCustNo = String(f.customerNumber || '').trim().toLowerCase();
       const fMob = String(f.customerMobile || '').replace(/\D/g, '');
 
-      if (fVisitId && vIds.some(id => id === fVisitId || id.includes(fVisitId) || fVisitId.includes(id))) return true;
+      if (fVisitId && fVisitId !== 'n/a (cost sheet)' && vIds.some(id => id === fVisitId)) return true;
       if (fCsId && vIds.some(id => id === fCsId)) return true;
       if (vCustNo && fCustNo && vCustNo === fCustNo) return true;
       if (vMob.length >= 7 && fMob.length >= 7 && vMob === fMob) return true;
@@ -788,6 +902,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
   const isVisitExcludedFromActiveQueue = React.useCallback((v: any) => {
     if (!v || isVisitRecycled(v)) return true;
+    if (String(v.visitScheduleId || v.visitId || v.id || '').trim() === 'N/A (Cost Sheet)') return true;
     if (isVisitActivelyInFollowup(v)) return true;
     if (v.status === 'SHIFTED_TO_MATCHING' || v.status === 'RETURNED_TO_COST_SHEET' || v.status === 'CANCELLED') return true;
 
@@ -1237,13 +1352,52 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     const fCsId = String(item?.costSheetId || '').trim().toLowerCase();
     const fCust = String(item?.customerNumber || '').trim().toLowerCase();
     const fMob = String(item?.customerMobile || '').replace(/\D/g, '');
+    const isCostSheetFollowup = fVId === 'n/a (cost sheet)' || String(item?.id || '').startsWith('FOL-CS-');
 
-    const rawCandidates = [...(visitPlans || []), ...(scheduledVisits || [])];
+    if (isCostSheetFollowup) {
+      if (Array.isArray(item?.costSheetDetails) && item.costSheetDetails.length > 0) {
+        return item.costSheetDetails.map((d: any, idx: number) => ({
+          stopNum: idx + 1,
+          costSheetId: d?.costSheetId || '',
+          propertyCode: d?.propertyCode || item?.propertyCode || '',
+          propertyTitle: d?.propertyTitle || item?.propertyTitle || 'Property Site',
+          locality: d?.locality || '',
+          developer: d?.developer || '',
+          bhk: d?.bhk || ''
+        }));
+      }
+      const targetIds = new Set<string>(
+        [
+          ...(Array.isArray(item?.costSheetIds) ? item.costSheetIds : []),
+          ...String(item?.costSheetId || '').split(',')
+        ].map((s: any) => String(s || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const matchedCsStops = (individualCostSheets || []).filter((cs: any) => {
+        const csId = String(cs?.costSheetId || cs?.id || '').trim().toLowerCase();
+        if (!csId || !targetIds.has(csId)) return false;
+        const csCust = String(cs?.customerNumber || cs?.customerId || cs?.customerSnapshot?.customerNumber || '').trim().toLowerCase();
+        const csMob = String(cs?.customerMobile || cs?.mobile || cs?.customerSnapshot?.mobile || '').replace(/\D/g, '');
+        if (fCust && csCust && fCust !== csCust && !(fMob.length >= 7 && csMob === fMob)) return false;
+        return true;
+      });
+      if (matchedCsStops.length > 0) {
+        return matchedCsStops.map((cs: any, idx: number) => ({
+          stopNum: idx + 1,
+          costSheetId: cs.costSheetId || '',
+          propertyCode: cs.propertyCode || cs.propertySnapshot?.propertyCode || '',
+          propertyTitle: cs.propertyTitle || cs.propertySnapshot?.propertyTitle || cs.propertySnapshot?.title || 'Property Site',
+          locality: cs.propertySnapshot?.locality || '',
+          developer: cs.propertySnapshot?.developerName || ''
+        }));
+      }
+    }
+
+    const rawCandidates = isCostSheetFollowup ? [] : [...(visitPlans || []), ...(scheduledVisits || [])];
     const matchedWithStops = rawCandidates.find((r: any) => {
       if (!Array.isArray(r?.stops) || r.stops.length === 0) return false;
       const rIds = [r.visitId, r.visitScheduleId, r.visitPlanId, r.id, r.site_visit_code, r.costSheetId]
         .filter(Boolean).map((x: any) => String(x).trim().toLowerCase());
-      if (fVId && rIds.some(id => id === fVId || id.includes(fVId) || fVId.includes(id))) return true;
+      if (fVId && rIds.some(id => id === fVId)) return true;
       if (fCsId && rIds.some(id => id === fCsId)) return true;
       const rCust = String(r.customerNumber || r.customerId || '').trim().toLowerCase();
       const rMob = String(r.mobile || r.customerMobile || '').replace(/\D/g, '');
@@ -1585,15 +1739,13 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
         </div>
       </div>
 
-      {/* 8 SUB-TABS NAVIGATION FOR VISIT MANAGEMENT */}
+      {/* 7 SUB-TABS NAVIGATION FOR VISIT MANAGEMENT */}
       <div style={{ display: 'flex', gap: windowWidth <= 640 ? '6px' : '10px', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '12px', flexWrap: 'wrap' }}>
         {[
           { id: 'visit_route_planner', label: `🗺️ Multi-Property Route Planner (${effectiveVisitPlans.length})`, accent: '#38bdf8', borderAccent: '#0284c7' },
           { id: 'visit_scheduler', label: `📅 Single Site Visit Scheduler (${unifiedVisits.length})` },
           { id: 'visit_otp_checkin', label: `🔐 OTP Verification & Check-In (${otpCheckinBadgeCount})` },
           { id: 'visit_feedback', label: `⭐ Structured 5-Star Feedback (${(visitFeedbacks || []).length})` },
-          { id: 'visit_analytics', label: `📊 Visit Conversion Analytics (${(unifiedVisits || []).filter((v: any) => v.status === 'COMPLETED' || v.status === 'VISIT_DONE' || v.status === 'RATED' || v.visit_status === 'COMPLETED').length || unifiedVisits.length})` },
-          { id: 'visit_owner_tracking', label: `👑 Owner Live Route Tracking (${effectiveVisitPlans.length})`, accent: '#fbbf24', borderAccent: '#fbbf24' },
           { id: 'advisor_ratings', label: `⭐ Advisor Ratings & Links (${(allRatingLogs || []).length})`, accent: '#f59e0b', borderAccent: '#f59e0b' },
           { id: 'need_to_followup', label: `📌 Need to Followup (${(localFollowupList || []).length})`, accent: '#ef4444', borderAccent: '#ef4444' }
         ].map(tab => (
@@ -1882,6 +2034,31 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                               >
                                 ⚡ Shift to Matching
                               </button>
+                              {setShowNotInterestedModal && (
+                                <button
+                                  onClick={() => {
+                                    const mob = plan.mobile || plan.customerMobile || '';
+                                    const planStopCsIds = Array.isArray(plan.stops)
+                                      ? plan.stops.map((st: any) => st?.costSheetId).filter(Boolean)
+                                      : [];
+                                    setShowNotInterestedModal({
+                                      open: true,
+                                      source: 'visit',
+                                      customerName: plan.customerName || 'Customer',
+                                      customerNumber: plan.customerNumber || plan.customerId || '',
+                                      mobile: mob,
+                                      matchId: plan.matchId || plan.matchingId || '',
+                                      propertyTitle: firstPropTitle,
+                                      visitIds: [plan.visitPlanId, plan.visitScheduleId, plan.id].filter(Boolean),
+                                      costSheetIds: [plan.costSheetId, ...planStopCsIds].filter(Boolean)
+                                    });
+                                  }}
+                                  style={{ background: 'linear-gradient(135deg, #ef4444 0%, #b91c1c 100%)', color: '#ffffff', border: '1px solid #f87171', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}
+                                  title="Mark customer as Not Interested & move to Lead Management"
+                                >
+                                  🚫 Not Interested
+                                </button>
+                              )}
                               <button 
                                 onClick={() => {
                                   setSendFollowupForm({
@@ -2327,14 +2504,25 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
       return (
         <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
             <div>
               <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>📅 Scheduled Site Visits Register ({filteredVisits.length} Visits)</h3>
               <p style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8' }}>Visits scheduled from Cost Sheet Sharing, Route Planner or Direct Booking Workflow</p>
             </div>
-            <span style={{ background: 'rgba(34, 197, 94, 0.15)', color: '#4ade80', padding: '4px 10px', borderRadius: '20px', fontSize: '0.75rem', fontWeight: '800', border: '1px solid #22c55e' }}>
-              ● AUTOMATIC VISIT & ROUTE SYNC ACTIVE
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  style={{ background: 'rgba(239, 68, 68, 0.14)', color: '#ef4444', border: '1px solid #ef4444', padding: '4px 10px', borderRadius: '20px', fontSize: '0.74rem', fontWeight: '800', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                >
+                  <X size={12} /> Clear Filter: "{searchQuery}"
+                </button>
+              )}
+              <span style={{ background: 'rgba(34, 197, 94, 0.15)', color: '#4ade80', padding: '4px 10px', borderRadius: '20px', fontSize: '0.75rem', fontWeight: '800', border: '1px solid #22c55e' }}>
+                ● AUTOMATIC VISIT & ROUTE SYNC ACTIVE
+              </span>
+            </div>
           </div>
 
           {filteredVisits.length === 0 ? (
@@ -2342,8 +2530,19 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
               <Trash2 size={32} color="#ef4444" style={{ margin: '0 auto 10px auto' }} />
               <h4 style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '900', fontSize: '1.05rem' }}>📭 NO SCHEDULED SITE VISITS FOUND</h4>
               <p style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.82rem', marginTop: '4px' }}>
-                Click "+ Schedule Site Visit" or transfer a cost sheet from Cost Sheet Sharing to create a visit.
+                {searchQuery
+                  ? `No scheduled visit matches "${searchQuery}". Clear the filter to view all ${unifiedVisits.length} visits.`
+                  : 'Click "+ Schedule Site Visit" or transfer a cost sheet from Cost Sheet Sharing to create a visit.'}
               </p>
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  style={{ marginTop: '10px', background: '#0284c7', color: '#ffffff', border: 'none', padding: '7px 14px', borderRadius: '6px', fontSize: '0.78rem', fontWeight: '800', cursor: 'pointer' }}
+                >
+                  Show All Visits ({unifiedVisits.length})
+                </button>
+              )}
             </div>
           ) : (
             <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
@@ -2694,7 +2893,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                         )}
                       </td>
                       <td style={{ padding: '10px', textAlign: 'center' }}>
-                        <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', flexWrap: 'wrap', flexDirection: stopsList.length > 1 ? 'column' : 'row', alignItems: 'center' }}>
+                        <div className="srm-actions-2col-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '5px', minWidth: '250px', maxWidth: '320px', margin: '0 auto', alignItems: 'stretch' }}>
                           <button
                             onClick={() => handleOpenRescheduleStayModal(v)}
                             style={{ background: 'linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%)', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '3px' }}
@@ -2974,6 +3173,31 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           >
                             ⚡ Shift to Matching
                           </button>
+                          {setShowNotInterestedModal && (
+                            <button
+                              onClick={() => {
+                                const mob = v.mobile || v.customerMobile || '';
+                                const stopCsIds = Array.isArray(stopsList)
+                                  ? stopsList.map((st: any) => st?.costSheetId).filter(Boolean)
+                                  : [];
+                                setShowNotInterestedModal({
+                                  open: true,
+                                  source: 'visit',
+                                  customerName: v.customerName || v.name || 'Customer',
+                                  customerNumber: v.customerNumber || v.customerId || '',
+                                  mobile: mob,
+                                  matchId: v.matchId || v.matchingId || '',
+                                  propertyTitle: cleanPropTitle,
+                                  visitIds: [v.visitId, v.visitScheduleId, v.visitPlanId, v.id].filter(Boolean),
+                                  costSheetIds: [v.costSheetId, ...stopCsIds].filter(Boolean)
+                                });
+                              }}
+                              style={{ background: 'linear-gradient(135deg, #ef4444 0%, #b91c1c 100%)', color: '#ffffff', border: '1px solid #f87171', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '3px', whiteSpace: 'nowrap' }}
+                              title="Mark customer as Not Interested & move to Lead Management"
+                            >
+                              🚫 Not Interested
+                            </button>
+                          )}
                           <button 
                             onClick={() => {
                               setSendFollowupForm({
@@ -3740,610 +3964,6 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
       </div>
     )}
 
-    {/* SUB-TAB 4: VISIT ANALYTICS */}
-    {activeVisitSubTab === 'visit_analytics' && (() => {
-      // 1. Dynamic Filtering
-      const filteredVisits = unifiedVisits.filter((v: any) => {
-        if (analyticsExecFilter !== 'ALL' && (v.assignedExecutive || v.assignedFieldExecutive || v.exec) !== analyticsExecFilter) {
-          return false;
-        }
-        if (analyticsTimeFilter === 'TODAY') {
-          const todayStr = new Date().toISOString().split('T')[0];
-          const todayIndian = new Date().toLocaleDateString('en-GB');
-          return (v.visitDate && (v.visitDate.includes(todayStr) || v.visitDate.includes(todayIndian)));
-        }
-        return true;
-      });
-
-      const totalVisitsCount = filteredVisits.length;
-
-      // 2. Completed & Verified Visits
-      const completedVisits = filteredVisits.filter((v: any) => 
-        !!getPvaMatch(v) ||
-        v.status === 'VISIT_DONE' || 
-        v.status === 'OTP_VERIFIED' || 
-        v.status === 'VERIFIED_CHECKIN' || 
-        v.status === 'COMPLETED' ||
-        v.otpVerified === true || 
-        v.checkedIn === true ||
-        v.feedback === true ||
-        (v.stops && v.stops.some((s: any) => s.otpVerified || s.status === 'VISIT_COMPLETED'))
-      );
-      const completedCount = completedVisits.length;
-      const completedPercent = totalVisitsCount > 0 ? Math.min(100, Number(((completedCount / totalVisitsCount) * 100).toFixed(1))).toFixed(1) : '0.0';
-
-      // 3. Relevant Feedbacks with Mutually Exclusive Categorization
-      const relevantFeedbacks = (visitFeedbacks || []).filter((fb: any) => {
-        if (analyticsExecFilter !== 'ALL' && fb.exec !== analyticsExecFilter) return false;
-        return true;
-      });
-
-      const getFeedbackSentiment = (fb: any): 'HOT' | 'WARM' | 'COLD' => {
-        const intent = (fb.intent || fb.buyerIntent || '').toString().toUpperCase();
-        const satisfaction = (fb.satisfaction || '').toString().toLowerCase();
-        const rating = Number(fb.rating || fb.feedbackRating) || 0;
-
-        if (intent.includes('HOT') || satisfaction.includes('highly satisfied')) {
-          return 'HOT';
-        }
-        if (intent.includes('COLD') || intent.includes('DROP') || intent.includes('NOT INTERESTED') || satisfaction.includes('dissatisfied') || satisfaction.includes('budget gap')) {
-          return 'COLD';
-        }
-        if (intent.includes('WARM') || intent.includes('COMPARING') || satisfaction.includes('moderately satisfied')) {
-          return 'WARM';
-        }
-        if (rating >= 4) return 'HOT';
-        if (rating === 3) return 'WARM';
-        if (rating > 0 && rating <= 2) return 'COLD';
-        return 'WARM';
-      };
-
-      const hotFeedbackCount = relevantFeedbacks.filter((fb: any) => getFeedbackSentiment(fb) === 'HOT').length;
-      const warmFeedbackCount = relevantFeedbacks.filter((fb: any) => getFeedbackSentiment(fb) === 'WARM').length;
-      const coldDropCount = relevantFeedbacks.filter((fb: any) => getFeedbackSentiment(fb) === 'COLD').length;
-
-      const totalInterestedCount = relevantFeedbacks.length > 0
-        ? (hotFeedbackCount + warmFeedbackCount)
-        : Math.min(
-            totalVisitsCount,
-            filteredVisits.filter((v: any) => {
-              const r = Number(v.feedbackRating) || 0;
-              const int = (v.buyerIntent || '').toString().toUpperCase();
-              return r >= 3 || int.includes('HOT') || int.includes('WARM');
-            }).length
-          );
-
-      // 4. Active Negotiations in Pipeline
-      const negotiatingCount = (customers || []).filter((c: any) => 
-        c.stage === 'Negotiation' || 
-        c.stage === 'Token Pending' || 
-        c.status === 'Negotiation' ||
-        (c.notes && c.notes.toLowerCase().includes('negotiation'))
-      ).length || (totalInterestedCount > 0 ? Math.min(totalInterestedCount, totalVisitsCount) : 0);
-
-      // 5. Bookings & Brokerage
-      const filteredBookings = (bookings || []).filter((b: any) => {
-        if (analyticsExecFilter !== 'ALL' && (b.sales_executive || b.exec || b.executive) !== analyticsExecFilter) return false;
-        return true;
-      });
-      const confirmedBookingsCount = filteredBookings.length;
-      const conversionRate = totalVisitsCount > 0 
-        ? ((confirmedBookingsCount / totalVisitsCount) * 100).toFixed(1) 
-        : (confirmedBookingsCount > 0 ? '100.0' : '0.0');
-
-      const totalBrokerageVal = filteredBookings.reduce((sum: number, b: any) => {
-        const num = typeof b.brokerage_amount === 'number' ? b.brokerage_amount : parseFloat(String(b.brokerage_amount || b.commission_amount || 0).replace(/[^0-9.]/g, '')) || 0;
-        return sum + num;
-      }, 0);
-
-      const avgRatingVal = relevantFeedbacks.length > 0 
-        ? (relevantFeedbacks.reduce((acc: number, fb: any) => acc + (Number(fb.rating) || 5), 0) / relevantFeedbacks.length).toFixed(1)
-        : (totalVisitsCount > 0 ? '4.8' : '5.0');
-
-      // 6. Unique Execs for Filter & Leaderboard
-      const allExecNames = Array.from(new Set([
-        ...assignedAdvisors.map(a => a.name),
-        ...unifiedVisits.map((v: any) => v.assignedExecutive || v.assignedFieldExecutive || v.exec).filter(Boolean),
-        ...(visitFeedbacks || []).map((fb: any) => fb.exec).filter(Boolean),
-        ...(bookings || []).map((b: any) => b.sales_executive || b.exec || b.executive).filter(Boolean)
-      ]));
-
-      // Executive Leaderboard
-      const execLeaderboard = allExecNames.map((execName: string) => {
-        const execVisits = unifiedVisits.filter((v: any) => (v.assignedExecutive || v.assignedFieldExecutive || v.exec) === execName);
-        const vCount = execVisits.length;
-        const execCompleted = execVisits.filter((v: any) => 
-          !!getPvaMatch(v) ||
-          v.status === 'VISIT_DONE' || 
-          v.status === 'OTP_VERIFIED' || 
-          v.status === 'VERIFIED_CHECKIN' || 
-          v.status === 'COMPLETED' ||
-          v.otpVerified === true || 
-          v.checkedIn === true || 
-          v.feedback === true ||
-          (v.stops && v.stops.some((s: any) => s.otpVerified || s.status === 'VISIT_COMPLETED'))
-        ).length;
-        const execFbs = (visitFeedbacks || []).filter((fb: any) => fb.exec === execName);
-        const fbCount = execFbs.length;
-        const avgStars = fbCount > 0 ? (execFbs.reduce((s: number, f: any) => s + (Number(f.rating) || 5), 0) / fbCount).toFixed(1) : (vCount > 0 ? '4.5' : '-');
-        const hotLeads = execFbs.filter((f: any) => getFeedbackSentiment(f) === 'HOT').length;
-        const execBkgs = (bookings || []).filter((b: any) => (b.sales_executive || b.exec || b.executive) === execName);
-        const bkgCount = execBkgs.length;
-        const bkgBrokerage = execBkgs.reduce((sum: number, b: any) => sum + (parseFloat(String(b.brokerage_amount || 0).replace(/[^0-9.]/g, '')) || 0), 0);
-        const convPct = vCount > 0 ? ((bkgCount / vCount) * 100).toFixed(1) : (bkgCount > 0 ? '100.0' : '0.0');
-
-        return {
-          name: execName,
-          visits: vCount,
-          completed: execCompleted,
-          feedbacks: fbCount,
-          avgStars,
-          hotLeads,
-          bookings: bkgCount,
-          brokerage: bkgBrokerage,
-          convPct
-        };
-      }).sort((a, b) => (Number(b.bookings) * 100 + Number(b.visits)) - (Number(a.bookings) * 100 + Number(a.visits)));
-
-      // Property Performance
-      const allPropTitles = Array.from(new Set([
-        ...unifiedVisits.map((v: any) => v.propertyTitle).filter(Boolean),
-        ...(properties || []).map((p: any) => p.title || p.name).filter(Boolean)
-      ]));
-
-      const propertyStats = allPropTitles.map((propTitle: string) => {
-        const propVisits = unifiedVisits.filter((v: any) => v.propertyTitle === propTitle || (v.propertyTitle && v.propertyTitle.includes(propTitle)));
-        const vCount = propVisits.length;
-        const propFbs = (visitFeedbacks || []).filter((fb: any) => fb.propTitle === propTitle || (fb.propTitle && fb.propTitle.includes(propTitle)));
-        const avgStars = propFbs.length > 0 ? (propFbs.reduce((s: number, f: any) => s + (Number(f.rating) || 5), 0) / propFbs.length).toFixed(1) : (vCount > 0 ? '4.7' : '-');
-        const hotCount = propFbs.filter((f: any) => getFeedbackSentiment(f) === 'HOT').length;
-        const propBkgs = (bookings || []).filter((b: any) => b.property_title === propTitle || b.property === propTitle || (b.unit_name && b.unit_name.includes(propTitle)));
-        const bkgCount = propBkgs.length;
-        const convPct = vCount > 0 ? ((bkgCount / vCount) * 100).toFixed(1) : (bkgCount > 0 ? '100.0' : '0.0');
-
-        const matchedProp = (properties || []).find((p: any) => (p.title || p.name) === propTitle);
-        const locality = matchedProp?.locality || propVisits[0]?.locality || 'Barasat, Kolkata';
-
-        return {
-          title: propTitle,
-          locality,
-          visits: vCount,
-          avgStars,
-          hotCount,
-          bookings: bkgCount,
-          convPct
-        };
-      }).filter(p => p.visits > 0 || p.bookings > 0);
-
-      // Funnel Steps
-      const funnelSteps = [
-        { label: '1. Site Visits Scheduled', count: totalVisitsCount, pct: 100, color: '#38bdf8', icon: '📅' },
-        { label: '2. OTP Check-in Verified', count: completedCount, pct: totalVisitsCount > 0 ? Math.min(100, Math.round((completedCount / totalVisitsCount) * 100)) : 0, color: '#0284c7', icon: '📍' },
-        { label: '3. Positive 4-5★ Feedback', count: Math.min(totalVisitsCount, totalInterestedCount), pct: totalVisitsCount > 0 ? Math.min(100, Math.round((Math.min(totalVisitsCount, totalInterestedCount) / totalVisitsCount) * 100)) : 0, color: '#fbbf24', icon: '⭐' },
-        { label: '4. Active Negotiations', count: Math.min(totalVisitsCount, negotiatingCount), pct: totalVisitsCount > 0 ? Math.min(100, Math.round((Math.min(totalVisitsCount, negotiatingCount) / totalVisitsCount) * 100)) : 0, color: '#f97316', icon: '🤝' },
-        { label: '5. Confirmed Unit Bookings', count: confirmedBookingsCount, pct: totalVisitsCount > 0 ? Math.min(100, Math.round((confirmedBookingsCount / totalVisitsCount) * 100)) : 0, color: '#22c55e', icon: '🏆' }
-      ];
-
-      return (
-        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '22px' }}>
-          
-          {/* HEADER & FILTERS */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '16px' }}>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <h3 style={{ fontSize: '1.25rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>
-                  📊 SITE VISIT CONVERSION ANALYTICS & EXECUTIVE PERFORMANCE
-                </h3>
-                <span style={{ background: 'rgba(34, 197, 94, 0.15)', color: '#4ade80', padding: '3px 10px', borderRadius: '20px', fontSize: '0.72rem', fontWeight: '800', border: '1px solid #22c55e' }}>
-                  ● LIVE REAL-TIME METRICS
-                </span>
-              </div>
-              <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8', margin: '4px 0 0 0' }}>
-                End-to-end site visit throughput, OTP check-in completion rates, buyer feedback intent, and closed booking ROI.
-              </p>
-            </div>
-
-            {/* CONTROLS */}
-            <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: isLight ? '#f8fafc' : '#0f172a', padding: '6px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                <Filter size={14} color="#38bdf8" />
-                <span style={{ fontSize: '0.75rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8' }}>Exec:</span>
-                <select 
-                  value={analyticsExecFilter} 
-                  onChange={(e) => setAnalyticsExecFilter(e.target.value)} 
-                  style={{ background: 'transparent', border: 'none', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.78rem', fontWeight: '800', outline: 'none', cursor: 'pointer' }}
-                >
-                  <option value="ALL">All Field Executives</option>
-                  {allExecNames.map((name, i) => (
-                    <option key={i} value={name}>{name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: isLight ? '#f8fafc' : '#0f172a', padding: '6px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                <Calendar size={14} color="#fbbf24" />
-                <span style={{ fontSize: '0.75rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8' }}>Period:</span>
-                <select 
-                  value={analyticsTimeFilter} 
-                  onChange={(e) => setAnalyticsTimeFilter(e.target.value)} 
-                  style={{ background: 'transparent', border: 'none', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.78rem', fontWeight: '800', outline: 'none', cursor: 'pointer' }}
-                >
-                  <option value="ALL">All Time</option>
-                  <option value="TODAY">Today's Visits</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* 5 DYNAMIC METRIC CARDS */}
-          <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(2, 1fr)' : windowWidth <= 1024 ? 'repeat(3, 1fr)' : 'repeat(5, 1fr)', gap: windowWidth <= 640 ? '10px' : '14px' }}>
-            
-            {/* CARD 1: TOTAL VISITS */}
-            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '16px', borderRadius: '12px', display: 'flex', flexDirection: 'column', gap: '8px', position: 'relative', overflow: 'hidden' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', textTransform: 'uppercase' }}>Total Site Visits</span>
-                <span style={{ fontSize: '1.2rem' }}>🚗</span>
-              </div>
-              <h3 style={{ fontSize: '1.6rem', color: '#38bdf8', fontWeight: '900', margin: 0 }}>
-                {totalVisitsCount} <span style={{ fontSize: '0.85rem', fontWeight: '700', color: isLight ? '#64748b' : '#94a3b8' }}>Visits</span>
-              </h3>
-              <div style={{ fontSize: '0.72rem', color: '#38bdf8', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span>● {unifiedVisits.length} total scheduled</span>
-              </div>
-            </div>
-
-            {/* CARD 2: OTP VERIFIED / COMPLETED */}
-            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '16px', borderRadius: '12px', display: 'flex', flexDirection: 'column', gap: '8px', position: 'relative', overflow: 'hidden' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', textTransform: 'uppercase' }}>OTP Verified Check-Ins</span>
-                <span style={{ fontSize: '1.2rem' }}>✅</span>
-              </div>
-              <h3 style={{ fontSize: '1.6rem', color: '#0284c7', fontWeight: '900', margin: 0 }}>
-                {completedCount} <span style={{ fontSize: '0.85rem', fontWeight: '700', color: isLight ? '#64748b' : '#94a3b8' }}>Done</span>
-              </h3>
-              <div style={{ fontSize: '0.72rem', color: '#0284c7', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span style={{ background: 'rgba(2, 132, 199, 0.15)', padding: '2px 6px', borderRadius: '4px' }}>{completedPercent}% Completion Rate</span>
-              </div>
-            </div>
-
-            {/* CARD 3: INTERESTED PROSPECTS */}
-            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '16px', borderRadius: '12px', display: 'flex', flexDirection: 'column', gap: '8px', position: 'relative', overflow: 'hidden' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', textTransform: 'uppercase' }}>Interested (Hot/Warm)</span>
-                <span style={{ fontSize: '1.2rem' }}>⭐</span>
-              </div>
-              <h3 style={{ fontSize: '1.6rem', color: '#fbbf24', fontWeight: '900', margin: 0 }}>
-                {totalInterestedCount} <span style={{ fontSize: '0.85rem', fontWeight: '700', color: isLight ? '#64748b' : '#94a3b8' }}>Leads</span>
-              </h3>
-              <div style={{ fontSize: '0.72rem', color: '#fbbf24', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span>⭐ {avgRatingVal}/5 Avg Customer Score</span>
-              </div>
-            </div>
-
-            {/* CARD 4: ACTIVE NEGOTIATIONS */}
-            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '16px', borderRadius: '12px', display: 'flex', flexDirection: 'column', gap: '8px', position: 'relative', overflow: 'hidden' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', textTransform: 'uppercase' }}>Active Negotiations</span>
-                <span style={{ fontSize: '1.2rem' }}>🤝</span>
-              </div>
-              <h3 style={{ fontSize: '1.6rem', color: '#f97316', fontWeight: '900', margin: 0 }}>
-                {negotiatingCount} <span style={{ fontSize: '0.85rem', fontWeight: '700', color: isLight ? '#64748b' : '#94a3b8' }}>Deals</span>
-              </h3>
-              <div style={{ fontSize: '0.72rem', color: '#f97316', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span>⚡ High Booking Probability</span>
-              </div>
-            </div>
-
-            {/* CARD 5: CONFIRMED BOOKINGS */}
-            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '16px', borderRadius: '12px', display: 'flex', flexDirection: 'column', gap: '8px', position: 'relative', overflow: 'hidden' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', textTransform: 'uppercase' }}>Confirmed Bookings</span>
-                <span style={{ fontSize: '1.2rem' }}>🏆</span>
-              </div>
-              <h3 style={{ fontSize: '1.6rem', color: '#22c55e', fontWeight: '900', margin: 0 }}>
-                {confirmedBookingsCount} <span style={{ fontSize: '0.85rem', fontWeight: '700', color: isLight ? '#64748b' : '#94a3b8' }}>({conversionRate}%)</span>
-              </h3>
-              <div style={{ fontSize: '0.72rem', color: '#22c55e', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span style={{ background: 'rgba(34, 197, 94, 0.15)', padding: '2px 6px', borderRadius: '4px' }}>
-                  ₹{(totalBrokerageVal / 100000).toFixed(2)}L Brokerage
-                </span>
-              </div>
-            </div>
-
-          </div>
-
-          {/* CONVERSION FUNNEL & SENTIMENT GRID */}
-          <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 1024 ? '1fr' : '1.3fr 1fr', gap: '16px' }}>
-            
-            {/* 1. END-TO-END CONVERSION FUNNEL */}
-            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <h4 style={{ fontSize: '0.95rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <TrendingUp size={16} color="#38bdf8" /> 5-STAGE SITE VISIT TO BOOKING CONVERSION FUNNEL
-                </h4>
-                <span style={{ fontSize: '0.75rem', color: '#4ade80', fontWeight: '800' }}>Overall Conversion: {conversionRate}%</span>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {funnelSteps.map((step, idx) => (
-                  <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', fontWeight: '800', color: isLight ? '#334155' : '#cbd5e1' }}>
-                      <span>{step.icon} {step.label}</span>
-                      <strong style={{ color: step.color }}>{step.count} ({step.pct}%)</strong>
-                    </div>
-                    <div style={{ width: '100%', height: '8px', background: isLight ? '#e2e8f0' : '#1e293b', borderRadius: '4px', overflow: 'hidden' }}>
-                      <div style={{ width: `${Math.min(100, Math.max(step.count > 0 ? 8 : 0, step.pct))}%`, height: '100%', background: step.color, borderRadius: '4px', transition: 'width 0.4s ease' }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* 2. CUSTOMER FEEDBACK SENTIMENT & BUYER INTENT DISTRIBUTION */}
-            <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <h4 style={{ fontSize: '0.95rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Star size={16} color="#fbbf24" /> POST-VISIT FEEDBACK SENTIMENT BREAKDOWN
-                </h4>
-                <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>{relevantFeedbacks.length} Audited Reviews</span>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                
-                <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #22c55e', borderRadius: '8px', padding: '12px', textAlign: 'center' }}>
-                  <div style={{ fontSize: '1.2rem', marginBottom: '2px' }}>🔥</div>
-                  <strong style={{ fontSize: '1.2rem', color: '#4ade80', display: 'block', fontWeight: '900' }}>{hotFeedbackCount}</strong>
-                  <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>HOT Booking Leads</span>
-                </div>
-
-                <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #eab308', borderRadius: '8px', padding: '12px', textAlign: 'center' }}>
-                  <div style={{ fontSize: '1.2rem', marginBottom: '2px' }}>⚡</div>
-                  <strong style={{ fontSize: '1.2rem', color: '#fbbf24', display: 'block', fontWeight: '900' }}>{warmFeedbackCount}</strong>
-                  <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>WARM / Comparing</span>
-                </div>
-
-                <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #38bdf8', borderRadius: '8px', padding: '12px', textAlign: 'center' }}>
-                  <div style={{ fontSize: '1.2rem', marginBottom: '2px' }}>❄️</div>
-                  <strong style={{ fontSize: '1.2rem', color: '#38bdf8', display: 'block', fontWeight: '900' }}>{coldDropCount}</strong>
-                  <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>COLD / Budget Gap</span>
-                </div>
-
-                <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #a855f7', borderRadius: '8px', padding: '12px', textAlign: 'center' }}>
-                  <div style={{ fontSize: '1.2rem', marginBottom: '2px' }}>⭐</div>
-                  <strong style={{ fontSize: '1.2rem', color: '#c084fc', display: 'block', fontWeight: '900' }}>{avgRatingVal} / 5.0</strong>
-                  <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>Average Rating</span>
-                </div>
-
-              </div>
-
-              <div style={{ borderTop: isLight ? '1px solid #e2e8f0' : '1px solid #334155', paddingTop: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>Need to log more customer reviews?</span>
-                <button 
-                  onClick={() => {
-                    if (handleOpenFeedbackModal) {
-                      handleOpenFeedbackModal();
-                    } else {
-                      setShowLogSalesFeedbackModal(true);
-                    }
-                  }}
-                  style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '4px 10px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: '800', cursor: 'pointer' }}
-                >
-                  ➕ Log Feedback
-                </button>
-              </div>
-            </div>
-
-          </div>
-
-          {/* 3. EXECUTIVE SITE VISIT CONVERSION LEADERBOARD */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h4 style={{ fontSize: '1rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Award size={18} color="#fbbf24" /> FIELD SALES EXECUTIVE CONVERSION LEADERBOARD
-              </h4>
-              <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8' }}>Ranked by Closed Bookings & Visit Throughput</span>
-            </div>
-
-            <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
-                <thead>
-                  <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
-                    <th style={{ padding: '10px' }}>Rank & Field Executive</th>
-                    <th style={{ padding: '10px', textAlign: 'center' }}>Visits Assigned</th>
-                    <th style={{ padding: '10px', textAlign: 'center' }}>OTP Check-In %</th>
-                    <th style={{ padding: '10px', textAlign: 'center' }}>Avg Rating</th>
-                    <th style={{ padding: '10px', textAlign: 'center' }}>Hot Leads</th>
-                    <th style={{ padding: '10px', textAlign: 'center' }}>Bookings Closed</th>
-                    <th style={{ padding: '10px', textAlign: 'center' }}>Conversion %</th>
-                    <th style={{ padding: '10px', textAlign: 'right' }}>Brokerage Locked</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {execLeaderboard.map((exec, idx) => {
-                    const completionRate = exec.visits > 0 ? Math.round((exec.completed / exec.visits) * 100) : 0;
-                    return (
-                      <tr key={idx} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                        <td style={{ padding: '10px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <span style={{ width: '22px', height: '22px', borderRadius: '50%', background: idx === 0 ? '#fbbf24' : idx === 1 ? '#94a3b8' : isLight ? '#e2e8f0' : '#334155', color: idx === 0 ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: '900', fontSize: '0.72rem' }}>
-                              {idx + 1}
-                            </span>
-                            <div>
-                              <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem' }}>{exec.name}</strong>
-                              {idx === 0 && <span style={{ marginLeft: '6px', fontSize: '0.7rem', color: '#fbbf24', fontWeight: '800' }}>👑 TOP PERFORMER</span>}
-                            </div>
-                          </div>
-                        </td>
-                        <td style={{ padding: '10px', textAlign: 'center', fontWeight: '800', color: '#38bdf8' }}>{exec.visits}</td>
-                        <td style={{ padding: '10px', textAlign: 'center' }}>
-                          <span style={{ background: completionRate >= 80 ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)', color: completionRate >= 80 ? '#4ade80' : '#fbbf24', padding: '2px 8px', borderRadius: '12px', fontWeight: '800', fontSize: '0.72rem' }}>
-                            {completionRate}% ({exec.completed}/{exec.visits})
-                          </span>
-                        </td>
-                        <td style={{ padding: '10px', textAlign: 'center', color: '#fbbf24', fontWeight: '800' }}>
-                          {exec.avgStars !== '-' ? `⭐ ${exec.avgStars}` : '-'}
-                        </td>
-                        <td style={{ padding: '10px', textAlign: 'center', color: '#4ade80', fontWeight: '800' }}>{exec.hotLeads}</td>
-                        <td style={{ padding: '10px', textAlign: 'center' }}>
-                          <strong style={{ color: '#22c55e', fontSize: '0.9rem' }}>{exec.bookings}</strong>
-                        </td>
-                        <td style={{ padding: '10px', textAlign: 'center' }}>
-                          <strong style={{ color: Number(exec.convPct) >= 10 ? '#4ade80' : isLight ? '#0f172a' : '#ffffff' }}>
-                            {exec.convPct}%
-                          </strong>
-                        </td>
-                        <td style={{ padding: '10px', textAlign: 'right', fontWeight: '900', color: '#4ade80' }}>
-                          ₹{(exec.brokerage / 100000).toFixed(2)}L
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* 4. PROJECT / PROPERTY VISIT CONVERSION MATRIX */}
-          {propertyStats.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <h4 style={{ fontSize: '1rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Building2 size={18} color="#38bdf8" /> PROJECT-WISE VISIT CONVERSION PERFORMANCE
-                </h4>
-                <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8' }}>Tracking {propertyStats.length} Active Visited Projects</span>
-              </div>
-
-              <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
-                  <thead>
-                    <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
-                      <th style={{ padding: '10px' }}>Project / Property Title</th>
-                      <th style={{ padding: '10px' }}>Locality</th>
-                      <th style={{ padding: '10px', textAlign: 'center' }}>Visits Conducted</th>
-                      <th style={{ padding: '10px', textAlign: 'center' }}>Avg Customer Rating</th>
-                      <th style={{ padding: '10px', textAlign: 'center' }}>Hot Leads</th>
-                      <th style={{ padding: '10px', textAlign: 'center' }}>Confirmed Bookings</th>
-                      <th style={{ padding: '10px', textAlign: 'center' }}>Conversion Win Rate</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {propertyStats.map((prop, idx) => (
-                      <tr key={idx} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                        <td style={{ padding: '10px', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>
-                          🏢 {prop.title}
-                        </td>
-                        <td style={{ padding: '10px', color: isLight ? '#64748b' : '#94a3b8' }}>
-                          📍 {prop.locality}
-                        </td>
-                        <td style={{ padding: '10px', textAlign: 'center', fontWeight: '800', color: '#38bdf8' }}>
-                          {prop.visits}
-                        </td>
-                        <td style={{ padding: '10px', textAlign: 'center', color: '#fbbf24', fontWeight: '800' }}>
-                          {prop.avgStars !== '-' ? `⭐ ${prop.avgStars}` : '-'}
-                        </td>
-                        <td style={{ padding: '10px', textAlign: 'center', color: '#4ade80', fontWeight: '800' }}>
-                          {prop.hotCount}
-                        </td>
-                        <td style={{ padding: '10px', textAlign: 'center' }}>
-                          <strong style={{ color: '#22c55e', fontSize: '0.9rem' }}>{prop.bookings}</strong>
-                        </td>
-                        <td style={{ padding: '10px', textAlign: 'center' }}>
-                          <span style={{ background: Number(prop.convPct) > 0 ? 'rgba(34, 197, 94, 0.15)' : 'rgba(148, 163, 184, 0.15)', color: Number(prop.convPct) > 0 ? '#4ade80' : '#94a3b8', padding: '2px 8px', borderRadius: '12px', fontWeight: '800', fontSize: '0.72rem' }}>
-                            {prop.convPct}%
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-        </div>
-      );
-    })()}
-
-    {/* SUB-TAB 6: OWNER LIVE ROUTE TRACKING */}
-    {activeVisitSubTab === 'visit_owner_tracking' && (
-      <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-          <div>
-            <h3 style={{ fontSize: '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>👑 OWNER LIVE ROUTE TRACKING & FIELD EXEC AUDIT MONITOR</h3>
-            <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>Real-time GPS route progress, delay detection, and route deviation monitoring</p>
-          </div>
-          <span style={{ background: 'rgba(34, 197, 94, 0.15)', color: '#4ade80', padding: '4px 12px', borderRadius: '20px', fontWeight: '900', fontSize: '0.78rem', border: '1px solid #22c55e' }}>
-            ● LIVE MONITORING ACTIVE ({effectiveVisitPlans.length} ACTIVE ROUTES)
-          </span>
-        </div>
-
-        <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-            <thead>
-              <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
-                <th style={{ padding: '12px' }}>Visit Plan ID</th>
-                <th style={{ padding: '12px' }}>Sales Executive</th>
-                <th style={{ padding: '12px' }}>Customer</th>
-                <th style={{ padding: '12px', textAlign: 'center' }}>Stops Progress</th>
-                <th style={{ padding: '12px' }}>Current Stop</th>
-                <th style={{ padding: '12px' }}>Next Stop</th>
-                <th style={{ padding: '12px' }}>Route Status</th>
-                <th style={{ padding: '12px', textAlign: 'center' }}>Live Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {effectiveVisitPlans.map((plan: any) => {
-                const completedStops = plan.stops.filter((s: any) => s.status === 'VISIT_COMPLETED').length;
-                const currentStop = plan.stops[plan.currentStopIndex] || plan.stops[0];
-                const nextStop = plan.stops[plan.currentStopIndex + 1] || null;
-
-                return (
-                  <tr key={plan.visitPlanId} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                    <td style={{ padding: '12px', fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900' }}>
-                      {plan.visitPlanId}
-                      <br /><span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>{plan.visitDate}</span>
-                    </td>
-                    <td style={{ padding: '12px', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '900' }}>
-                      {plan.assignedExecutive}
-                      <br /><span style={{ fontSize: '0.75rem', color: '#4ade80', fontFamily: 'monospace' }}>{plan.assignedExecutivePhone}</span>
-                    </td>
-                    <td style={{ padding: '12px' }}>
-                      <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{plan.customerName}</strong>
-                      <br /><span style={{ fontSize: '0.75rem', color: '#38bdf8', fontFamily: 'monospace' }}>{plan.customerNumber}</span>
-                    </td>
-                    <td style={{ padding: '12px', textAlign: 'center' }}>
-                      <span style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', color: '#38bdf8', padding: '4px 10px', borderRadius: '12px', fontWeight: '900', fontSize: '0.8rem' }}>
-                        {completedStops} / {plan.stops.length} Stops ({Math.round((completedStops / plan.stops.length) * 100)}%)
-                      </span>
-                    </td>
-                    <td style={{ padding: '12px', color: '#fbbf24', fontWeight: '800' }}>
-                      {currentStop?.propertyTitle || 'N/A'}
-                    </td>
-                    <td style={{ padding: '12px', color: isLight ? '#64748b' : '#94a3b8' }}>
-                      {nextStop?.propertyTitle || 'Drop Off'}
-                    </td>
-                    <td style={{ padding: '12px' }}>
-                      <span style={{ background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', padding: '3px 8px', borderRadius: '4px', fontWeight: '900', fontSize: '0.75rem' }}>
-                        {plan.delayStatus}
-                      </span>
-                    </td>
-                    <td style={{ padding: '12px', textAlign: 'center' }}>
-                      <button 
-                        onClick={() => setShowLiveRouteTrackingModal({ open: true, plan })} 
-                        style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.75rem' }}
-                      >
-                        👁️ Live Audit Track
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    )}
-
     {/* SUB-TAB 7: ADVISOR RATINGS & CUSTOMER FEEDBACK LINK GENERATOR */}
     {activeVisitSubTab === 'advisor_ratings' && (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -4690,12 +4310,28 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
       const todayStr = new Date().toISOString().split('T')[0];
       
       const filteredFollowups = localFollowupList.filter((item: any) => {
-        if (followupSearchQuery.trim()) {
-          const q = followupSearchQuery.toLowerCase().trim();
-          const matchCust = item.customerName?.toLowerCase().includes(q) || item.customerNumber?.toLowerCase().includes(q) || item.customerMobile?.toLowerCase().includes(q);
-          const matchProp = item.propertyTitle?.toLowerCase().includes(q) || item.visitScheduleId?.toLowerCase().includes(q) || item.costSheetId?.toLowerCase().includes(q);
-          const matchExec = item.assignedExecutive?.toLowerCase().includes(q);
-          if (!matchCust && !matchProp && !matchExec) return false;
+        const effectiveFolQ = (followupSearchQuery || searchQuery || '').trim().toLowerCase();
+        if (effectiveFolQ) {
+          const cleanQDigits = effectiveFolQ.replace(/\D/g, '');
+          const fields = [
+            item.id,
+            item.linkedVisitFollowupId,
+            item.customerName,
+            item.customerNumber,
+            item.customerMobile,
+            item.propertyTitle,
+            item.propertyCode,
+            item.visitScheduleId,
+            item.costSheetId,
+            Array.isArray(item.costSheetIds) ? item.costSheetIds.join(' ') : '',
+            item.assignedExecutive,
+            item.remarks,
+            item.notes,
+            item.status
+          ];
+          const textMatch = fields.some(val => String(val || '').toLowerCase().includes(effectiveFolQ));
+          const phoneMatch = cleanQDigits.length >= 6 && String(item.customerMobile || '').replace(/\D/g, '').includes(cleanQDigits);
+          if (!textMatch && !phoneMatch) return false;
         }
 
         if (followupStatusFilter !== 'ALL') {
@@ -4723,14 +4359,26 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
               <Search size={18} color={isLight ? '#64748b' : '#94a3b8'} />
               <input 
                 type="text" 
-                value={followupSearchQuery} 
-                onChange={(e) => setFollowupSearchQuery(e.target.value)} 
-                placeholder="Search follow-up by customer name, mobile, property title, or executive..."
+                value={followupSearchQuery || searchQuery} 
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFollowupSearchQuery(val);
+                  if (!val && searchQuery) setSearchQuery('');
+                }} 
+                placeholder="Search follow-up by ID, customer name, mobile, property title, or executive..."
                 style={{ width: '100%', background: 'transparent', border: 'none', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.88rem', fontWeight: '700', outline: 'none' }}
               />
-              {followupSearchQuery && (
-                <button onClick={() => setFollowupSearchQuery('')} style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer' }}>
-                  <X size={16} />
+              {(followupSearchQuery || searchQuery) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFollowupSearchQuery('');
+                    if (searchQuery) setSearchQuery('');
+                  }}
+                  style={{ background: 'rgba(239,68,68,0.14)', border: '1px solid #ef4444', borderRadius: '6px', color: '#ef4444', cursor: 'pointer', padding: '3px 8px', fontSize: '0.72rem', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}
+                  title="Clear follow-up filter"
+                >
+                  <X size={13} /> Clear
                 </button>
               )}
             </div>
@@ -4958,7 +4606,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                                       const recoveredStops = resolveFollowupStops(item);
                                       const planMatch = (visitPlans || []).find((p: any) => matchesVisit(p));
                                       const firstStop = recoveredStops[0] || {};
-                                      const restoredId = vId || planMatch?.visitScheduleId || planMatch?.visitPlanId || `SRM-VS-2026-${String(Date.now()).slice(-6)}`;
+                                      const restoredId = vId || planMatch?.visitScheduleId || planMatch?.visitPlanId || generateUniqueVisitId();
                                       nextVisits.unshift({
                                         ...(planMatch || {}),
                                         id: restoredId,
@@ -5190,13 +4838,22 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                       if (!newFollowupForm.customerName || !newFollowupForm.customerMobile) {
                         return alert('Please enter Customer Name & Mobile Number!');
                       }
+                      const resolvedCustNo = resolveCustomerNumberForFollowup(newFollowupForm.customerMobile);
+                      const cleanNewMob = String(newFollowupForm.customerMobile || '').replace(/\D/g, '');
+                      const existingActive = localFollowupList.find((f: any) => {
+                        if (!f || String(f.status || '').toUpperCase() === 'COMPLETED') return false;
+                        const fCust = String(f.customerNumber || '').trim().toLowerCase();
+                        const fMob = String(f.customerMobile || '').replace(/\D/g, '');
+                        return (resolvedCustNo && fCust === resolvedCustNo.toLowerCase()) || (cleanNewMob.length >= 7 && fMob === cleanNewMob);
+                      });
                       const newItem = {
-                        id: `FOL-2026-${String(Math.floor(100 + Math.random() * 900))}`,
+                        ...(existingActive || {}),
+                        id: existingActive?.id || generateUniqueVisitFollowupId(),
                         customerName: newFollowupForm.customerName,
-                        customerNumber: `SRM-CUS-2026-${Math.floor(100 + Math.random() * 900)}`,
+                        customerNumber: resolvedCustNo,
                         customerMobile: newFollowupForm.customerMobile,
-                        propertyTitle: newFollowupForm.propertyTitle || 'General Site Visit',
-                        visitScheduleId: newFollowupForm.visitScheduleId || '',
+                        propertyTitle: newFollowupForm.propertyTitle || existingActive?.propertyTitle || 'General Site Visit',
+                        visitScheduleId: newFollowupForm.visitScheduleId || existingActive?.visitScheduleId || '',
                         assignedExecutive: newFollowupForm.assignedExecutive || 'Unassigned',
                         followupDate: newFollowupForm.followupDate || todayStr,
                         followupTime: newFollowupForm.followupTime || '05:00 PM',
@@ -5204,7 +4861,9 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                         status: newFollowupForm.followupDate === todayStr ? 'DUE_TODAY' : 'SCHEDULED',
                         notes: newFollowupForm.notes || 'Call customer regarding site visit follow-up'
                       };
-                      const updated = [newItem, ...localFollowupList];
+                      const updated = existingActive
+                        ? localFollowupList.map((f: any) => f.id === existingActive.id ? newItem : f)
+                        : [newItem, ...localFollowupList];
                       saveFollowupsToStorage(updated);
                       setShowAddFollowupModal(false);
                       setNewFollowupForm({
@@ -5756,10 +5415,20 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                     customerMobile: custMobile,
                     propertyTitle: propTitle
                   });
+                  const resolvedCustNo = resolveCustomerNumberForFollowup(custMobile, v.customerNumber || v.customerId);
+                  const targetMobile = (custMobile || '').replace(/\D/g, '');
+                  const existingActiveVisitFol = localFollowupList.find((f: any) => {
+                    if (!f || String(f.status || '').toUpperCase() === 'COMPLETED') return false;
+                    if (String(f.visitScheduleId || '') === 'N/A (Cost Sheet)') return false;
+                    const fCust = String(f.customerNumber || '').trim().toLowerCase();
+                    const fMob = String(f.customerMobile || '').replace(/\D/g, '');
+                    return (resolvedCustNo && fCust === resolvedCustNo.toLowerCase()) || (targetMobile.length >= 7 && fMob === targetMobile);
+                  });
                   const newItem = {
-                    id: `FOL-2026-${String(Math.floor(100 + Math.random() * 900))}`,
+                    ...(existingActiveVisitFol || {}),
+                    id: existingActiveVisitFol?.id || generateUniqueVisitFollowupId(),
                     customerName: custName,
-                    customerNumber: v.customerNumber || `SRM-CUS-2026-${Math.floor(100 + Math.random() * 900)}`,
+                    customerNumber: resolvedCustNo,
                     customerMobile: custMobile,
                     propertyTitle: propTitle,
                     propertyCode: v.propertyCode || resolvedStopsForNewFollowup[0]?.propertyCode || '',
@@ -5775,19 +5444,15 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                   };
                   // Mark visit in MongoDB-synced scheduledVisits & visitPlans as sent_to_followup
                   const targetVisitId = String(v.visitId || v.visitScheduleId || v.costSheetId || visitId || '');
-                  const targetCustNo = String(v.customerNumber || v.customerId || '');
-                  const targetMobile = (custMobile || '').replace(/\D/g, '');
+                  const targetCustNo = String(resolvedCustNo || '');
 
                   const matchesTargetVisit = (row: any) => {
                     const rowId = String(row.visitId || row.visitScheduleId || row.visitPlanId || row.id || '');
                     const rowMob = String(row.mobile || row.customerMobile || '').replace(/\D/g, '');
                     const rowCust = String(row.customerNumber || row.customerId || '');
-                    return Boolean(
-                      (targetVisitId && rowId && (rowId === targetVisitId || rowId.includes(targetVisitId) || targetVisitId.includes(rowId))) ||
-                      (targetVisitId && row.costSheetId && row.costSheetId === targetVisitId) ||
-                      (targetCustNo && rowCust && rowCust === targetCustNo) ||
-                      (targetMobile && targetMobile.length >= 7 && rowMob && rowMob === targetMobile)
-                    );
+                    const sameCust = (targetCustNo && rowCust && rowCust === targetCustNo) || (targetMobile.length >= 7 && rowMob && rowMob === targetMobile);
+                    if (targetVisitId && rowId && rowId === targetVisitId) return true;
+                    return Boolean(sameCust && targetVisitId && row.costSheetId && row.costSheetId === targetVisitId);
                   };
 
                   const nextVisits = (scheduledVisits || []).map((sv: any) =>
@@ -5800,7 +5465,9 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                     ));
                   }
 
-                  const updated = [newItem, ...localFollowupList];
+                  const updated = existingActiveVisitFol
+                    ? localFollowupList.map((f: any) => f.id === existingActiveVisitFol.id ? newItem : f)
+                    : [newItem, ...localFollowupList];
                   saveFollowupsToStorage(updated, { site_visits: nextVisits });
 
                   setShowSendToFollowupModal(null);

@@ -61,7 +61,7 @@ export const resolveLeadDispositionUpdate = (
     nextFollowupStr = `${cleanDate}T${cleanTime}`;
   }
 
-  const isPendingCall = ['PENDING_CALL', 'NO_RESPONSE', 'CALL_BACK_LATER'].includes(disp);
+  const isPendingCall = disp === 'PENDING_CALL';
 
   return {
     lead_status: disp,
@@ -79,6 +79,7 @@ export const matchesLeadInboxTab = (l: any, tabId: string, todayStr: string = ge
   if (!l) return false;
   const st = normalizeLeadDispCode(l.lead_status);
   const disp = normalizeLeadDispCode(l.call_disposition);
+  const effectiveDisp = disp || st;
   const nf = String(l.next_followup || '').trim();
   const isClosed = ['NOT_INTERESTED', 'LOST', 'CANCELLED', 'CONVERTED'].includes(st);
   const isToday = Boolean(nf && nf.startsWith(todayStr) && !isClosed);
@@ -90,6 +91,15 @@ export const matchesLeadInboxTab = (l: any, tabId: string, todayStr: string = ge
       return !l.assigned_employee_id || l.assigned_employee_id === 'Unassigned';
     case 'my_leads':
       return l.assigned_employee_id === 'USR-01' || Boolean(l.assigned_employee_name?.includes('Avishek'));
+    case 'created_today': {
+      if (l.is_new_today || st === 'NEW_LEAD' || st === 'NEW' || st === 'FRESH') return true;
+      const rawCreated = l.created_at || l.createdAt || l.created_date || l.date;
+      if (!rawCreated) return false;
+      const s = String(rawCreated);
+      if (s.includes(todayStr)) return true;
+      const d = new Date(rawCreated);
+      return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === todayStr;
+    }
     case 'today_followups':
       return isToday;
     case 'overdue_followups':
@@ -99,15 +109,15 @@ export const matchesLeadInboxTab = (l: any, tabId: string, todayStr: string = ge
     case 'interested':
       return ['INTERESTED', 'CONNECTED_INTERESTED'].includes(st) || ['INTERESTED', 'CONNECTED_INTERESTED'].includes(disp);
     case 'not_interested':
-      return st === 'NOT_INTERESTED' || disp === 'NOT_INTERESTED';
+      return effectiveDisp === 'NOT_INTERESTED';
     case 'no_response':
-      return st === 'NO_RESPONSE' || disp === 'NO_RESPONSE';
+      return effectiveDisp === 'NO_RESPONSE';
     case 'call_back_later':
-      return st === 'CALL_BACK_LATER' || disp === 'CALL_BACK_LATER';
-    case 'matching':
-      return ['MATCHING_PENDING', 'MATCHING_DONE'].includes(st);
+      return effectiveDisp === 'CALL_BACK_LATER';
+
+
     case 'pending_call':
-      return (l.is_pending_call === true && !['MATCHING_PENDING', 'MATCHING_DONE', 'CONVERTED', 'LOST', 'CANCELLED'].includes(st)) || st === 'PENDING_CALL' || disp === 'PENDING_CALL';
+      return effectiveDisp === 'PENDING_CALL';
     case 'visit':
       return ['VISIT_PLANNED', 'VISIT_COMPLETED'].includes(st);
     case 'converted':
@@ -216,8 +226,29 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
 
   // LEADS ACTIVE IN LEAD MANAGEMENT VAULT (EXCLUDES LEADS THAT FILLED ALL 9 STEPS & SENT TO MATCHING MANAGEMENT)
   const activeVaultLeadsList = React.useMemo<any[]>(() => {
-    return uniqueLeadsList.filter((l: any) => !(l.last_completed_step >= 9 || l.lead_status === 'MATCHING_PENDING' || l.lead_status === 'MATCHING_DONE'));
-  }, [uniqueLeadsList]);
+    const custNumbers = new Set<string>();
+    const custMobiles = new Set<string>();
+    (customers || []).forEach((c: any) => {
+      if (!c) return;
+      const cn = String(c.customer_number || '').trim().toLowerCase();
+      const cm = String(c.mobile || c.phone || '').replace(/\D/g, '');
+      if (cn) custNumbers.add(cn);
+      if (cm.length >= 10) custMobiles.add(cm.slice(-10));
+    });
+
+    return uniqueLeadsList.filter((l: any) => {
+      const st = String(l.lead_status || '').toUpperCase();
+      if (st === 'MATCHING_DONE') return false;
+      if (st === 'MATCHING_PENDING' && l.matching_id) {
+        const lCn = String(l.customer_number || '').trim().toLowerCase();
+        const lMob = String(l.mobile || l.phone || '').replace(/\D/g, '');
+        const lMob10 = lMob.length >= 10 ? lMob.slice(-10) : lMob;
+        const hasCustomer = (lCn && custNumbers.has(lCn)) || (lMob10.length >= 7 && custMobiles.has(lMob10));
+        if (hasCustomer) return false;
+      }
+      return true;
+    });
+  }, [uniqueLeadsList, customers]);
 
   // DYNAMIC LEAD SOURCE PERFORMANCE & CONVERSION ANALYTICS (LIVE FROM LEADS, CUSTOMERS, VISITS & BOOKINGS)
   const leadSourceAnalytics = React.useMemo(() => {
@@ -491,9 +522,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
     };
 
     const updatedNoteText = callLogModal.remarks?.trim()
-      ? (targetLead.notes && !String(targetLead.notes).includes(callLogModal.remarks.trim())
-          ? `${targetLead.notes} | ${callLogModal.remarks.trim()}`
-          : (targetLead.notes || callLogModal.remarks.trim()))
+      ? callLogModal.remarks.trim()
       : targetLead.notes;
 
     const targetId = targetLead.id;
@@ -594,13 +623,14 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
           <div style={{ display: 'flex', gap: windowWidth <= 640 ? '4px' : '6px', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '10px', overflowX: 'auto', flexWrap: 'nowrap', WebkitOverflowScrolling: 'touch', msOverflowStyle: 'none', scrollbarWidth: 'thin', maxWidth: '100%' }}>
             {[
               { id: 'all', label: 'All Leads', count: activeVaultLeadsList.length, color: '#38bdf8' },
+              { id: 'created_today', label: '🆕 Fresh Today', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'created_today', localTodayStr)).length, color: '#fbbf24', badgeBg: '#d97706' },
               { id: 'today_followups', label: "Today's Follow-ups", count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'today_followups', localTodayStr)).length, color: '#fbbf24', badgeBg: '#eab308' },
               { id: 'overdue_followups', label: 'Overdue Follow-ups', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'overdue_followups', localTodayStr)).length, color: '#ef4444', badgeBg: '#ef4444' },
-              { id: 'interested', label: 'Interested Leads', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'interested', localTodayStr)).length, color: '#4ade80' },
+
               { id: 'not_interested', label: '❌ Not Interested', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'not_interested', localTodayStr)).length, color: '#ef4444', badgeBg: '#ef4444' },
               { id: 'no_response', label: '📵 No Response', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'no_response', localTodayStr)).length, color: '#eab308', badgeBg: '#eab308' },
               { id: 'call_back_later', label: '⏳ Call Back Later', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'call_back_later', localTodayStr)).length, color: '#38bdf8', badgeBg: '#0284c7' },
-              { id: 'matching', label: 'Matching Pending', count: uniqueLeadsList.filter(l => matchesLeadInboxTab(l, 'matching', localTodayStr)).length, color: '#c084fc' },
+
               { id: 'pending_call', label: '📞 Pending Call', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'pending_call', localTodayStr)).length, color: '#e056fd', badgeBg: '#a855f7' }
             ].map(tab => (
               <button
@@ -680,7 +710,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
           <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: windowWidth <= 640 ? '12px' : '16px', padding: windowWidth <= 640 ? '12px' : '20px', display: 'flex', flexDirection: 'column', gap: windowWidth <= 640 ? '10px' : '14px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', flexDirection: windowWidth <= 640 ? 'column' : 'row', gap: windowWidth <= 640 ? '4px' : '0' }}>
               <h3 style={{ fontSize: windowWidth <= 640 ? '0.9rem' : '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>
-                📋 Central Lead Master Vault ({(leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList).filter(l => matchesLeadInboxTab(l, leadInboxTab, localTodayStr)).filter(l => leadSourceFilter === 'ALL' || l.source === leadSourceFilter).filter(l => leadPriorityFilter === 'ALL' || l.priority === leadPriorityFilter).filter(l => matchesSearchQuery(l, searchQuery)).length} Leads)
+                📋 Central Lead Master Vault ({(leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList).filter(l => matchesLeadInboxTab(l, leadInboxTab, localTodayStr)).filter(l => leadSourceFilter === 'ALL' || l.source === leadSourceFilter).filter(l => leadPriorityFilter === 'ALL' || (leadPriorityFilter === 'HOT' ? (l.priority === 'HOT' || Number(l.lead_score || l.score || 0) >= 80) : l.priority === leadPriorityFilter)).filter(l => matchesSearchQuery(l, searchQuery)).length} Leads)
               </h3>
 
               <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8' }}>
@@ -708,7 +738,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                   {(leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList)
                     .filter(l => matchesLeadInboxTab(l, leadInboxTab, localTodayStr))
                     .filter(l => leadSourceFilter === 'ALL' || l.source === leadSourceFilter)
-                    .filter(l => leadPriorityFilter === 'ALL' || l.priority === leadPriorityFilter)
+                    .filter(l => leadPriorityFilter === 'ALL' || (leadPriorityFilter === 'HOT' ? (l.priority === 'HOT' || Number(l.lead_score || l.score || 0) >= 80) : l.priority === leadPriorityFilter))
                     .filter(l => matchesSearchQuery(l, searchQuery))
                     .map((lead) => {
                       const matchedCust = customers.find(c => 
@@ -758,11 +788,18 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                             ) : (
                               <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontFamily: 'monospace' }}>N/A</span>
                             )}
-                            {(lead.notes || matchedCust?.notes) && (
-                              <div style={{ marginTop: '4px', background: isLight ? '#fefce8' : 'rgba(251, 191, 36, 0.12)', border: isLight ? '1px solid #fef08a' : '1px solid rgba(251, 191, 36, 0.3)', borderRadius: '4px', padding: '3px 6px', fontSize: '0.72rem', color: isLight ? '#b45309' : '#fbbf24', fontWeight: '700', maxWidth: '280px', wordBreak: 'break-word' }} title={lead.notes || matchedCust?.notes}>
-                                📝 Notes: {lead.notes || matchedCust?.notes}
-                              </div>
-                            )}
+                            {(() => {
+                              const rawNotes = lead.notes || matchedCust?.notes;
+                              if (!rawNotes) return null;
+                              const parts = String(rawNotes).split('|').map((s: string) => s.trim()).filter(Boolean);
+                              const latestNote = parts.length > 0 ? parts[parts.length - 1] : String(rawNotes).trim();
+                              if (!latestNote) return null;
+                              return (
+                                <div style={{ marginTop: '4px', background: isLight ? '#fefce8' : 'rgba(251, 191, 36, 0.12)', border: isLight ? '1px solid #fef08a' : '1px solid rgba(251, 191, 36, 0.3)', borderRadius: '4px', padding: '3px 6px', fontSize: '0.72rem', color: isLight ? '#b45309' : '#fbbf24', fontWeight: '700', maxWidth: '280px', wordBreak: 'break-word' }} title={String(rawNotes)}>
+                                  📝 Notes: {latestNote}
+                                </div>
+                              );
+                            })()}
                           </td>
 
                           <td style={{ padding: '12px' }}>
@@ -1542,6 +1579,81 @@ export const useLeadManagement = (deps: UseLeadManagementDeps) => {
   });
   const [duplicateAlert, setDuplicateAlert] = useState<any>(null);
 
+  const liveStep2Duplicate = React.useMemo(() => {
+    const normalize10 = (v: any): string => {
+      const digits = String(v || '').replace(/[^0-9]/g, '');
+      if (digits.length < 7) return '';
+      return digits.length >= 10 ? digits.slice(-10) : digits;
+    };
+
+    const enteredNumbers = [
+      normalize10(newCustomerForm?.mobile),
+      normalize10(newCustomerForm?.phone),
+      normalize10(newCustomerForm?.alternate_mobile),
+      normalize10(newCustomerForm?.phone_alt),
+      normalize10(newCustomerForm?.whatsapp)
+    ].filter(Boolean);
+
+    if (enteredNumbers.length === 0) return null;
+
+    const extractNums = (rec: any): string[] =>
+      [rec?.mobile, rec?.phone, rec?.alternate_mobile, rec?.phone_alt, rec?.whatsapp]
+        .map(normalize10)
+        .filter(Boolean);
+
+    const matchedLead = (leadsList || []).find((l: any) => {
+      if (!l) return false;
+      if (activeEditingLeadId && (l.id === activeEditingLeadId || l.lead_number === activeEditingLeadId)) {
+        return false;
+      }
+      const nums = extractNums(l);
+      return enteredNumbers.some(n => nums.includes(n));
+    });
+
+    if (matchedLead) {
+      return {
+        source: 'Lead',
+        name: matchedLead.customer_name || matchedLead.name || 'Existing Lead',
+        customer_number: matchedLead.customer_number || matchedLead.customer_id || 'N/A',
+        lead_number: matchedLead.lead_number || matchedLead.id || 'N/A',
+        mobile: matchedLead.mobile || matchedLead.phone || '',
+        status: normalizeLeadDispCode(matchedLead.call_disposition || matchedLead.lead_status || matchedLead.status) || 'ACTIVE'
+      };
+    }
+
+    const matchedCustomer = (customers || []).find((c: any) => {
+      if (!c) return false;
+      if (activeEditingLeadId && newCustomerForm?.customer_number && c.customer_number === newCustomerForm.customer_number) {
+        return false;
+      }
+      const nums = extractNums(c);
+      return enteredNumbers.some(n => nums.includes(n));
+    });
+
+    if (matchedCustomer) {
+      return {
+        source: 'Customer',
+        name: matchedCustomer.name || matchedCustomer.customer_name || 'Existing Customer',
+        customer_number: matchedCustomer.customer_number || matchedCustomer.id || 'N/A',
+        lead_number: 'N/A',
+        mobile: matchedCustomer.mobile || matchedCustomer.phone || '',
+        status: matchedCustomer.status || 'ACTIVE'
+      };
+    }
+
+    return null;
+  }, [
+    newCustomerForm?.mobile,
+    newCustomerForm?.phone,
+    newCustomerForm?.alternate_mobile,
+    newCustomerForm?.phone_alt,
+    newCustomerForm?.whatsapp,
+    newCustomerForm?.customer_number,
+    leadsList,
+    customers,
+    activeEditingLeadId
+  ]);
+
   const [followupDate, setFollowupDate] = useState<string>(() => new Date(Date.now() + 24 * 3600000).toISOString().split('T')[0]);
   const [followupTime, setFollowupTime] = useState<string>('11:00');
   const [followupRemarks, setFollowupRemarks] = useState<string>('');
@@ -1620,16 +1732,58 @@ export const useLeadManagement = (deps: UseLeadManagementDeps) => {
 
   const handleSaveQualificationDraft = async (overrideDisposition?: any) => {
     const targetMobile = (newCustomerForm.mobile || newCustomerForm.phone || newLeadForm.mobile || '').replace(/[^0-9]/g, '');
+    const targetMob10 = targetMobile.length >= 10 ? targetMobile.slice(-10) : targetMobile;
     const targetCustCode = newCustomerForm.customer_number;
     const custName = newCustomerForm.name || newLeadForm.customer_name || 'Inbound Prospect Draft';
     const cleanName = custName.trim().toLowerCase();
 
-    const existingLead = leadsList.find(l =>
-      (activeEditingLeadId && (l.id === activeEditingLeadId || l.lead_number === activeEditingLeadId)) ||
-      (targetCustCode && (l.customer_number === targetCustCode || l.customer_id === targetCustCode)) ||
-      (targetMobile && targetMobile.length >= 4 && ((l.mobile && l.mobile.replace(/[^0-9]/g, '').includes(targetMobile)) || (l.phone && l.phone.replace(/[^0-9]/g, '').includes(targetMobile)))) ||
-      (cleanName && cleanName.length >= 3 && cleanName !== 'inbound prospect draft' && (l.customer_name || l.name || '').trim().toLowerCase() === cleanName)
-    );
+    const getLeadLocationLabel = (leadObj: any) => {
+      const st = String(leadObj?.lead_status || '').toUpperCase();
+      const d = normalizeLeadDispCode(leadObj?.call_disposition || leadObj?.lead_status);
+      if ((st === 'MATCHING_PENDING' || st === 'MATCHING_DONE') && leadObj?.matching_id) return 'Matching Management (Qualified Handoff)';
+      if (d === 'NOT_INTERESTED') return 'Lead Management → Not Interested';
+      if (d === 'NO_RESPONSE') return 'Lead Management → No Response';
+      if (d === 'CALL_BACK_LATER') return 'Lead Management → Call Back Later';
+      if (d === 'PENDING_CALL') return 'Lead Management → Pending Call';
+      return 'Lead Management → All Leads';
+    };
+
+    const duplicateInLeads = !activeEditingLeadId ? leadsList.find(l => {
+      const lMob = String(l.mobile || l.phone || '').replace(/[^0-9]/g, '');
+      const lMob10 = lMob.length >= 10 ? lMob.slice(-10) : lMob;
+      const lName = (l.customer_name || l.name || '').trim().toLowerCase();
+      if (targetMob10 && targetMob10.length >= 7 && lMob10 && lMob10 === targetMob10) return true;
+      if (cleanName && cleanName.length >= 3 && cleanName !== 'inbound prospect draft' && lName && lName === cleanName) return true;
+      return false;
+    }) : null;
+
+    if (duplicateInLeads) {
+      const dupDisp = normalizeLeadDispCode(duplicateInLeads.call_disposition || duplicateInLeads.lead_status) || 'ACTIVE';
+      const savedLoc = getLeadLocationLabel(duplicateInLeads);
+      alert(
+        `⚠️ LEAD ALREADY EXISTS — DUPLICATE NOT SAVED!\n\n` +
+        `This customer is already saved in the system:\n` +
+        `• Lead ID: ${duplicateInLeads.lead_number || duplicateInLeads.id || 'N/A'}\n` +
+        `• Customer ID: ${duplicateInLeads.customer_number || 'N/A'}\n` +
+        `• Customer Name: ${duplicateInLeads.customer_name || duplicateInLeads.name || custName}\n` +
+        `• Mobile: ${duplicateInLeads.mobile || duplicateInLeads.phone || targetMobile || 'N/A'}\n` +
+        `• Current Status: ${dupDisp}\n` +
+        `• Saved Location: ${savedLoc}\n\n` +
+        `No duplicate entry was stored. Please update the existing record in ${savedLoc}.`
+      );
+      return;
+    }
+
+    const existingLead = leadsList.find(l => {
+      const lMob = String(l.mobile || l.phone || '').replace(/[^0-9]/g, '');
+      const lMob10 = lMob.length >= 10 ? lMob.slice(-10) : lMob;
+      return (
+        (activeEditingLeadId && (l.id === activeEditingLeadId || l.lead_number === activeEditingLeadId)) ||
+        (targetCustCode && (l.customer_number === targetCustCode || l.customer_id === targetCustCode)) ||
+        (targetMob10 && targetMob10.length >= 7 && lMob10 && lMob10 === targetMob10) ||
+        (cleanName && cleanName.length >= 3 && cleanName !== 'inbound prospect draft' && (l.customer_name || l.name || '').trim().toLowerCase() === cleanName)
+      );
+    });
 
     const existingCustomer = customers.find(c =>
       (targetCustCode && c.customer_number === targetCustCode) ||
@@ -1648,8 +1802,8 @@ export const useLeadManagement = (deps: UseLeadManagementDeps) => {
         const maxSeq = (leadsList || []).reduce((max: number, l: any) => {
           const m = String(l?.lead_number || '').match(/(\d+)$/);
           const n = m ? parseInt(m[1], 10) : 0;
-          return n > max ? n : max;
-        }, 100);
+          return (n > max && n < 100000) ? n : max;
+        }, 0);
         leadNum = `SRM-LEAD-${new Date().getFullYear()}-${String(maxSeq + 1).padStart(6, '0')}`;
       }
     }
@@ -1677,9 +1831,7 @@ export const useLeadManagement = (deps: UseLeadManagementDeps) => {
     );
 
     const mergedNotes = followupRemarks?.trim()
-      ? (newCustomerForm.notes && !String(newCustomerForm.notes).includes(followupRemarks.trim())
-          ? `${newCustomerForm.notes} | ${followupRemarks.trim()}`
-          : (newCustomerForm.notes || followupRemarks.trim()))
+      ? followupRemarks.trim()
       : (newCustomerForm.notes || existingLead?.notes || '');
 
     const draftLeadObj = {
@@ -1818,7 +1970,8 @@ export const useLeadManagement = (deps: UseLeadManagementDeps) => {
       await syncAllToMongoDB({ leads: [draftLeadObj] });
     }
 
-    alert(`💾 LEAD SAVED SUCCESSFULLY!\n\n• Lead ID: ${leadNum}\n• Customer ID: ${finalCustomerCode}\n• Customer Name: ${custName}\n• Progress Saved: Step ${leadIntakeStep} of 9\n• Disposition / Status: ${resolvedDisp.call_disposition}${resolvedDisp.next_followup ? `\n• Next Follow-Up: ${resolvedDisp.next_followup}` : ''}\n\nYour progress has been permanently saved to the Central Lead Vault!`);
+    const savedLocationLabel = getLeadLocationLabel(draftLeadObj);
+    alert(`💾 LEAD SAVED SUCCESSFULLY!\n\n• Lead ID: ${leadNum}\n• Customer ID: ${finalCustomerCode}\n• Customer Name: ${custName}\n• Progress Saved: Step ${leadIntakeStep} of 9\n• Disposition / Status: ${resolvedDisp.call_disposition}${resolvedDisp.next_followup ? `\n• Next Follow-Up: ${resolvedDisp.next_followup}` : ''}\n• Saved Location: ${savedLocationLabel}\n\nYour progress has been permanently saved to ${savedLocationLabel}!`);
 
     setShowLeadModal(false);
     setShowAddCustomerModal(false);
@@ -1908,7 +2061,7 @@ export const useLeadManagement = (deps: UseLeadManagementDeps) => {
       if (/^\d{4}-\d{2}-\d{2}/.test(nf)) setFollowupDate(nf.slice(0, 10));
       if (nf.includes('T') && nf.split('T')[1]) setFollowupTime(nf.split('T')[1].slice(0, 5));
     }
-    if (lead.followup_remarks) setFollowupRemarks(lead.followup_remarks);
+    setFollowupRemarks(lead.followup_remarks || '');
 
     const stepToOpen = lead.last_completed_step || 2;
     setLeadIntakeStep(stepToOpen);
@@ -1993,6 +2146,7 @@ export const useLeadManagement = (deps: UseLeadManagementDeps) => {
     setNewLeadForm,
     duplicateAlert,
     setDuplicateAlert,
+    liveStep2Duplicate,
     followupDate,
     setFollowupDate,
     followupTime,
@@ -2039,6 +2193,7 @@ export interface LeadIntakeModalsProps {
   formatBudgetSummaryText: (minVal: any, maxVal: any, minUnit?: string, maxUnit?: string, separator?: string) => string;
   normalizeBudgetUnit: (unit?: string, fallback?: 'Lakhs (L)' | 'Crore (Cr)') => 'Lakhs (L)' | 'Crore (Cr)';
   dynamicSalesExecutives: any[];
+  liveStep2Duplicate?: any;
 }
 
 export const LeadIntakeModals: React.FC<LeadIntakeModalsProps> = ({
@@ -2072,7 +2227,8 @@ export const LeadIntakeModals: React.FC<LeadIntakeModalsProps> = ({
   LocationAutocompleteInput,
   formatBudgetSummaryText,
   normalizeBudgetUnit,
-  dynamicSalesExecutives
+  dynamicSalesExecutives,
+  liveStep2Duplicate
 }) => {
   return (
     <>
@@ -2390,9 +2546,59 @@ export const LeadIntakeModals: React.FC<LeadIntakeModalsProps> = ({
               {/* STEP 2: CUSTOMER IDENTITY, CONTACT & ENGAGEMENT STATUS */}
               {leadIntakeStep === 2 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                  <h4 style={{ color: '#38bdf8', fontWeight: '900', fontSize: '0.92rem', margin: 0, paddingBottom: '2px' }}>
-                    Step 2: Customer Identity, Contact & Engagement Status
-                  </h4>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', paddingBottom: '2px' }}>
+                    <h4 style={{ color: '#38bdf8', fontWeight: '900', fontSize: '0.92rem', margin: 0 }}>
+                      Step 2: Customer Identity, Contact & Engagement Status
+                    </h4>
+                    {liveStep2Duplicate && (
+                      <span
+                        style={{
+                          background: 'rgba(239, 68, 68, 0.16)',
+                          color: '#f87171',
+                          border: '1px solid rgba(239, 68, 68, 0.55)',
+                          padding: '4px 10px',
+                          borderRadius: '999px',
+                          fontSize: '0.74rem',
+                          fontWeight: '900',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px'
+                        }}
+                      >
+                        ⚠️ Duplicate Customer
+                        {liveStep2Duplicate.customer_number || liveStep2Duplicate.name
+                          ? ` (${[liveStep2Duplicate.customer_number, liveStep2Duplicate.name].filter(Boolean).join(' • ')})`
+                          : ''}
+                      </span>
+                    )}
+                  </div>
+
+                  {liveStep2Duplicate && (
+                    <div
+                      style={{
+                        background: isLight ? '#fef2f2' : 'rgba(239, 68, 68, 0.12)',
+                        border: '1px solid rgba(239, 68, 68, 0.45)',
+                        borderRadius: '10px',
+                        padding: '10px 14px',
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        fontSize: '0.76rem'
+                      }}
+                    >
+                      <div style={{ fontWeight: '900', color: isLight ? '#b91c1c' : '#fca5a5' }}>
+                        ⚠️ Existing {liveStep2Duplicate.source} Found for This Number:
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', color: isLight ? '#7f1d1d' : '#fecaca', fontWeight: '700' }}>
+                        <span><strong>Name:</strong> {liveStep2Duplicate.name}</span>
+                        <span><strong>Customer ID:</strong> {liveStep2Duplicate.customer_number || 'N/A'}</span>
+                        <span><strong>Lead ID:</strong> {liveStep2Duplicate.lead_number || 'N/A'}</span>
+                        <span><strong>Status:</strong> {liveStep2Duplicate.status || 'ACTIVE'}</span>
+                      </div>
+                    </div>
+                  )}
 
                   {/* DISPOSITION SELECTION BOX */}
                   <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -2520,6 +2726,22 @@ export const LeadIntakeModals: React.FC<LeadIntakeModalsProps> = ({
                           style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.84rem' }}
                         />
                       </div>
+                    </div>
+                  )}
+
+                  {/* NOT INTERESTED REMARKS BOX */}
+                  {newLeadForm.call_disposition === 'NOT_INTERESTED' && (
+                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1.5px solid #ef4444', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#dc2626' : '#f87171', marginBottom: '2px' }}>
+                        Call Purpose / Action Plan Remarks
+                      </label>
+                      <input
+                        type="text"
+                        value={followupRemarks}
+                        onChange={e => setFollowupRemarks(e.target.value)}
+                        placeholder="e.g. Budget mismatch, bought elsewhere, or reason for Not Interested"
+                        style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700', fontSize: '0.84rem' }}
+                      />
                     </div>
                   )}
 
@@ -2778,28 +3000,66 @@ export const LeadIntakeModals: React.FC<LeadIntakeModalsProps> = ({
                       <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
                         BHK Configuration *
                       </label>
-                      <select
-                        value={newCustomerForm.configuration || '2 BHK'}
-                        onChange={e => setNewCustomerForm({ ...newCustomerForm, configuration: e.target.value })}
-                        style={{
-                          width: '100%',
-                          padding: '10px 14px',
-                          borderRadius: '8px',
-                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
-                          background: isLight ? '#ffffff' : '#0f172a',
-                          color: isLight ? '#0f172a' : '#ffffff',
-                          fontWeight: '900',
-                          fontSize: '0.88rem'
-                        }}
-                      >
-                        <option value="1 BHK">1 BHK</option>
-                        <option value="2 BHK">2 BHK</option>
-                        <option value="3 BHK">3 BHK</option>
-                        <option value="4 BHK">4 BHK</option>
-                        <option value="4+ BHK / Duplex">4+ BHK / Duplex</option>
-                        <option value="Studio Apartment">Studio Apartment</option>
-                        <option value="Commercial">Commercial</option>
-                      </select>
+                      {(() => {
+                        const presetBhkOptions = ['1 BHK', '1 or 2 BHK', '2 BHK', '2 or 3 BHK', '3 BHK', '4 BHK', '4+ BHK / Duplex', 'Studio Apartment', 'Commercial'];
+                        const curBhk = newCustomerForm.configuration !== undefined ? String(newCustomerForm.configuration) : '2 BHK';
+                        const isCustomBhk = !presetBhkOptions.includes(curBhk);
+                        return (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <select
+                              value={isCustomBhk ? '__CUSTOM__' : curBhk}
+                              onChange={e => {
+                                const val = e.target.value;
+                                if (val === '__CUSTOM__') {
+                                  setNewCustomerForm({ ...newCustomerForm, configuration: isCustomBhk ? curBhk : '' });
+                                } else {
+                                  setNewCustomerForm({ ...newCustomerForm, configuration: val });
+                                }
+                              }}
+                              style={{
+                                width: '100%',
+                                padding: '10px 14px',
+                                borderRadius: '8px',
+                                border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                                background: isLight ? '#ffffff' : '#0f172a',
+                                color: isLight ? '#0f172a' : '#ffffff',
+                                fontWeight: '900',
+                                fontSize: '0.88rem'
+                              }}
+                            >
+                              <option value="1 BHK">1 BHK</option>
+                              <option value="1 or 2 BHK">1 or 2 BHK</option>
+                              <option value="2 BHK">2 BHK</option>
+                              <option value="2 or 3 BHK">2 or 3 BHK</option>
+                              <option value="3 BHK">3 BHK</option>
+                              <option value="4 BHK">4 BHK</option>
+                              <option value="4+ BHK / Duplex">4+ BHK / Duplex</option>
+                              <option value="Studio Apartment">Studio Apartment</option>
+                              <option value="Commercial">Commercial</option>
+                              <option value="__CUSTOM__">✏️ Custom / Type BHK...</option>
+                            </select>
+                            {isCustomBhk && (
+                              <input
+                                type="text"
+                                autoFocus
+                                placeholder="Type custom BHK (e.g. 2 or 3 BHK, 5 BHK, Penthouse)"
+                                value={newCustomerForm.configuration || ''}
+                                onChange={e => setNewCustomerForm({ ...newCustomerForm, configuration: e.target.value })}
+                                style={{
+                                  width: '100%',
+                                  padding: '9px 12px',
+                                  borderRadius: '8px',
+                                  border: '1.5px solid #38bdf8',
+                                  background: isLight ? '#ffffff' : '#0f172a',
+                                  color: isLight ? '#0f172a' : '#ffffff',
+                                  fontWeight: '800',
+                                  fontSize: '0.84rem'
+                                }}
+                              />
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div>
@@ -3559,7 +3819,7 @@ export const LeadIntakeModals: React.FC<LeadIntakeModalsProps> = ({
                         }}
                       >
                         <option value="Yes">Yes</option>
-                        <option value="No">No (Self Funded Outright)</option>
+                        <option value="No">No (Self Funded Outright)</option><option value="Not Decided Yet">Not Decided Yet</option>
                       </select>
                     </div>
 
@@ -4226,5 +4486,413 @@ export const LeadIntakeModals: React.FC<LeadIntakeModalsProps> = ({
         </div>
       )}
     </>
+  );
+};
+
+export interface NotInterestedModalState {
+  open: boolean;
+  source: 'cost_sheet' | 'visit';
+  customerName: string;
+  customerNumber?: string;
+  mobile?: string;
+  matchId?: string;
+  propertyTitle?: string;
+  costSheetIds?: string[];
+  visitIds?: string[];
+}
+
+interface NotInterestedModalProps {
+  modal: NotInterestedModalState | null;
+  onClose: () => void;
+  isLight: boolean;
+  leadsList: any[];
+  setLeadsList: React.Dispatch<React.SetStateAction<any[]>>;
+  customers: any[];
+  setCustomers: React.Dispatch<React.SetStateAction<any[]>>;
+  individualCostSheets: any[];
+  setIndividualCostSheets: React.Dispatch<React.SetStateAction<any[]>>;
+  scheduledVisits: any[];
+  setScheduledVisits: React.Dispatch<React.SetStateAction<any[]>>;
+  visitPlans: any[];
+  setVisitPlans: React.Dispatch<React.SetStateAction<any[]>>;
+  syncAllToMongoDB?: (overrideData?: any) => Promise<void>;
+  setActiveTab?: (tab: any) => void;
+  setLeadInboxTab?: (tab: any) => void;
+}
+
+export const NotInterestedModal: React.FC<NotInterestedModalProps> = ({
+  modal,
+  onClose,
+  isLight,
+  leadsList,
+  setLeadsList,
+  customers,
+  setCustomers,
+  individualCostSheets,
+  setIndividualCostSheets,
+  scheduledVisits,
+  setScheduledVisits,
+  visitPlans,
+  setVisitPlans,
+  syncAllToMongoDB,
+  setActiveTab,
+  setLeadInboxTab
+}) => {
+  const [reason, setReason] = useState('');
+  const [goToLeadTab, setGoToLeadTab] = useState(true);
+
+  useEffect(() => {
+    if (modal?.open) {
+      setReason('');
+    }
+  }, [modal?.open, modal?.customerNumber, modal?.customerName]);
+
+  if (!modal || !modal.open) return null;
+
+  const custName = (modal.customerName || 'Customer').trim();
+  const custNum = (modal.customerNumber || '').trim();
+  const custNumLower = custNum.toLowerCase();
+  const rawMob = (modal.mobile || '').trim();
+  const cleanMob = rawMob.replace(/\D/g, '');
+  const matchId = (modal.matchId || '').trim();
+  const matchIdLower = matchId.toLowerCase();
+
+  const targetCsSet = new Set(
+    (modal.costSheetIds || []).map(id => String(id).trim().toLowerCase()).filter(Boolean)
+  );
+  const targetVisitSet = new Set(
+    (modal.visitIds || []).map(id => String(id).trim().toLowerCase()).filter(Boolean)
+  );
+
+  const matchesCustomer = (item: {
+    custNo?: string;
+    custId?: string;
+    leadNo?: string;
+    mobile?: string;
+    name?: string;
+  }) => {
+    const iNo = String(item.custNo || '').trim().toLowerCase();
+    const iId = String(item.custId || '').trim().toLowerCase();
+    const iLead = String(item.leadNo || '').trim().toLowerCase();
+    const iMob = String(item.mobile || '').replace(/\D/g, '');
+    const iName = String(item.name || '').trim().toLowerCase();
+
+    if (custNumLower && ((iNo && iNo === custNumLower) || (iId && iId === custNumLower) || (iLead && iLead === custNumLower))) {
+      return true;
+    }
+    if (cleanMob && cleanMob.length >= 7 && iMob && (iMob === cleanMob || iMob.endsWith(cleanMob.slice(-10)) || cleanMob.endsWith(iMob.slice(-10)))) {
+      return true;
+    }
+    if (!custNumLower && !cleanMob && custName && custName.toLowerCase() !== 'customer' && iName === custName.toLowerCase()) {
+      return true;
+    }
+    return false;
+  };
+
+  const handleConfirm = () => {
+    const sourceLabel = modal.source === 'visit' ? 'Visit Management' : 'Cost Sheet Sharing';
+    const trimmedReason = reason.trim();
+    const auditNote = trimmedReason
+      ? `Marked Not Interested from ${sourceLabel}: ${trimmedReason}`
+      : `Marked Not Interested from ${sourceLabel}`;
+    const nowIso = new Date().toISOString();
+
+    // 1. Update or create Lead in leadsList -> Lead Management -> Not Interested
+    let foundLead = false;
+    const nextLeads = (leadsList || []).map((l: any) => {
+      const isMatch = matchesCustomer({
+        custNo: l.customer_number,
+        custId: l.customer_id || l.id,
+        leadNo: l.lead_number,
+        mobile: l.mobile || l.phone,
+        name: l.customer_name || l.name
+      });
+      if (!isMatch) return l;
+      foundLead = true;
+      const updatedNotes = auditNote;
+      return {
+        ...l,
+        lead_status: 'NOT_INTERESTED',
+        call_disposition: 'NOT_INTERESTED',
+        status: 'NOT_INTERESTED',
+        is_pending_call: false,
+        next_action: 'Nurture / Re-engage',
+        followup_remarks: trimmedReason || l.followup_remarks || auditNote,
+        not_interested_reason: trimmedReason || sourceLabel,
+        not_interested_source: sourceLabel,
+        notes: updatedNotes,
+        updated_at: nowIso
+      };
+    });
+
+    if (!foundLead) {
+      const matchedCust = (customers || []).find((c: any) =>
+        matchesCustomer({
+          custNo: c.customer_number,
+          custId: c.id,
+          mobile: c.mobile || c.phone,
+          name: c.full_name || c.name
+        })
+      );
+      const maxLeadSeq = (leadsList || []).reduce((max: number, l: any) => {
+        const m = String(l?.lead_number || '').match(/(\d+)$/);
+        const n = m ? parseInt(m[1], 10) : 0;
+        return (n > max && n < 100000) ? n : max;
+      }, 0);
+      const fallbackLeadNo = `SRM-LEAD-${new Date().getFullYear()}-${String(maxLeadSeq + 1).padStart(6, '0')}`;
+      const fallbackCustNo = custNum || matchedCust?.customer_number || (cleanMob ? `SRM-CUS-2026-${cleanMob.slice(-6)}` : `SRM-CUS-2026-${String(Date.now()).slice(-6)}`);
+      const newLeadObj = {
+        id: `LD-NI-${Date.now()}`,
+        lead_number: matchedCust?.lead_number || fallbackLeadNo,
+        customer_number: fallbackCustNo,
+        customer_name: custName,
+        name: custName,
+        mobile: rawMob || matchedCust?.mobile || '',
+        phone: rawMob || matchedCust?.phone || '',
+        email: matchedCust?.email || '',
+        city: matchedCust?.city || 'Kolkata',
+        locality: matchedCust?.preferredArea || matchedCust?.locality || '',
+        preferredArea: matchedCust?.preferredArea || matchedCust?.preferred_location || '',
+        preferred_location: matchedCust?.preferred_location || matchedCust?.preferredArea || '',
+        configuration: matchedCust?.configuration || matchedCust?.bhk || '',
+        budget_min: matchedCust?.budget_min || '',
+        budget_max: matchedCust?.budget_max || '',
+        source: matchedCust?.source || matchedCust?.lead_source || sourceLabel,
+        lead_source: matchedCust?.lead_source || matchedCust?.source || sourceLabel,
+        assigned_employee_id: matchedCust?.assigned_employee_id || 'USR-01',
+        assigned_employee_name: matchedCust?.assigned_salesperson || matchedCust?.assignedExecutive || 'Avishek Das',
+        assigned_salesperson: matchedCust?.assigned_salesperson || matchedCust?.assignedExecutive || 'Avishek Das',
+        lead_status: 'NOT_INTERESTED',
+        call_disposition: 'NOT_INTERESTED',
+        status: 'NOT_INTERESTED',
+        is_pending_call: false,
+        next_action: 'Nurture / Re-engage',
+        followup_remarks: trimmedReason || auditNote,
+        not_interested_reason: trimmedReason || sourceLabel,
+        not_interested_source: sourceLabel,
+        notes: auditNote,
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      nextLeads.unshift(newLeadObj);
+    }
+    setLeadsList(nextLeads);
+
+    // 2. Update customers state for consistency
+    const nextCustomers = (customers || []).map((c: any) => {
+      const isMatch = matchesCustomer({
+        custNo: c.customer_number,
+        custId: c.id,
+        mobile: c.mobile || c.phone,
+        name: c.full_name || c.name
+      });
+      if (!isMatch) return c;
+      return {
+        ...c,
+        call_disposition: 'NOT_INTERESTED',
+        status: 'NOT_INTERESTED',
+        not_interested_reason: trimmedReason || sourceLabel,
+        updated_at: nowIso
+      };
+    });
+    setCustomers(nextCustomers);
+
+    // 3. Mark linked Cost Sheets as NOT_INTERESTED so they leave Active Cost Sheets
+    const nextCostSheets = (individualCostSheets || []).map((cs: any) => {
+      if (!cs) return cs;
+      const csId = String(cs.costSheetId || cs.id || '').trim().toLowerCase();
+      const csMatchId = String(cs.matchId || cs.matchingId || cs.requestId || '').trim().toLowerCase();
+      const byCsId = Boolean(csId && targetCsSet.has(csId));
+      const byMatchId = Boolean(matchIdLower && csMatchId && csMatchId === matchIdLower);
+      const byCust = matchesCustomer({
+        custNo: cs.customerNumber || cs.customerSnapshot?.customerNumber,
+        custId: cs.customerId || cs.customerSnapshot?.customerId,
+        mobile: cs.customerSnapshot?.mobile || cs.mobile,
+        name: cs.customerSnapshot?.fullName || cs.customerSnapshot?.name || cs.customerName
+      });
+      if (byCsId || byMatchId || byCust) {
+        return {
+          ...cs,
+          status: 'NOT_INTERESTED',
+          visitId: undefined,
+          notInterestedReason: trimmedReason || sourceLabel,
+          updatedAt: nowIso
+        };
+      }
+      return cs;
+    });
+    setIndividualCostSheets(nextCostSheets);
+
+    // 4. Remove linked Visits from scheduledVisits & visitPlans
+    const removedVisitIdsSet = new Set<string>();
+    const nextVisits = (scheduledVisits || []).filter((sv: any) => {
+      const svId = String(sv.visitId || sv.visitScheduleId || sv.id || '').trim().toLowerCase();
+      const svCsId = String(sv.costSheetId || '').trim().toLowerCase();
+      const svMatchId = String(sv.matchId || '').trim().toLowerCase();
+      const isTarget =
+        (svId && targetVisitSet.has(svId)) ||
+        (svCsId && targetCsSet.has(svCsId)) ||
+        (matchIdLower && svMatchId && svMatchId === matchIdLower) ||
+        matchesCustomer({
+          custNo: sv.customerNumber,
+          custId: sv.customerId,
+          mobile: sv.mobile || sv.customerMobile,
+          name: sv.customerName || sv.name
+        });
+      if (isTarget) {
+        [sv.visitId, sv.visitScheduleId, sv.id].filter(Boolean).forEach((id: any) => removedVisitIdsSet.add(String(id)));
+        return false;
+      }
+      return true;
+    });
+    setScheduledVisits(nextVisits);
+
+    const nextVisitPlans = (visitPlans || []).filter((vp: any) => {
+      const vpId = String(vp.visitPlanId || vp.visitScheduleId || vp.id || '').trim().toLowerCase();
+      const isTarget =
+        (vpId && targetVisitSet.has(vpId)) ||
+        matchesCustomer({
+          custNo: vp.customerNumber,
+          custId: vp.customerId,
+          mobile: vp.mobile || vp.customerMobile,
+          name: vp.customerName || vp.name
+        });
+      if (isTarget) {
+        [vp.visitPlanId, vp.visitScheduleId, vp.id].filter(Boolean).forEach((id: any) => removedVisitIdsSet.add(String(id)));
+        return false;
+      }
+      return true;
+    });
+    setVisitPlans(nextVisitPlans);
+
+    (modal.visitIds || []).forEach(id => {
+      if (id) removedVisitIdsSet.add(String(id));
+    });
+    const deletedVisitIds = Array.from(removedVisitIdsSet);
+
+    // 5. Persist all changes to MongoDB
+    if (syncAllToMongoDB) {
+      syncAllToMongoDB({
+        leads: nextLeads,
+        customers: nextCustomers,
+        cost_sheets: nextCostSheets,
+        site_visits: nextVisits,
+        ...(deletedVisitIds.length > 0 ? { deleted_visit_ids: deletedVisitIds } : {})
+      });
+    }
+
+    onClose();
+    if (goToLeadTab && setActiveTab) {
+      if (setLeadInboxTab) setLeadInboxTab('not_interested');
+      setActiveTab('lead_management');
+    }
+
+    alert(`🚫 "${custName}" marked as NOT INTERESTED.\n\n• Moved to Lead Management → ❌ Not Interested\n• Removed from ${sourceLabel}`);
+  };
+
+  const quickReasons = [
+    'Budget Mismatch',
+    'Location Not Suitable',
+    'Bought Elsewhere',
+    'Postponed Plan',
+    'Price Too High'
+  ];
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.85)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 99999, padding: '16px' }}>
+      <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', width: '100%', maxWidth: '480px', padding: '22px', boxShadow: '0 20px 45px rgba(0,0,0,0.45)', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #334155', paddingBottom: '12px' }}>
+          <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: '900', color: '#ef4444', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            🚫 Mark Customer Not Interested
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            style={{ background: 'transparent', border: 'none', color: isLight ? '#64748b' : '#94a3b8', cursor: 'pointer', padding: '4px' }}
+          >
+            <X size={20} />
+          </button>
+        </div>
+
+        <div style={{ background: isLight ? '#fef2f2' : 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '10px', padding: '12px', fontSize: '0.82rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          <div style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800' }}>
+            👤 Customer: {custName} {custNum ? `(${custNum})` : ''}
+          </div>
+          {rawMob && (
+            <div style={{ color: isLight ? '#475569' : '#cbd5e1', fontSize: '0.78rem' }}>
+              📞 Mobile: {rawMob}
+            </div>
+          )}
+          {modal.propertyTitle && (
+            <div style={{ color: isLight ? '#475569' : '#cbd5e1', fontSize: '0.78rem' }}>
+              🏢 Property: {modal.propertyTitle}
+            </div>
+          )}
+          <div style={{ color: '#ef4444', fontWeight: '700', fontSize: '0.75rem', marginTop: '4px' }}>
+            This will move the customer to Lead Management → ❌ Not Interested and remove them from {modal.source === 'visit' ? 'Visit Management' : 'Cost Sheet Sharing'}.
+          </div>
+        </div>
+
+        <div>
+          <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#475569' : '#94a3b8', marginBottom: '6px' }}>
+            Reason / Remarks (Optional)
+          </label>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '8px' }}>
+            {quickReasons.map(r => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setReason(r)}
+                style={{
+                  padding: '4px 9px',
+                  borderRadius: '999px',
+                  fontSize: '0.72rem',
+                  fontWeight: '700',
+                  cursor: 'pointer',
+                  border: reason === r ? '1px solid #ef4444' : (isLight ? '1px solid #cbd5e1' : '1px solid #475569'),
+                  background: reason === r ? 'rgba(239, 68, 68, 0.15)' : (isLight ? '#f8fafc' : '#0f172a'),
+                  color: reason === r ? '#ef4444' : (isLight ? '#334155' : '#cbd5e1')
+                }}
+              >
+                {r}
+              </button>
+            ))}
+          </div>
+          <textarea
+            rows={3}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Enter why the customer is not interested..."
+            style={{ width: '100%', boxSizing: 'border-box', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '10px 12px', borderRadius: '8px', fontSize: '0.84rem', resize: 'vertical' }}
+          />
+        </div>
+
+        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.78rem', fontWeight: '700', color: isLight ? '#334155' : '#cbd5e1', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={goToLeadTab}
+            onChange={(e) => setGoToLeadTab(e.target.checked)}
+          />
+          Open Lead Management → ❌ Not Interested after confirming
+        </label>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '4px' }}>
+          <button
+            type="button"
+            onClick={onClose}
+            style={{ background: isLight ? '#e2e8f0' : '#334155', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '9px 16px', borderRadius: '8px', fontWeight: '800', fontSize: '0.82rem', cursor: 'pointer' }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirm}
+            style={{ background: 'linear-gradient(135deg, #ef4444 0%, #b91c1c 100%)', color: '#ffffff', border: 'none', padding: '9px 18px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', boxShadow: '0 4px 12px rgba(239, 68, 68, 0.35)' }}
+          >
+            🚫 Confirm Not Interested
+          </button>
+        </div>
+      </div>
+    </div>
   );
 };

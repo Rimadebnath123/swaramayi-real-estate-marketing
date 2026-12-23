@@ -10,6 +10,8 @@ import {
   RatingInviteModel,
   WebsiteFavoriteModel,
   RecycleBinModel,
+  InvoiceModel,
+  AgencyBankDetailModel,
   reserveNextSequenceCodes
 } from '../db/mongoPersistence.js';
 import { parseCookie } from '../middleware/auth.js';
@@ -1781,4 +1783,253 @@ export async function clearPublicFavorites(req: Request, res: Response) {
   }
 
   return res.json({ status: 'SUCCESS', data: [] });
+}
+
+// Helper: parse money/rate values safely
+function parseNumericAmount(val: any, fallback = 0): number {
+  if (val === undefined || val === null || val === '') return fallback;
+  if (typeof val === 'number') return isNaN(val) ? fallback : val;
+  const cleaned = String(val).replace(/[^0-9.]/g, '');
+  if (!cleaned) return fallback;
+  const parsed = parseFloat(cleaned);
+  return isNaN(parsed) ? fallback : parsed;
+}
+
+function normalizeUpiId(raw: any): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d{10}[a-zA-Z]+$/.test(s)) {
+    return s.replace(/^(\d{10})([a-zA-Z]+)$/, (_m, p1, p2) => `${p1}@${p2}`);
+  }
+  return s;
+}
+
+function computeAuthoritativeInvoiceAmounts(inv: any) {
+  const taxableValue = Math.round(parseNumericAmount(inv?.taxable_value, 0));
+  const applyGst = inv?.apply_gst !== false;
+  // Match Print GST Invoice PDF exactly: respect saved 0% GST rates (only default to 9% if blank/missing)
+  const cgstRate = applyGst ? parseNumericAmount(inv?.cgst_rate, 9) : 0;
+  const sgstRate = applyGst ? parseNumericAmount(inv?.sgst_rate, 9) : 0;
+  const gstRate = applyGst ? parseNumericAmount(inv?.gst_rate, cgstRate + sgstRate) : 0;
+
+  const cgstAmount = applyGst
+    ? (typeof inv?.cgst_amount === 'number' && inv.cgst_amount >= 0 && cgstRate > 0
+        ? Math.round(inv.cgst_amount)
+        : Math.round(taxableValue * (cgstRate / 100)))
+    : 0;
+  const sgstAmount = applyGst
+    ? (typeof inv?.sgst_amount === 'number' && inv.sgst_amount >= 0 && sgstRate > 0
+        ? Math.round(inv.sgst_amount)
+        : Math.round(taxableValue * (sgstRate / 100)))
+    : 0;
+
+  const totalPayable = taxableValue + cgstAmount + sgstAmount;
+
+  return {
+    apply_gst: applyGst,
+    gst_rate: gstRate,
+    cgst_rate: cgstRate,
+    sgst_rate: sgstRate,
+    taxable_value: taxableValue,
+    cgst_amount: cgstAmount,
+    sgst_amount: sgstAmount,
+    total_invoice_amount: totalPayable
+  };
+}
+
+// Public Scoped Invoice Lookup (NO full CRM sync exposure)
+export async function getPublicInvoiceByNumber(req: Request, res: Response) {
+  try {
+    const rawInvNo = decodeURIComponent(String(req.params.invoiceNumber || '')).trim();
+    if (!rawInvNo) {
+      return res.status(400).json({ status: 'ERROR', message: 'Invoice number is required.' });
+    }
+
+    let invoice: any = null;
+    let primaryBank: any = null;
+
+    if (mongoose.connection.readyState !== 1) {
+      await connectMongoDB().catch(() => {});
+    }
+
+    if (mongoose.connection.readyState === 1) {
+      invoice = await InvoiceModel.findOne({ invoice_number: rawInvNo }).lean();
+      if (!invoice) {
+        const escaped = rawInvNo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        invoice = await InvoiceModel.findOne({
+          invoice_number: { $regex: new RegExp(`^${escaped}$`, 'i') }
+        }).lean();
+      }
+      const bankList = await AgencyBankDetailModel.find({}).lean();
+      if (Array.isArray(bankList) && bankList.length > 0) {
+        primaryBank = bankList.find((b: any) => b?.is_primary) || bankList[0];
+      }
+    }
+
+    if (!invoice) {
+      loadData();
+      const memInvoices = Array.isArray((dbStore.data as any)?.invoices) ? (dbStore.data as any).invoices : [];
+      invoice = memInvoices.find((i: any) => String(i?.invoice_number || '').toLowerCase() === rawInvNo.toLowerCase()) || null;
+      if (!primaryBank) {
+        const memBanks = Array.isArray((dbStore.data as any)?.agency_bank_details)
+          ? (dbStore.data as any).agency_bank_details
+          : (Array.isArray((dbStore.data as any)?.bank_details) ? (dbStore.data as any).bank_details : []);
+        if (memBanks.length > 0) {
+          primaryBank = memBanks.find((b: any) => b?.is_primary) || memBanks[0];
+        }
+      }
+    }
+
+    if (!invoice) {
+      return res.status(404).json({ status: 'ERROR', message: 'Invoice not found.' });
+    }
+
+    const amounts = computeAuthoritativeInvoiceAmounts(invoice);
+    const bankDetails = {
+      account_holder_name: String(primaryBank?.account_holder_name || 'Swaramayi Real Estate Marketing').trim(),
+      bank_name: String(primaryBank?.bank_name || invoice.bank_name || 'KOTAK Bank').trim(),
+      account_number: String(primaryBank?.account_number || invoice.bank_account_number || '7950182077').trim(),
+      ifsc_code: String(primaryBank?.ifsc_code || invoice.bank_ifsc_code || 'KKBK0000323').trim().toUpperCase(),
+      upi_id: normalizeUpiId(primaryBank?.upi_id || invoice.bank_upi_id || '9432328947@kotak'),
+      branch_name: String(primaryBank?.branch_name || invoice.branch_name || 'Head Office (Kolkata)').trim()
+    };
+
+    // Return only checkout-safe fields (no private CRM data)
+    return res.json({
+      status: 'SUCCESS',
+      data: {
+        invoice: {
+          invoice_number: invoice.invoice_number,
+          invoice_category: invoice.invoice_category || 'CUSTOMER',
+          customer_name: invoice.customer_name || invoice.developer_name || 'Valued Customer',
+          developer_name: invoice.developer_name || '',
+          property_title: invoice.property_title || 'Property Invoice',
+          property_code: invoice.property_code || '',
+          property_locality: invoice.property_locality || '',
+          property_configuration: invoice.property_configuration || '',
+          particulars: invoice.particulars || '',
+          created_date: invoice.created_date || '',
+          payment_status: invoice.payment_status || 'UNPAID_PENDING',
+          payment_mode: invoice.payment_mode || '',
+          payment_ref: invoice.payment_ref || '',
+          payment_submitted_at: invoice.payment_submitted_at || '',
+          payer_name: invoice.payer_name || '',
+          payer_upi_id: invoice.payer_upi_id || '',
+          is_settled: invoice.is_settled === true || invoice.settlement_status === 'SETTLED',
+          settlement_status: invoice.settlement_status || '',
+          ...amounts,
+          bank_name: bankDetails.bank_name,
+          bank_account_number: bankDetails.account_number,
+          bank_ifsc_code: bankDetails.ifsc_code,
+          bank_upi_id: bankDetails.upi_id
+        },
+        bank_details: bankDetails
+      }
+    });
+  } catch (err: any) {
+    console.error('❌ [PUBLIC INVOICE GET] Error:', err?.message);
+    return res.status(500).json({ status: 'ERROR', message: 'Unable to load invoice details right now.' });
+  }
+}
+
+// Public UTR / Payment Proof Submission (sets VERIFICATION_PENDING — Admin confirms to PAID_SETTLED)
+export async function submitPublicInvoicePaymentProof(req: Request, res: Response) {
+  try {
+    const rawInvNo = decodeURIComponent(String(req.params.invoiceNumber || '')).trim();
+    if (!rawInvNo) {
+      return res.status(400).json({ status: 'ERROR', message: 'Invoice number is required.' });
+    }
+
+    const { payment_mode, utr_number, payer_name, payer_upi_id, notes, requested_amount } = req.body || {};
+    const mode = String(payment_mode || 'UPI').toUpperCase() === 'BANK_TRANSFER' ? 'BANK_TRANSFER' : 'UPI';
+    const cleanUtr = String(utr_number || '').trim().toUpperCase().replace(/\s+/g, '');
+    const parsedReqAmount = parseNumericAmount(requested_amount, 0);
+
+    if (!cleanUtr || cleanUtr.length < 8 || cleanUtr.length > 35 || !/^[A-Z0-9\-_/]+$/.test(cleanUtr)) {
+      return res.status(400).json({
+        status: 'ERROR',
+        message: mode === 'UPI'
+          ? 'Please enter a valid 12-digit UPI UTR / Transaction Reference Number.'
+          : 'Please enter a valid NEFT / IMPS / RTGS Transaction Reference Number (8–35 characters).'
+      });
+    }
+
+    const cleanPayerName = String(payer_name || '').trim().slice(0, 120);
+    const cleanPayerUpi = String(payer_upi_id || '').trim().slice(0, 100);
+    const cleanNotes = String(notes || '').trim().slice(0, 300);
+    const submittedAt = new Date().toISOString();
+
+    if (mongoose.connection.readyState !== 1) {
+      await connectMongoDB().catch(() => {});
+    }
+
+    let invoice: any = null;
+    if (mongoose.connection.readyState === 1) {
+      invoice = await InvoiceModel.findOne({ invoice_number: rawInvNo }).lean();
+      if (!invoice) {
+        const escaped = rawInvNo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        invoice = await InvoiceModel.findOne({
+          invoice_number: { $regex: new RegExp(`^${escaped}$`, 'i') }
+        }).lean();
+      }
+    }
+
+    if (!invoice) {
+      loadData();
+      const memInvoices = Array.isArray((dbStore.data as any)?.invoices) ? (dbStore.data as any).invoices : [];
+      invoice = memInvoices.find((i: any) => String(i?.invoice_number || '').toLowerCase() === rawInvNo.toLowerCase()) || null;
+    }
+
+    if (!invoice) {
+      return res.status(404).json({ status: 'ERROR', message: 'Invoice not found.' });
+    }
+
+    if (invoice.payment_status === 'PAID_SETTLED' || invoice.payment_status === 'PAID') {
+      return res.status(409).json({
+        status: 'ERROR',
+        message: 'This invoice has already been marked as PAID & SETTLED.'
+      });
+    }
+
+    const updateFields: Record<string, any> = {
+      payment_status: 'VERIFICATION_PENDING',
+      payment_mode: mode,
+      payment_ref: cleanUtr,
+      payer_name: cleanPayerName,
+      payer_upi_id: cleanPayerUpi,
+      payment_notes: cleanNotes,
+      payment_submitted_at: submittedAt
+    };
+    if (parsedReqAmount > 0) {
+      updateFields.payment_submitted_amount = Math.round(parsedReqAmount * 100) / 100;
+    }
+
+    if (mongoose.connection.readyState === 1) {
+      await InvoiceModel.findOneAndUpdate(
+        { invoice_number: invoice.invoice_number },
+        { $set: updateFields },
+        { new: true }
+      );
+    }
+
+    // Keep in-memory store in sync as well
+    if (Array.isArray((dbStore.data as any)?.invoices)) {
+      (dbStore.data as any).invoices = (dbStore.data as any).invoices.map((inv: any) =>
+        inv?.invoice_number === invoice.invoice_number ? { ...inv, ...updateFields } : inv
+      );
+      dbStore.save();
+    }
+
+    return res.json({
+      status: 'SUCCESS',
+      message: 'Payment reference submitted! Our accounts team will verify and confirm your receipt shortly.',
+      data: {
+        invoice_number: invoice.invoice_number,
+        ...updateFields
+      }
+    });
+  } catch (err: any) {
+    console.error('❌ [PUBLIC INVOICE SUBMIT UTR] Error:', err?.message);
+    return res.status(500).json({ status: 'ERROR', message: 'Unable to submit payment details right now. Please try again.' });
+  }
 }

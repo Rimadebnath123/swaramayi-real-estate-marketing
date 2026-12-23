@@ -278,7 +278,23 @@ export function useRecycleBin(deps: {
         return;
       }
       case 'Developer': {
-        const updatedDevs = [data, ...(deps.getDevelopers() || []).filter(d => d.id !== data.id && d.name !== data.name)];
+        const existingDevs = deps.getDevelopers() || [];
+        const idConflict = existingDevs.find((d: any) => d.id === data.id && String(d.name || '').trim().toLowerCase() !== String(data.name || '').trim().toLowerCase());
+        let restoredDev = data;
+        if (idConflict) {
+          const maxNum = existingDevs.reduce((mx: number, d: any) => {
+            const m = String(d?.id || '').match(/SRM-DEV-(?:20\d{2}-)?(\d+)/i);
+            const n = m ? parseInt(m[1], 10) : 0;
+            return (n > mx && n < 100000) ? n : mx;
+          }, 0);
+          const freshId = `SRM-DEV-${new Date().getFullYear()}-${String(maxNum + 1).padStart(6, '0')}`;
+          restoredDev = {
+            ...data,
+            id: freshId,
+            projects: Array.isArray(data.projects) ? data.projects.map((p: any) => ({ ...p, developer_id: freshId })) : []
+          };
+        }
+        const updatedDevs = [restoredDev, ...existingDevs.filter((d: any) => d.id !== restoredDev.id && String(d.name || '').trim().toLowerCase() !== String(restoredDev.name || '').trim().toLowerCase())];
         deps.setDevelopers(updatedDevs);
         await deps.syncAllToMongoDB({ developers: updatedDevs, recycled_items: updatedRecycled });
         return;

@@ -92,16 +92,12 @@ export function useRoleManagement(loggedInUser?: any) {
 
   const [editingBranchId, setEditingBranchId] = React.useState<string | null>(null);
   const [branches, setBranches] = React.useState<any[]>([
-    { id: 'BR-01', branch_name: 'Head Office (Kolkata)', city: 'Kolkata', manager_name: 'Avishek Das (Super Admin)', address: '4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, Madhyamgram, Kolkata - 700129', target_revenue: '₹15,00,00,000', teams: ['Corporate Leadership Squad'], created_at: '2026-01-15' },
-    { id: 'BR-02', branch_name: 'Kolkata Branch', city: 'Kolkata', manager_name: 'Abinash Roy (Admin)', address: 'Park Street, Kolkata - 700016', target_revenue: '₹5,00,00,000', teams: ['Kolkata Expansion Team'], created_at: '2026-03-10' }
+    { id: 'BR-01', branch_name: 'Head Office (Kolkata)', city: 'Kolkata', manager_name: 'Avishek Das (Super Admin)', address: '4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, Madhyamgram, Kolkata - 700129', target_revenue: '₹15,00,00,000', teams: ['Corporate Leadership Squad'], created_at: '2026-01-15' }
   ]);
 
   const [editingTeamId, setEditingTeamId] = React.useState<string | null>(null);
   const [teams, setTeams] = React.useState<any[]>([
-    { id: 'TEAM-01', team_name: 'Corporate Leadership Squad', branch_name: 'Head Office (Kolkata)', department: 'Executive Board', leader_name: 'Avishek Das (SUPER_ADMIN)', monthly_target: '50 Property Units', created_at: '2026-01-15' },
-    { id: 'TEAM-02', team_name: 'Kolkata Expansion Team', branch_name: 'Kolkata Branch', department: 'Sales Operations', leader_name: 'Abinash Roy (Admin)', monthly_target: '25 Property Units', created_at: '2026-03-10' },
-    { id: 'TEAM-03', team_name: 'General Operations Squad', branch_name: 'Head Office (Kolkata)', department: 'System Admin', leader_name: 'Avishek Das (SUPER_ADMIN)', monthly_target: '15 Property Units', created_at: '2026-04-01' },
-    { id: 'TEAM-04', team_name: 'Kolkata Admin & Technical Squad', branch_name: 'Kolkata Branch', department: 'System Admin', leader_name: 'Abinash Roy (Admin)', monthly_target: '20 Property Units', created_at: '2026-08-27' }
+    { id: 'TEAM-01', team_name: 'Corporate Leadership Squad', branch_name: 'Head Office (Kolkata)', department: 'Executive Board', leader_name: 'Avishek Das (SUPER_ADMIN)', monthly_target: '50 Property Units', created_at: '2026-01-15' }
   ]);
 
   const [isLockdown, setIsLockdown] = React.useState(false);

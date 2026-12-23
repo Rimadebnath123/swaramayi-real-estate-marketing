@@ -1149,7 +1149,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                 completenessScore: c.score || c.quality_score || 90,
                 priority: c.priority || 'HOT',
                 leadScore: c.score || c.quality_score || 90,
-                assignedExecutive: c.assigned_salesperson || 'Abinash Roy (Admin)',
+                assignedExecutive: c.assigned_salesperson || 'Avishek Das (Super Admin)',
                 status: activeVisit ? 'CONVERTED_TO_VISIT' : (isCreated ? 'COST_SHEET_CREATED' : 'PENDING'),
                 costSheetId: effectiveCostSheetId || undefined,
                 created_at: c.created_at || new Date().toISOString()
@@ -1427,6 +1427,10 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
         };
 
         // Filtered Vault for Cards and Table Views
+        const allSearchMatchesCount = (searchQuery && searchQuery.trim() && !shouldIgnoreGlobalSearch(searchQuery))
+          ? allMatchingRequestsEnriched.filter(req => matchesSearchQuery(req, searchQuery.trim())).length
+          : 0;
+
         const filteredVault = allMatchingRequestsEnriched.filter(req => {
           if (matchingVaultFilter === 'PENDING_ONLY') {
             if (req.costSheetId || req.status === 'COST_SHEET_CREATED' || req.status === 'CONVERTED_TO_VISIT') return false;
@@ -1611,7 +1615,20 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                         </>
                       ) : searchQuery && !shouldIgnoreGlobalSearch(searchQuery) ? (
                         <>
-                          No requests matched "{searchQuery}".{' '}
+                          {matchingVaultFilter === 'PENDING_ONLY' && allSearchMatchesCount > 0 ? (
+                            <>
+                              Found <strong style={{ color: '#fbbf24' }}>{allSearchMatchesCount}</strong> matching record(s) for "{searchQuery}" in <strong>ALL</strong> (already moved to Cost Sheet / Visit).{' '}
+                              <button
+                                type="button"
+                                onClick={() => setMatchingVaultFilter('ALL')}
+                                style={{ color: '#38bdf8', textDecoration: 'underline', background: 'none', border: 'none', cursor: 'pointer', fontWeight: '800', marginRight: '8px' }}
+                              >
+                                Show in ALL ({allSearchMatchesCount})
+                              </button>
+                            </>
+                          ) : (
+                            <>No requests matched "{searchQuery}".{' '}</>
+                          )}
                           <button 
                             type="button"
                             onClick={() => setSearchQuery('')}
@@ -1799,7 +1816,20 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                               </>
                             ) : searchQuery && !shouldIgnoreGlobalSearch(searchQuery) ? (
                               <>
-                                No requests matched "{searchQuery}".{' '}
+                                {matchingVaultFilter === 'PENDING_ONLY' && allSearchMatchesCount > 0 ? (
+                                  <>
+                                    Found <strong style={{ color: '#fbbf24' }}>{allSearchMatchesCount}</strong> matching record(s) for "{searchQuery}" in <strong>ALL</strong> (already moved to Cost Sheet / Visit).{' '}
+                                    <button
+                                      type="button"
+                                      onClick={() => setMatchingVaultFilter('ALL')}
+                                      style={{ color: '#38bdf8', textDecoration: 'underline', background: 'none', border: 'none', cursor: 'pointer', fontWeight: '800', marginRight: '8px' }}
+                                    >
+                                      Show in ALL ({allSearchMatchesCount})
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>No requests matched "{searchQuery}".{' '}</>
+                                )}
                                 <button 
                                   type="button"
                                   onClick={() => setSearchQuery('')}
@@ -4859,7 +4889,7 @@ export const useMatchingManagement = (deps: UseMatchingManagementDeps) => {
         completenessScore: foundCust.score || foundCust.quality_score || 90,
         priority: foundCust.priority || 'HOT',
         leadScore: foundCust.score || foundCust.quality_score || 90,
-        assignedExecutive: foundCust.assigned_salesperson || 'Abinash Roy (Admin)',
+        assignedExecutive: foundCust.assigned_salesperson || 'Avishek Das (Super Admin)',
         status: 'PENDING'
       };
     }
@@ -4914,7 +4944,7 @@ export const useMatchingManagement = (deps: UseMatchingManagementDeps) => {
           completenessScore: 90,
           priority: foundCs.priority || 'HOT',
           leadScore: 90,
-          assignedExecutive: foundCs.createdBy || snap.assignedSalesperson || 'Abinash Roy (Admin)',
+          assignedExecutive: foundCs.createdBy || snap.assignedSalesperson || 'Avishek Das (Super Admin)',
           status: 'PENDING'
         };
       }
@@ -4953,7 +4983,7 @@ export const useMatchingManagement = (deps: UseMatchingManagementDeps) => {
         completenessScore: selectedCust.score || selectedCust.quality_score || 90,
         priority: selectedCust.priority || 'HOT',
         leadScore: selectedCust.score || selectedCust.quality_score || 90,
-        assignedExecutive: selectedCust.assigned_salesperson || 'Abinash Roy (Admin)',
+        assignedExecutive: selectedCust.assigned_salesperson || 'Avishek Das (Super Admin)',
         status: 'PENDING'
       };
     }

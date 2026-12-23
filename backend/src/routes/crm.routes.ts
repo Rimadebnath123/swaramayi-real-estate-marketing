@@ -2,7 +2,9 @@ import { Router } from 'express';
 import { 
   getCustomers, checkDuplicateCustomer, createCustomer, updateCustomer, deleteCustomer, getCustomer360, 
   submitTransferRequest, handleTransferApproval, smartSearch,
-  getMongoDBSync, syncMongoDB, purgeRecycledItem, purgeAllRecycledItems, getNextSequenceCode, cachePropertyLocations
+  getMongoDBSync, syncMongoDB, purgeRecycledItem, purgeAllRecycledItems, getNextSequenceCode, cachePropertyLocations,
+  upsertSingleInvoice, deleteSingleInvoice, upsertSingleCostSheet, upsertSingleSiteVisit,
+  upsertSingleFollowup, upsertSingleMatchingRequest, upsertSingleLead
 } from '../controllers/crm.controller.js';
 import { verifyToken, requireRole } from '../middleware/auth.js';
 
@@ -22,6 +24,13 @@ router.get('/search', verifyToken, smartSearch);
 
 router.get('/sync', getMongoDBSync);
 router.post('/sync', syncMongoDB);
+router.put('/invoices/:invoiceNumber', verifyToken, upsertSingleInvoice);
+router.delete('/invoices/:invoiceNumber', verifyToken, deleteSingleInvoice);
+router.put('/cost-sheets/:costSheetId', verifyToken, upsertSingleCostSheet);
+router.put('/site-visits/:id', verifyToken, upsertSingleSiteVisit);
+router.put('/followups/:id', verifyToken, upsertSingleFollowup);
+router.put('/matching-requests/:id', verifyToken, upsertSingleMatchingRequest);
+router.put('/leads/:id', verifyToken, upsertSingleLead);
 router.post('/next-id', getNextSequenceCode);
 router.post('/cache-locations', cachePropertyLocations);
 router.post('/purge', verifyToken, purgeRecycledItem);

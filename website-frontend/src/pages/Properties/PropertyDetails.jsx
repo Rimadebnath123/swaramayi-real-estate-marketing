@@ -358,7 +358,7 @@ export default function PropertyDetails() {
               )}
 
               {/* EMI CALCULATOR */}
-              <EMICalculator defaultPrice={property.price} />
+              <EMICalculator defaultPrice={property.price} propertyTitle={property.description || property.title || ''} />
             </div>
 
             {/* RIGHT COLUMN: Enquiry Form, Site Visit Form & Agent Info */}

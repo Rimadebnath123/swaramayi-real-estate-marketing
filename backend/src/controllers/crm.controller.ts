@@ -445,6 +445,8 @@ import { resolveAndPersistLocationAsync, cleanAddressText, isGenericLocation } f
 
 let lastAtlasBackgroundSync = 0;
 let isAtlasBackgroundSyncing = false;
+let lastLiveOverlayRefreshMs = 0;
+const LIVE_OVERLAY_TTL_MS = 10000; // Serve warm RAM cache for 10s between live Atlas overlay refreshes
 
 export async function getMongoDBSync(req: AuthRequest, res: Response) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -495,59 +497,62 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
     });
   }
 
-  // HIGH-PERFORMANCE SERVING: If in-memory store is already hydrated, serve immediately while keeping leads & recycle bin 100% live from MongoDB!
+  // HIGH-PERFORMANCE SERVING: Serve warm RAM cache (with 10s live Atlas overlay TTL to avoid 2s TTFB on every fetch)
   if (!force && dbStore.data && Array.isArray(dbStore.data.properties) && dbStore.data.properties.length > 0) {
-    // Always fetch latest agency_bank_details, recycled_items, and live leads directly from MongoDB
-    try {
-      const [freshBankDetails, freshLeads, freshRecycled, freshUsers, freshSiteVisits, freshFollowups] = await Promise.all([
-        AgencyBankDetailModel.find({}).lean(),
-        mongoose.connection.readyState === 1 ? LeadModel.find({}).sort({ created_at: -1 }).lean() : Promise.resolve(null),
-        mongoose.connection.readyState === 1 ? RecycleBinModel.find({}).lean() : Promise.resolve(null),
-        mongoose.connection.readyState === 1 ? UserModel.find({}).lean() : Promise.resolve(null),
-        mongoose.connection.readyState === 1 ? SiteVisitModel.find({}).lean() : Promise.resolve(null),
-        mongoose.connection.readyState === 1 ? FollowupModel.find({}).lean() : Promise.resolve(null)
-      ]);
-      if (Array.isArray(freshUsers) && freshUsers.length > 0) {
-        dbStore.data.users = freshUsers as any;
-      }
-      if (Array.isArray(freshSiteVisits)) {
-        dbStore.data.site_visits = freshSiteVisits as any;
-      }
-      if (Array.isArray(freshFollowups)) {
-        dbStore.data.followups = freshFollowups as any;
-      }
-      if (Array.isArray(freshBankDetails) && freshBankDetails.length > 0) {
-        (dbStore.data as any).agency_bank_details = freshBankDetails;
-        (dbStore.data as any).bank_details = freshBankDetails;
-      }
-      if (Array.isArray(freshRecycled)) {
-        (dbStore.data as any).recycled_items = freshRecycled;
-      }
-      if (Array.isArray(freshLeads)) {
-        const recycledLeadIds = new Set<string>();
-        const recycledSource = Array.isArray(freshRecycled)
-          ? freshRecycled
-          : (Array.isArray((dbStore.data as any).recycled_items) ? (dbStore.data as any).recycled_items : []);
-        recycledSource.forEach((r: any) => {
-          const cat = String(r?.category || r?.type || '').toLowerCase();
-          if (cat.includes('lead')) {
-            [r.id, r.lead_number, r.originalData?.id, r.originalData?.lead_number]
-              .map((v: any) => String(v || '').trim().toLowerCase())
-              .filter(Boolean)
-              .forEach((v: string) => recycledLeadIds.add(v));
-          }
-        });
-        dbStore.data.leads = freshLeads.filter((l: any) => {
-          if (!l || typeof l !== 'object') return false;
-          if (l.is_test === true || l.is_demo === true || l.is_dummy === true || l.test_record === true) return false;
-          const lid = String(l.id || '').trim().toLowerCase();
-          const lnum = String(l.lead_number || '').trim().toLowerCase();
-          if (lid && recycledLeadIds.has(lid)) return false;
-          if (lnum && recycledLeadIds.has(lnum)) return false;
-          return true;
-        }) as any;
-      }
-    } catch (_e) {}
+    const overlayNow = Date.now();
+    if (overlayNow - lastLiveOverlayRefreshMs >= LIVE_OVERLAY_TTL_MS) {
+      lastLiveOverlayRefreshMs = overlayNow;
+      try {
+        const [freshBankDetails, freshLeads, freshRecycled, freshUsers, freshSiteVisits, freshFollowups] = await Promise.all([
+          AgencyBankDetailModel.find({}).lean(),
+          mongoose.connection.readyState === 1 ? LeadModel.find({}).sort({ created_at: -1 }).lean() : Promise.resolve(null),
+          mongoose.connection.readyState === 1 ? RecycleBinModel.find({}).lean() : Promise.resolve(null),
+          mongoose.connection.readyState === 1 ? UserModel.find({}).lean() : Promise.resolve(null),
+          mongoose.connection.readyState === 1 ? SiteVisitModel.find({}).lean() : Promise.resolve(null),
+          mongoose.connection.readyState === 1 ? FollowupModel.find({}).lean() : Promise.resolve(null)
+        ]);
+        if (Array.isArray(freshUsers) && freshUsers.length > 0) {
+          dbStore.data.users = freshUsers as any;
+        }
+        if (Array.isArray(freshSiteVisits)) {
+          dbStore.data.site_visits = freshSiteVisits as any;
+        }
+        if (Array.isArray(freshFollowups)) {
+          dbStore.data.followups = freshFollowups as any;
+        }
+        if (Array.isArray(freshBankDetails) && freshBankDetails.length > 0) {
+          (dbStore.data as any).agency_bank_details = freshBankDetails;
+          (dbStore.data as any).bank_details = freshBankDetails;
+        }
+        if (Array.isArray(freshRecycled)) {
+          (dbStore.data as any).recycled_items = freshRecycled;
+        }
+        if (Array.isArray(freshLeads)) {
+          const recycledLeadIds = new Set<string>();
+          const recycledSource = Array.isArray(freshRecycled)
+            ? freshRecycled
+            : (Array.isArray((dbStore.data as any).recycled_items) ? (dbStore.data as any).recycled_items : []);
+          recycledSource.forEach((r: any) => {
+            const cat = String(r?.category || r?.type || '').toLowerCase();
+            if (cat.includes('lead')) {
+              [r.id, r.lead_number, r.originalData?.id, r.originalData?.lead_number]
+                .map((v: any) => String(v || '').trim().toLowerCase())
+                .filter(Boolean)
+                .forEach((v: string) => recycledLeadIds.add(v));
+            }
+          });
+          dbStore.data.leads = freshLeads.filter((l: any) => {
+            if (!l || typeof l !== 'object') return false;
+            if (l.is_test === true || l.is_demo === true || l.is_dummy === true || l.test_record === true) return false;
+            const lid = String(l.id || '').trim().toLowerCase();
+            const lnum = String(l.lead_number || '').trim().toLowerCase();
+            if (lid && recycledLeadIds.has(lid)) return false;
+            if (lnum && recycledLeadIds.has(lnum)) return false;
+            return true;
+          }) as any;
+        }
+      } catch (_e) {}
+    }
 
     const now = Date.now();
     // Non-blocking background sync every 60 seconds to ensure fresh data without holding up the user
@@ -719,14 +724,19 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
       }
       dbStore.save();
 
-      if (mongoose.connection.readyState === 1) {
-        const filterOr: any[] = [];
-        if (cleanProp.id) filterOr.push({ id: cleanProp.id });
-        if (cleanProp.property_code) filterOr.push({ property_code: cleanProp.property_code });
-        const filter = filterOr.length > 0 ? { $or: filterOr } : { id: cleanProp.id };
-        const { _id, ...setFields } = cleanProp;
-        await PropertyModel.updateOne(filter, { $set: setFields }, { upsert: true });
+      if (mongoose.connection.readyState !== 1) {
+        return res.status(503).json({
+          status: 'ERROR',
+          message: 'MongoDB Atlas is not connected. Property could not be saved.'
+        });
       }
+
+      const filterOr: any[] = [];
+      if (cleanProp.id) filterOr.push({ id: cleanProp.id });
+      if (cleanProp.property_code) filterOr.push({ property_code: cleanProp.property_code });
+      const filter = filterOr.length > 0 ? { $or: filterOr } : { id: cleanProp.id };
+      const { _id, ...setFields } = cleanProp;
+      await PropertyModel.updateOne(filter, { $set: setFields }, { upsert: true });
 
       // Non-blocking background address enrichment if location is still generic
       const needsResolve =
@@ -780,8 +790,32 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
       return false;
     };
 
-    // Keep snapshot of existing in-memory properties for smart delta persistence
+    // Keep snapshots of existing in-memory collections BEFORE mutation for universal smart delta persistence
     const prevProperties = Array.isArray(dbStore.data.properties) ? [...dbStore.data.properties] : [];
+    const prevSnapshots: Record<string, any[]> = {
+      customers: Array.isArray(dbStore.data.customers) ? [...dbStore.data.customers] : [],
+      leads: Array.isArray(dbStore.data.leads) ? [...dbStore.data.leads] : [],
+      bookings: Array.isArray(dbStore.data.bookings) ? [...dbStore.data.bookings] : [],
+      invoices: Array.isArray(dbStore.data.invoices) ? [...dbStore.data.invoices] : [],
+      agreements: Array.isArray(dbStore.data.agreements) ? [...dbStore.data.agreements] : [],
+      site_visits: Array.isArray(dbStore.data.site_visits) ? [...dbStore.data.site_visits] : [],
+      cost_sheets: Array.isArray((dbStore.data as any).cost_sheets) ? [...(dbStore.data as any).cost_sheets] : [],
+      cost_sheet_shares: Array.isArray((dbStore.data as any).cost_sheet_shares) ? [...(dbStore.data as any).cost_sheet_shares] : [],
+      followups: Array.isArray(dbStore.data.followups) ? [...dbStore.data.followups] : [],
+      property_units: Array.isArray(dbStore.data.property_units) ? [...dbStore.data.property_units] : [],
+      role_permissions: Array.isArray(dbStore.data.role_permissions) ? [...dbStore.data.role_permissions] : [],
+      custom_roles: Array.isArray((dbStore.data as any).custom_roles) ? [...(dbStore.data as any).custom_roles] : [],
+      notifications: Array.isArray((dbStore.data as any).notifications) ? [...(dbStore.data as any).notifications] : [],
+      matching_requests: Array.isArray((dbStore.data as any).matching_requests) ? [...(dbStore.data as any).matching_requests] : [],
+      pva_agreements: Array.isArray((dbStore.data as any).pva_agreements) ? [...(dbStore.data as any).pva_agreements] : [],
+      sourcing_requests: Array.isArray((dbStore.data as any).sourcing_requests) ? [...(dbStore.data as any).sourcing_requests] : [],
+      visit_feedbacks: Array.isArray((dbStore.data as any).visit_feedbacks) ? [...(dbStore.data as any).visit_feedbacks] : [],
+      developers: Array.isArray((dbStore.data as any).developers) ? [...(dbStore.data as any).developers] : [],
+      verified_dev_projects: Array.isArray((dbStore.data as any).verified_dev_projects) ? [...(dbStore.data as any).verified_dev_projects] : [],
+      rating_invites: Array.isArray((dbStore.data as any).rating_invites) ? [...(dbStore.data as any).rating_invites] : [],
+      recycled_items: Array.isArray((dbStore.data as any).recycled_items) ? [...(dbStore.data as any).recycled_items] : [],
+      files: Array.isArray((dbStore.data as any).files) ? [...(dbStore.data as any).files] : []
+    };
 
     if (Array.isArray(payload.leads)) {
       const incomingLeads = payload.leads.filter((l: any) => !isTestRecord(l));
@@ -1081,12 +1115,111 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
     // Persist full in-memory data to local disk store immediately
     dbStore.save();
 
-    // SMART DELTA CLUSTER WRITE:
-    // Only send new or updated properties to MongoDB Atlas, avoiding costly 600+ record bulkWrites
+    // UNIVERSAL SMART DELTA CLUSTER WRITE:
+    // Only send new or changed records to MongoDB Atlas across ALL CRM collections
     const mongoPayload: any = { ...payload };
+    const deltaCollections: string[] = [];
+    let anyNewRecordAcrossCollections = false;
     if (Array.isArray(payload.agency_bank_details) || Array.isArray(payload.bank_details)) {
       mongoPayload._syncBankDetails = true;
     }
+
+    const computeCollectionDelta = (
+      incoming: any[],
+      previous: any[],
+      getKey: (item: any) => string
+    ): { delta: any[]; isFiltered: boolean; hasNewRecord: boolean } => {
+      if (!Array.isArray(previous) || previous.length === 0) {
+        return { delta: incoming, isFiltered: false, hasNewRecord: incoming.length > 0 };
+      }
+      const prevMap = new Map<string, any>();
+      for (const item of previous) {
+        const k = getKey(item);
+        if (k) prevMap.set(k, item);
+      }
+      let hasNewRecord = false;
+      const delta: any[] = [];
+      for (const item of incoming) {
+        const k = getKey(item);
+        if (!k) {
+          delta.push(item);
+          hasNewRecord = true;
+          continue;
+        }
+        const prev = prevMap.get(k);
+        if (!prev) {
+          delta.push(item);
+          hasNewRecord = true;
+          continue;
+        }
+        const nextTs = item.updated_at || item.updatedAt;
+        const prevTs = prev.updated_at || prev.updatedAt;
+        if (nextTs && prevTs && nextTs !== prevTs) {
+          delta.push(item);
+          continue;
+        }
+        if (JSON.stringify(item) !== JSON.stringify(prev)) {
+          delta.push(item);
+        }
+      }
+      return { delta, isFiltered: delta.length < incoming.length, hasNewRecord };
+    };
+
+    if (!payload.sync_all && payload._allowFullReset !== true) {
+      const deltaSpecs: Array<{ key: string; getKey: (r: any) => string; allowDeleteSkip?: boolean }> = [
+        { key: 'customers', getKey: (r) => String(r?.customer_number || r?.customerNumber || r?.id || '').trim().toUpperCase() },
+        { key: 'leads', getKey: (r) => String(r?.lead_number || r?.id || '').trim().toUpperCase(), allowDeleteSkip: true },
+        { key: 'bookings', getKey: (r) => String(r?.booking_code || r?.id || '').trim().toUpperCase() },
+        { key: 'invoices', getKey: (r) => String(r?.invoice_number || r?.id || '').trim().toUpperCase(), allowDeleteSkip: true },
+        { key: 'agreements', getKey: (r) => String(r?.agreement_code || r?.id || '').trim().toUpperCase() },
+        { key: 'site_visits', getKey: (r) => String(r?.visitId || r?.visitScheduleId || r?.site_visit_code || r?.id || '').trim().toUpperCase(), allowDeleteSkip: true },
+        { key: 'cost_sheets', getKey: (r) => String(r?.costSheetId || r?.id || '').trim().toUpperCase(), allowDeleteSkip: true },
+        { key: 'cost_sheet_shares', getKey: (r) => String(r?.id || r?._id || '').trim().toUpperCase() },
+        { key: 'followups', getKey: (r) => String(r?.id || r?._id || '').trim().toUpperCase(), allowDeleteSkip: true },
+        { key: 'property_units', getKey: (r) => String(r?.id || r?.unit_code || r?._id || '').trim().toUpperCase() },
+        { key: 'role_permissions', getKey: (r) => String(r?.role_key || r?.role_code || r?.id || '').trim().toUpperCase() },
+        { key: 'custom_roles', getKey: (r) => String(r?.key || r?.id || '').trim().toUpperCase() },
+        { key: 'notifications', getKey: (r) => String(r?.id || r?._id || '').trim().toUpperCase() },
+        { key: 'matching_requests', getKey: (r) => String(r?.matchingId || r?.requestId || r?.id || '').trim().toUpperCase() },
+        { key: 'pva_agreements', getKey: (r) => String(r?.projectVisitAgreementId || r?.id || '').trim().toUpperCase() },
+        { key: 'sourcing_requests', getKey: (r) => String(r?.requestId || r?.id || '').trim().toUpperCase() },
+        { key: 'visit_feedbacks', getKey: (r) => String(r?.id || r?.visitId || '').trim().toUpperCase() },
+        { key: 'developers', getKey: (r) => String(r?.id || r?.name || '').trim().toUpperCase(), allowDeleteSkip: true },
+        { key: 'verified_dev_projects', getKey: (r) => String(r?.key || `${String(r?.developer || '').toLowerCase().trim()}:::${String(r?.project || '').toLowerCase().trim()}`).trim().toUpperCase() },
+        { key: 'rating_invites', getKey: (r) => String(r?.id || r?._id || '').trim().toUpperCase(), allowDeleteSkip: true },
+        { key: 'recycled_items', getKey: (r) => String(r?.id || r?._id || '').trim().toUpperCase() },
+        { key: 'files', getKey: (r) => String(r?.id || r?._id || '').trim().toUpperCase() }
+      ];
+
+      for (const spec of deltaSpecs) {
+        const incomingArr = mongoPayload[spec.key];
+        const prevArr = prevSnapshots[spec.key];
+        if (!Array.isArray(incomingArr) || !Array.isArray(prevArr) || prevArr.length === 0) {
+          if (Array.isArray(incomingArr) && incomingArr.length > 0) anyNewRecordAcrossCollections = true;
+          continue;
+        }
+        // Only apply delta filtering when no items were removed (or for collections using explicit delete IDs)
+        const noRemovals = spec.allowDeleteSkip === true || incomingArr.length >= prevArr.length;
+        if (!noRemovals) {
+          anyNewRecordAcrossCollections = true;
+          continue;
+        }
+        const { delta, isFiltered, hasNewRecord } = computeCollectionDelta(incomingArr, prevArr, spec.getKey);
+        if (hasNewRecord) anyNewRecordAcrossCollections = true;
+        if (delta.length === 0) {
+          delete mongoPayload[spec.key];
+        } else if (isFiltered) {
+          mongoPayload[spec.key] = delta;
+          deltaCollections.push(spec.key);
+        } else if (incomingArr.length === prevArr.length) {
+          // Safe guard: same length means pure update, never run $nin deleteMany
+          deltaCollections.push(spec.key);
+        }
+      }
+    } else {
+      anyNewRecordAcrossCollections = true;
+    }
+
     if (Array.isArray(payload.properties) && prevProperties.length > 0 && !payload.sync_all) {
       const prevMap = new Map<string, any>();
       prevProperties.forEach((p: any) => {
@@ -1098,7 +1231,10 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
         const k = String(p.property_code || p.code || p.id || '').trim().toUpperCase();
         if (!k) return true;
         const prev = prevMap.get(k);
-        if (!prev) return true; // Brand new property!
+        if (!prev) {
+          anyNewRecordAcrossCollections = true;
+          return true;
+        }
         if (p.updated_at && prev.updated_at && p.updated_at !== prev.updated_at) return true;
         if (p.final_price !== prev.final_price) return true;
         if (p.status !== prev.status) return true;
@@ -1112,11 +1248,31 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
         return JSON.stringify(p) !== JSON.stringify(prev);
       });
 
-      // Handle any deleted properties removed from array
       const currentKeys = new Set(payload.properties.map((p: any) => String(p.property_code || p.code || p.id || '').trim().toUpperCase()).filter(Boolean));
-      const removedCodes = prevProperties
-        .map((p: any) => String(p.property_code || p.code || p.id || '').trim())
-        .filter(k => k && !currentKeys.has(k.toUpperCase()));
+      const explicitPropDeleteSet = new Set<string>();
+      if (Array.isArray(payload.deleted_property_ids)) {
+        payload.deleted_property_ids.forEach((v: any) => {
+          const s = String(v || '').trim().toUpperCase();
+          if (s) explicitPropDeleteSet.add(s);
+        });
+      }
+      if (Array.isArray(payload.recycled_items)) {
+        payload.recycled_items.forEach((r: any) => {
+          const cat = String(r?.category || r?.type || '').toLowerCase();
+          if (cat === 'property' || cat === 'project') {
+            [r.id, r.originalData?.property_code, r.originalData?.code, r.originalData?.id]
+              .map((v: any) => String(v || '').trim().toUpperCase())
+              .filter(Boolean)
+              .forEach((s: string) => explicitPropDeleteSet.add(s));
+          }
+        });
+      }
+
+      const removedCodes = (payload._allowFullReset === true || explicitPropDeleteSet.size > 0)
+        ? prevProperties
+            .map((p: any) => String(p.property_code || p.code || p.id || '').trim())
+            .filter(k => k && !currentKeys.has(k.toUpperCase()) && (payload._allowFullReset === true || explicitPropDeleteSet.has(k.toUpperCase())))
+        : [];
 
       if (removedCodes.length > 0) {
         PropertyModel.deleteMany({
@@ -1127,62 +1283,122 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
         }).catch((e: any) => console.warn('Remove deleted properties note:', e.message));
       }
 
-      // If delta has specific records to sync, only write those to Atlas for lightning speed
-      if (deltaProps.length > 0 && deltaProps.length < payload.properties.length) {
+      if (deltaProps.length === 0) {
+        delete mongoPayload.properties;
+      } else if (deltaProps.length < payload.properties.length) {
         mongoPayload.properties = deltaProps;
+        deltaCollections.push('properties');
       }
     }
 
-    // Ensure any properties being written to MongoDB have detailed resolved addresses persisted
-    if (Array.isArray(mongoPayload.properties) && mongoPayload.properties.length > 0) {
-      const enrichedMap = new Map<string, any>();
-      mongoPayload.properties = await Promise.all(
-        mongoPayload.properties.map(async (p: any) => {
-          const needsResolve =
-            isGenericLocation(p?.locality) ||
-            isGenericLocation(p?.full_address || p?.address) ||
-            String(p?.full_address || '').toLowerCase().includes('greater kolkata');
-          const nextP = needsResolve ? await resolveAndPersistLocationAsync(p) : {
-            ...p,
-            locality: cleanAddressText(p.locality),
-            full_address: cleanAddressText(p.full_address || p.address || p.locality),
-            address: cleanAddressText(p.address || p.full_address || p.locality)
-          };
-          const key = String(nextP.property_code || nextP.code || nextP.id || '');
-          if (key) enrichedMap.set(key.toUpperCase(), nextP);
-          return nextP;
-        })
-      );
-      if (Array.isArray(dbStore.data.properties) && enrichedMap.size > 0) {
-        dbStore.data.properties = dbStore.data.properties.map((p: any) => {
-          const k = String(p.property_code || p.code || p.id || '').toUpperCase();
-          return (k && enrichedMap.get(k)) || p;
-        });
-      }
+    mongoPayload._deltaCollections = deltaCollections;
+    if (!anyNewRecordAcrossCollections && payload._allowFullReset !== true) {
+      mongoPayload._skipCounters = true;
     }
 
-    // Ensure every developer project stored in MongoDB also has detailed resolved address fields
-    if (Array.isArray(mongoPayload.developers) && mongoPayload.developers.length > 0) {
-      mongoPayload.developers = await Promise.all(
-        mongoPayload.developers.map(async (dev: any) => {
-          if (!dev || !Array.isArray(dev.projects) || dev.projects.length === 0) return dev;
-          const updatedProjects = await Promise.all(
-            dev.projects.map(async (proj: any) => {
-              if (!proj || typeof proj !== 'object') return proj;
-              const needsResolve =
-                isGenericLocation(proj.locality) ||
-                isGenericLocation(proj.full_address || proj.address) ||
-                String(proj.full_address || '').toLowerCase().includes('greater kolkata');
-              return needsResolve ? await resolveAndPersistLocationAsync(proj) : proj;
-            })
-          );
-          return { ...dev, projects: updatedProjects };
-        })
-      );
-      (dbStore.data as any).developers = mongoPayload.developers;
+    // Collect candidates for non-blocking background geocoding (never blocks user's Save response!)
+    const propsToGeocode = Array.isArray(mongoPayload.properties)
+      ? mongoPayload.properties.filter((p: any) =>
+          isGenericLocation(p?.locality) ||
+          isGenericLocation(p?.full_address || p?.address) ||
+          String(p?.full_address || '').toLowerCase().includes('greater kolkata')
+        )
+      : [];
+    const devsToGeocode = Array.isArray(mongoPayload.developers)
+      ? mongoPayload.developers.filter((dev: any) =>
+          dev && Array.isArray(dev.projects) && dev.projects.some((proj: any) =>
+            proj && typeof proj === 'object' && (
+              isGenericLocation(proj.locality) ||
+              isGenericLocation(proj.full_address || proj.address) ||
+              String(proj.full_address || '').toLowerCase().includes('greater kolkata')
+            )
+          )
+        )
+      : [];
+
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({
+        status: 'ERROR',
+        message: 'MongoDB Atlas is not connected. Changes could not be saved.'
+      });
     }
 
     await syncToMongoDB(mongoPayload);
+    // Keep warm overlay timestamp current since dbStore.data already has latest writes
+    lastLiveOverlayRefreshMs = Date.now();
+
+    // Respond immediately — run slow external geocoding in background
+    res.json({
+      status: 'SUCCESS',
+      message: 'Data successfully synced with MongoDB Atlas Cluster & Database Store',
+      synced_at: new Date().toISOString()
+    });
+
+    if (propsToGeocode.length > 0 || devsToGeocode.length > 0) {
+      setImmediate(async () => {
+        try {
+          if (propsToGeocode.length > 0) {
+            const enrichedProps = await Promise.all(
+              propsToGeocode.map((p: any) => resolveAndPersistLocationAsync(p).catch(() => null))
+            );
+            const propOps: any[] = [];
+            for (const ep of enrichedProps) {
+              if (!ep) continue;
+              const filter = ep.property_code ? { property_code: String(ep.property_code) } : (ep.id ? { id: String(ep.id) } : null);
+              if (!filter) continue;
+              propOps.push({
+                updateOne: {
+                  filter,
+                  update: {
+                    $set: {
+                      locality: ep.locality,
+                      full_address: ep.full_address,
+                      address: ep.address,
+                      city: ep.city,
+                      resolvedSearchText: ep.resolvedSearchText
+                    }
+                  }
+                }
+              });
+            }
+            if (propOps.length > 0 && mongoose.connection.readyState === 1) {
+              await PropertyModel.bulkWrite(propOps, { ordered: false }).catch(() => {});
+            }
+          }
+
+          if (devsToGeocode.length > 0) {
+            const devOps: any[] = [];
+            for (const dev of devsToGeocode) {
+              const updatedProjects = await Promise.all(
+                dev.projects.map(async (proj: any) => {
+                  if (!proj || typeof proj !== 'object') return proj;
+                  const needs =
+                    isGenericLocation(proj.locality) ||
+                    isGenericLocation(proj.full_address || proj.address) ||
+                    String(proj.full_address || '').toLowerCase().includes('greater kolkata');
+                  return needs ? await resolveAndPersistLocationAsync(proj).catch(() => proj) : proj;
+                })
+              );
+              const filter = dev.id ? { id: String(dev.id) } : (dev.name ? { name: String(dev.name) } : null);
+              if (filter) {
+                devOps.push({
+                  updateOne: {
+                    filter,
+                    update: { $set: { projects: updatedProjects } }
+                  }
+                });
+              }
+            }
+            if (devOps.length > 0 && mongoose.connection.readyState === 1) {
+              await DeveloperModel.bulkWrite(devOps, { ordered: false }).catch(() => {});
+            }
+          }
+        } catch (bgErr: any) {
+          console.warn('Background geocoding note:', bgErr?.message);
+        }
+      });
+    }
+    return;
   }
   return res.json({
     status: 'SUCCESS',
@@ -1564,5 +1780,126 @@ export async function cachePropertyLocations(req: AuthRequest, res: Response) {
   } catch (err: any) {
     return res.status(500).json({ status: 'ERROR', message: err?.message || 'Failed to cache locations' });
   }
+}
+
+// ============================================================================
+// PHASE 4: FAST SINGLE-RECORD REST ENDPOINTS (bypass full-array /crm/sync)
+// ============================================================================
+async function upsertSingleCrmRecord(
+  req: AuthRequest,
+  res: Response,
+  opts: {
+    model: mongoose.Model<any>;
+    storeKey: string;
+    primaryField: string;
+    fallbackField?: string;
+    paramName: string;
+    label: string;
+  }
+) {
+  try {
+    const rawKey = decodeURIComponent(String(req.params[opts.paramName] || '')).trim();
+    const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+    if (!rawKey) {
+      return res.status(400).json({ status: 'ERROR', message: `${opts.label} identifier is required.` });
+    }
+    delete body._id;
+    delete body.__v;
+    const nowIso = new Date().toISOString();
+    body.updated_at = body.updated_at || nowIso;
+    if (!body[opts.primaryField]) body[opts.primaryField] = rawKey;
+    if (opts.fallbackField && !body[opts.fallbackField]) body[opts.fallbackField] = rawKey;
+
+    const filter = opts.fallbackField
+      ? { $or: [{ [opts.primaryField]: rawKey }, { [opts.fallbackField]: rawKey }] }
+      : { [opts.primaryField]: rawKey };
+
+    let saved: any = body;
+    if (mongoose.connection.readyState === 1) {
+      saved = await opts.model.findOneAndUpdate(
+        filter,
+        { $set: body },
+        { upsert: true, new: true, lean: true }
+      );
+    }
+
+    const currentList = Array.isArray((dbStore.data as any)[opts.storeKey])
+      ? [...(dbStore.data as any)[opts.storeKey]]
+      : [];
+    const keyLower = rawKey.toLowerCase();
+    const idx = currentList.findIndex((item: any) =>
+      String(item?.[opts.primaryField] || '').toLowerCase() === keyLower ||
+      (opts.fallbackField && String(item?.[opts.fallbackField] || '').toLowerCase() === keyLower)
+    );
+    if (idx >= 0) {
+      currentList[idx] = { ...currentList[idx], ...saved };
+    } else {
+      currentList.unshift(saved);
+    }
+    (dbStore.data as any)[opts.storeKey] = currentList;
+    lastLiveOverlayRefreshMs = Date.now();
+    setImmediate(() => { try { dbStore.save(); } catch {} });
+
+    return res.json({ status: 'SUCCESS', message: `${opts.label} saved.`, data: saved });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'ERROR', message: err?.message || `Failed to save ${opts.label}` });
+  }
+}
+
+export async function upsertSingleInvoice(req: AuthRequest, res: Response) {
+  return upsertSingleCrmRecord(req, res, {
+    model: InvoiceModel, storeKey: 'invoices', primaryField: 'invoice_number', fallbackField: 'id', paramName: 'invoiceNumber', label: 'Invoice'
+  });
+}
+
+export async function deleteSingleInvoice(req: AuthRequest, res: Response) {
+  try {
+    const rawKey = decodeURIComponent(String(req.params.invoiceNumber || '')).trim();
+    if (!rawKey) return res.status(400).json({ status: 'ERROR', message: 'Invoice number is required.' });
+    if (mongoose.connection.readyState === 1) {
+      await InvoiceModel.deleteOne({ $or: [{ invoice_number: rawKey }, { id: rawKey }] });
+    }
+    if (Array.isArray(dbStore.data.invoices)) {
+      const k = rawKey.toLowerCase();
+      dbStore.data.invoices = dbStore.data.invoices.filter((i: any) =>
+        String(i?.invoice_number || '').toLowerCase() !== k && String(i?.id || '').toLowerCase() !== k
+      );
+    }
+    lastLiveOverlayRefreshMs = Date.now();
+    setImmediate(() => { try { dbStore.save(); } catch {} });
+    return res.json({ status: 'SUCCESS', message: 'Invoice deleted.' });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'ERROR', message: err?.message || 'Failed to delete invoice' });
+  }
+}
+
+export async function upsertSingleCostSheet(req: AuthRequest, res: Response) {
+  return upsertSingleCrmRecord(req, res, {
+    model: CostSheetModel, storeKey: 'cost_sheets', primaryField: 'costSheetId', fallbackField: 'id', paramName: 'costSheetId', label: 'Cost Sheet'
+  });
+}
+
+export async function upsertSingleSiteVisit(req: AuthRequest, res: Response) {
+  return upsertSingleCrmRecord(req, res, {
+    model: SiteVisitModel, storeKey: 'site_visits', primaryField: 'visitId', fallbackField: 'id', paramName: 'id', label: 'Site Visit'
+  });
+}
+
+export async function upsertSingleFollowup(req: AuthRequest, res: Response) {
+  return upsertSingleCrmRecord(req, res, {
+    model: FollowupModel, storeKey: 'followups', primaryField: 'id', paramName: 'id', label: 'Follow-up'
+  });
+}
+
+export async function upsertSingleMatchingRequest(req: AuthRequest, res: Response) {
+  return upsertSingleCrmRecord(req, res, {
+    model: MatchingRequestModel, storeKey: 'matching_requests', primaryField: 'requestId', fallbackField: 'id', paramName: 'id', label: 'Matching Request'
+  });
+}
+
+export async function upsertSingleLead(req: AuthRequest, res: Response) {
+  return upsertSingleCrmRecord(req, res, {
+    model: LeadModel, storeKey: 'leads', primaryField: 'lead_number', fallbackField: 'id', paramName: 'id', label: 'Lead'
+  });
 }
 

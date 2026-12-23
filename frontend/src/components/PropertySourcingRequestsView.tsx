@@ -51,6 +51,7 @@ interface PropertySourcingRequestsViewProps {
   syncAllToMongoDB?: (overrideData?: any) => Promise<void> | void;
   bankDetails?: any[];
   setBankDetails?: React.Dispatch<React.SetStateAction<any[]>>;
+  setShowUpdateRequirementModal?: (val: any) => void;
 }
 
 export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsViewProps> = ({
@@ -70,7 +71,8 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
   costSheetShares = [],
   scheduledVisits = [],
   onRecycleItem,
-  syncAllToMongoDB
+  syncAllToMongoDB,
+  setShowUpdateRequirementModal
 }) => {
   const [internalSourcingRequests, setInternalSourcingRequests] = useState<any[]>([]);
 
@@ -747,10 +749,30 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
                             <button
                               onClick={() => setShowLeadDetailsModal({ open: true, request: req })}
                               style={{ background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)', color: '#ffffff', border: 'none', padding: '5px 10px', borderRadius: '6px', fontWeight: '800', fontSize: '0.73rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}
-                              title="View complete Create New Lead 360° details & sourcing reason"
+                              title="View complete 9-Step Lead & Sourcing details"
                             >
                               <Eye size={13} /> Lead Details
                             </button>
+                            {setShowUpdateRequirementModal && (
+                              <button
+                                onClick={() => setShowUpdateRequirementModal({
+                                  open: true,
+                                  customer: {
+                                    custName: req.customer_name || req.lead_details?.customer_name || 'Customer',
+                                    custCode: req.customer_number || req.lead_details?.customer_number || req.customer_id || '',
+                                    mobile: req.mobile || req.lead_details?.mobile || '',
+                                    matchId: req.matching_id || req.lead_details?.matching_id || '',
+                                    prefArea: req.preferred_locality || '',
+                                    locality: req.preferred_locality || '',
+                                    reason: req.sourcing_reason || req.notes || ''
+                                  }
+                                })}
+                                style={{ background: '#eab308', color: '#0f172a', border: 'none', padding: '5px 10px', borderRadius: '6px', fontWeight: '900', fontSize: '0.73rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}
+                                title="Edit 9-Step Lead & Customer Requirements"
+                              >
+                                <Edit3 size={13} /> Edit
+                              </button>
+                            )}
                             <button
                               onClick={() => {
                                 setUpdateForm({
@@ -968,31 +990,139 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
         </div>
       )}
 
-      {/* COMPLETE LEAD 360° SPECIFICATION & SOURCING DETAILS MODAL */}
+      {/* COMPLETE LEAD 360° SPECIFICATION & SOURCING DETAILS MODAL (ALL 9 STEPS) */}
       {showLeadDetailsModal && showLeadDetailsModal.request && (() => {
         const req = showLeadDetailsModal.request;
         const details = req.lead_details || {};
-        const custName = req.customer_name || details.customer_name || 'Customer';
-        const mobile = req.mobile || details.mobile || '';
-        const custNo = req.customer_number || details.customer_number || req.customer_id || 'N/A';
-        const leadId = req.lead_id || details.lead_number || 'N/A';
+        const cleanMob = String(req.mobile || details.mobile || '').replace(/\D/g, '').slice(-10);
+        const rawCustNo = String(req.customer_number || details.customer_number || req.customer_id || '').trim().toLowerCase();
+        const rawLeadId = String(req.lead_id || details.lead_number || '').trim().toLowerCase();
+
+        const linkedCust = (customers || []).find((c: any) => {
+          const cNo = String(c?.customer_number || c?.customer_id || '').trim().toLowerCase();
+          const cMob = String(c?.mobile || c?.phone || '').replace(/\D/g, '').slice(-10);
+          return (rawCustNo && cNo && rawCustNo === cNo) || (cleanMob.length >= 7 && cMob && cleanMob === cMob);
+        }) || {};
+
+        const linkedLead = (leadsList || []).find((l: any) => {
+          const lNo = String(l?.lead_number || l?.id || '').trim().toLowerCase();
+          const lMob = String(l?.mobile || l?.phone || '').replace(/\D/g, '').slice(-10);
+          return (rawLeadId && lNo && rawLeadId === lNo) || (cleanMob.length >= 7 && lMob && cleanMob === lMob);
+        }) || {};
+
+        const pick = (...vals: any[]) => {
+          for (const v of vals) {
+            if (Array.isArray(v) && v.length > 0) return v;
+            if (v !== undefined && v !== null && String(v).trim() !== '' && String(v).trim() !== 'N/A') return v;
+          }
+          return '';
+        };
+        const formatArr = (val: any, fallback = 'Not Specified') => {
+          if (Array.isArray(val)) return val.length > 0 ? val.join(', ') : fallback;
+          return val ? String(val) : fallback;
+        };
+
+        const custName = pick(req.customer_name, details.customer_name, linkedCust.name, linkedCust.full_name, linkedLead.customer_name, linkedLead.name) || 'Customer';
+        const mobile = pick(req.mobile, details.mobile, linkedCust.mobile, linkedLead.mobile) || '';
+        const custNo = pick(req.customer_number, details.customer_number, req.customer_id, linkedCust.customer_number) || 'N/A';
+        const leadId = pick(req.lead_id, details.lead_number, linkedLead.lead_number, linkedCust.lead_number) || 'N/A';
         const sourcingId = req.id || req.sourcing_id || 'N/A';
-        const matchingId = req.matching_id || details.matching_id || 'N/A';
+        const matchingId = pick(req.matching_id, details.matching_id, linkedCust.matchingId) || 'N/A';
         const sourcingReason = req.sourcing_reason || req.notes || details.sourcing_reason || 'Property sourcing request initiated.';
+
+        // Step 1: Lead Source Attribution & Marketing Details
+        const leadSource = pick(details.lead_source, linkedCust.lead_source, linkedCust.source, linkedLead.lead_source, linkedLead.source, req.source) || 'Direct / Organic';
+        const campaignId = pick(details.campaign_id, linkedCust.campaign_id, linkedCust.project_posting_id, linkedLead.campaign_id, linkedLead.project_posting_id) || 'N/A';
+        const searchedPropCode = pick(details.searched_property_code, linkedCust.searched_property_code, linkedCust.utm_source, linkedLead.searched_property_code) || 'N/A';
+        const referrer = pick(details.referrer, linkedCust.referrer, linkedCust.referral_name, linkedLead.referrer, linkedLead.referral_name) || 'N/A';
+
+        // Step 2: Customer Identity, Contact & Engagement Status
+        const callDisposition = pick(details.call_disposition, linkedCust.call_disposition, linkedLead.call_disposition, linkedLead.lead_status) || 'CONNECTED_INTERESTED';
+        const secondaryPhone = pick(details.secondary_phone, details.alternate_mobile, linkedCust.secondary_phone, linkedCust.alternate_mobile, linkedLead.secondary_phone) || 'N/A';
+        const whatsapp = pick(details.whatsapp, linkedCust.whatsapp, linkedLead.whatsapp, mobile) || 'N/A';
+        const email = pick(req.email, details.email, linkedCust.email, linkedLead.email) || 'N/A';
+        const language = pick(details.language, linkedCust.language, linkedLead.language) || 'Bengali / English';
+        const city = pick(details.city, linkedCust.city, linkedLead.city) || 'Kolkata';
+        const locality = pick(details.locality, linkedCust.locality, linkedCust.address, linkedLead.locality, linkedLead.address, req.preferred_locality) || 'N/A';
+        const pincode = pick(details.pincode, details.pin_code, linkedCust.pincode, linkedCust.pin_code, linkedLead.pincode) || 'N/A';
+        const followupDate = pick(details.followup_date, linkedCust.followup_date, linkedLead.followup_date) || 'N/A';
+        const followupTime = pick(details.followup_time, linkedCust.followup_time, linkedLead.followup_time) || '';
+        const followupRemarks = pick(details.followup_remarks, linkedCust.followup_remarks, linkedLead.followup_remarks) || 'N/A';
+
+        // Step 3: Property Purchase Purpose & Category Type
+        const investmentPurpose = pick(details.investment_purpose, linkedCust.investment_purpose, linkedCust.purpose, linkedLead.investment_purpose, req.investment_purpose) || 'BUY / OUTRIGHT PURCHASE';
+        const propertyTypes = formatArr(pick(req.property_type, details.selected_property_types, details.property_type, linkedCust.selected_property_types, linkedCust.property_type, linkedLead.selected_property_types, linkedLead.property_type), 'Flat / Apartment');
+
+        // Step 4: Required BHK Configuration, Possession Status & Floor Preference
+        const configuration = pick(req.configuration, details.configuration, linkedCust.configuration, linkedCust.bhk, linkedLead.configuration) || '2 BHK';
+        const possessionStatus = pick(req.possession_status, details.possession_status, linkedCust.possession_status, linkedCust.property_condition, linkedLead.possession_status) || 'Ready to Move';
+        const preferredFloors = formatArr(pick(details.preferred_floors, details.floor_pref, linkedCust.preferred_floors, linkedCust.floor_pref, linkedLead.preferred_floors, linkedLead.floor_pref), 'Any / Flexible');
+        const avoidedFloors = formatArr(pick(details.avoided_floors, linkedCust.avoided_floors, linkedLead.avoided_floors), 'None');
+
+        // Step 5: Location Requirements, Secondary Localities & Map Radius
+        const preferredLocality = pick(req.preferred_locality, details.preferredArea, details.preferred_location, linkedCust.preferredArea, linkedCust.preferred_location, linkedLead.preferredArea) || 'N/A';
+        const secondaryAreas = formatArr(pick(details.secondary_areas, details.secondaryAreas, linkedCust.secondary_areas, linkedCust.secondaryAreas, linkedLead.secondary_areas), 'None');
+        const radiusKm = pick(details.radius_km, req.radius_km, linkedCust.radius_km, linkedLead.radius_km) || '2';
+        const facing = pick(req.facing, details.facing, linkedCust.facing, linkedLead.facing) || 'Open / Any Facing';
+
+        // Step 6: Financial Budget & Area Dimensions Profiling
+        const budgetMin = pick(req.budget_min, details.budget_min, linkedCust.budget_min, linkedLead.budget_min);
+        const budgetMax = pick(req.budget_max, details.budget_max, linkedCust.budget_max, linkedLead.budget_max);
+        const budgetRange = budgetMin && budgetMax ? `${budgetMin} - ${budgetMax}` : (budgetMax || budgetMin || linkedCust.budget || 'Not Specified');
+        const budgetFlexibility = pick(details.budget_flexibility, linkedCust.budget_flexibility, linkedLead.budget_flexibility) || 'Standard / Negotiable';
+        const areaMin = pick(details.carpet_area_min, linkedCust.carpet_area_min, linkedLead.carpet_area_min);
+        const areaMax = pick(details.carpet_area_max, linkedCust.carpet_area_max, linkedLead.carpet_area_max);
+        const areaUnit = pick(details.area_unit, linkedCust.area_unit, linkedLead.area_unit) || 'Sq.Ft.';
+        const areaRange = areaMin || areaMax ? `${areaMin || '?'} - ${areaMax || '?'} ${areaUnit}` : 'Not Specified';
+
+        // Step 7: Parking Requirements & Gated Amenities
+        const parking = pick(details.parking, linkedCust.parking, linkedCust.parking_type, linkedLead.parking) || 'Not Specified';
+        const amenities = formatArr(pick(details.amenities_summary, details.amenities, linkedCust.amenities_summary, linkedCust.amenities, linkedLead.amenities_summary, linkedLead.amenities), 'Standard Amenities');
+
+        // Step 8: Home Loan Readiness, Possession Timeline & Brokerage Terms
+        const loanRequired = pick(details.loan_required, linkedCust.loan_required, linkedLead.loan_required) || 'Yes';
+        const loanStatus = pick(details.loan_status, linkedCust.loan_status, linkedLead.loan_status) || 'Pre-Approved / Eligible';
+        const decisionTimeline = pick(details.decision_timeline, details.purchase_timeline, linkedCust.decision_timeline, linkedCust.purchase_timeline, linkedLead.decision_timeline) || 'Immediate (< 30 Days)';
+        const brokerageRate = pick(details.brokerage_rate, linkedCust.brokerage_rate, linkedLead.brokerage_rate) || '2.0% Standard';
+        const billingChannel = pick(details.billing_channel, details.brokerage_payer, linkedCust.billing_channel, linkedLead.billing_channel) || 'Billed to Buyer (B2C)';
+
+        // Step 9: Requirement Completeness Audit, Executive Handoff & Notes
+        const assignedExec = pick(req.assigned_executive, details.assigned_employee_name, linkedCust.assigned_salesperson, linkedLead.assigned_salesperson) || 'Unassigned';
+        const priority = pick(req.priority, details.priority, linkedCust.priority, linkedLead.priority) || 'HOT';
+        const qualityScore = pick(details.score, linkedCust.score, linkedCust.quality_score, linkedLead.score) || '90';
+        const leadNotes = pick(details.notes, linkedCust.notes, linkedLead.notes, req.notes) || 'None';
+
+        const cardStyle: React.CSSProperties = {
+          background: isLight ? '#f8fafc' : '#0f172a',
+          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+          borderRadius: '12px',
+          padding: '14px 16px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '10px'
+        };
+        const gridStyle: React.CSSProperties = {
+          display: 'grid',
+          gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(3, 1fr)',
+          gap: '10px',
+          fontSize: '0.82rem'
+        };
+        const labelStyle: React.CSSProperties = { color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem', display: 'block' };
+        const valStyle: React.CSSProperties = { color: isLight ? '#0f172a' : '#ffffff', display: 'block', fontWeight: 700 };
 
         return (
           <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.8)', backdropFilter: 'blur(6px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: windowWidth <= 640 ? '10px' : '20px' }}>
-            <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1.5px solid #0284c7', borderRadius: '16px', width: '100%', maxWidth: '780px', maxHeight: '90vh', overflowY: 'auto', padding: windowWidth <= 640 ? '14px' : '24px', display: 'flex', flexDirection: 'column', gap: '18px', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.4)' }}>
+            <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1.5px solid #0284c7', borderRadius: '16px', width: '100%', maxWidth: '860px', maxHeight: '90vh', overflowY: 'auto', padding: windowWidth <= 640 ? '14px' : '24px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.4)' }}>
               
               {/* MODAL HEADER */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '14px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '12px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                   <div style={{ background: 'rgba(56, 189, 248, 0.15)', padding: '10px', borderRadius: '10px' }}>
                     <SearchCode size={24} color="#38bdf8" />
                   </div>
                   <div>
-                    <h3 style={{ fontSize: '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>
-                      PROPERTY SOURCING REQUEST — COMPLETE LEAD 360° DETAILS
+                    <h3 style={{ fontSize: '1.15rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>
+                      PROPERTY SOURCING REQUEST — COMPLETE 9-STEP
                     </h3>
                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '4px' }}>
                       <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900', fontSize: '0.74rem', background: 'rgba(56, 189, 248, 0.12)', border: '1px solid rgba(56, 189, 248, 0.3)', padding: '2px 8px', borderRadius: '4px' }}>
@@ -1013,81 +1143,160 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
                 <X size={22} color="#94a3b8" style={{ cursor: 'pointer' }} onClick={() => setShowLeadDetailsModal(null)} />
               </div>
 
-              {/* HIGHLIGHTED SOURCING REASON (MANDATORY EXECUTIVE MESSAGE) */}
-              <div style={{ background: isLight ? '#fef3c7' : 'rgba(234, 179, 8, 0.12)', border: '1.5px solid #f59e0b', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <span style={{ fontSize: '0.78rem', color: '#d97706', fontWeight: '900', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              {/* HIGHLIGHTED SOURCING REASON */}
+              <div style={{ background: isLight ? '#fef3c7' : 'rgba(234, 179, 8, 0.12)', border: '1.5px solid #f59e0b', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <span style={{ fontSize: '0.76rem', color: '#d97706', fontWeight: '900' }}>
                   📌 MANDATORY SOURCING REASON / EXECUTIVE MESSAGE (WHY SENT TO SOURCING DESK):
                 </span>
-                <p style={{ fontSize: '0.92rem', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', margin: 0, lineHeight: 1.5 }}>
+                <p style={{ fontSize: '0.9rem', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', margin: 0, lineHeight: 1.45 }}>
                   "{sourcingReason}"
                 </p>
               </div>
 
-              {/* SECTION 1: 👤 CUSTOMER CONTACT & LEAD IDENTITY */}
-              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <h4 style={{ fontSize: '0.95rem', fontWeight: '900', color: '#38bdf8', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
-                  1. Customer Identity & Intake Profile
+              {/* STEP 1: LEAD SOURCE ATTRIBUTION & MARKETING DETAILS */}
+              <div style={cardStyle}>
+                <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: '#38bdf8', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                  STEP 1: Lead Source Attribution & Marketing Details
                 </h4>
-                <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(3, 1fr)', gap: '12px', fontSize: '0.82rem' }}>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Customer Full Name:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block', fontSize: '0.92rem' }}>{custName}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Primary Mobile Phone:</span> <strong style={{ color: '#38bdf8', fontFamily: 'monospace', display: 'block' }}>📞 {maskPhone(mobile)}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Email Address:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>{req.email || details.email || 'N/A'}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Lead Acquisition Source:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>{details.lead_source || 'Meta Ads / Direct Intake'}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Investment Purpose:</span> <strong style={{ color: '#4ade80', display: 'block' }}>{details.investment_purpose || 'Self Use / End User'}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Assigned Executive Desk:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>{req.assigned_executive || 'Punita Roy (Sales Exec)'}</strong></div>
+                <div style={gridStyle}>
+                  <div><span style={labelStyle}>Lead Acquisition Source:</span> <strong style={valStyle}>{leadSource}</strong></div>
+                  <div><span style={labelStyle}>Campaign / Project Posting ID:</span> <strong style={valStyle}>{campaignId}</strong></div>
+                  <div><span style={labelStyle}>Searched Property Code / UTM:</span> <strong style={{ ...valStyle, fontFamily: 'monospace', color: '#38bdf8' }}>{searchedPropCode}</strong></div>
+                  <div><span style={labelStyle}>Referrer / Channel Partner:</span> <strong style={valStyle}>{referrer}</strong></div>
                 </div>
               </div>
 
-              {/* SECTION 2: 🏡 PROPERTY REQUIREMENTS & SPECIFICATIONS */}
-              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <h4 style={{ fontSize: '0.95rem', fontWeight: '900', color: '#fbbf24', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
-                  2. Detailed Property Specifications (Create Lead Intake)
+              {/* STEP 2: CUSTOMER IDENTITY, CONTACT & ENGAGEMENT STATUS */}
+              <div style={cardStyle}>
+                <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: '#4ade80', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                  STEP 2: Customer Identity, Contact & Engagement Status
                 </h4>
-                <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(3, 1fr)', gap: '12px', fontSize: '0.82rem' }}>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Property Type:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>{req.property_type || 'Flat / Apartment'}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>BHK Configuration:</span> <strong style={{ color: '#fbbf24', display: 'block', fontSize: '0.92rem' }}>{req.configuration || '2BHK'}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Target Preferred Locality:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>📍 {req.preferred_locality}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Secondary Search Localities:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>{details.secondary_areas || 'Hitec City, Gachibowli'}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Facing Direction:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>🧭 {req.facing || 'East Facing'}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Possession Timeline:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>⌛ {req.possession_status || 'Ready to Move'}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Floor Number (Unit Floor):</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>🏢 {details.floor_pref || '1st Floor, 2nd Floor'}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Carpet / Built-up Area:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>📐 {details.carpet_area_min && details.carpet_area_max ? `${details.carpet_area_min} - ${details.carpet_area_max}` : '1000 - 1800 Sq.Ft.'}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Parking & Charging:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>🚗 {details.parking || 'Covered Slot + EV Charger'}</strong></div>
-                </div>
-                <div>
-                  <span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Required Amenities & Features:</span>
-                  <strong style={{ color: '#38bdf8', display: 'block', fontSize: '0.8rem', marginTop: '2px' }}>
-                    ✨ {details.amenities || 'Gym, Swimming Pool, Clubhouse, Power Backup, 24/7 Security'}
-                  </strong>
+                <div style={gridStyle}>
+                  <div><span style={labelStyle}>Customer Full Name:</span> <strong style={{ ...valStyle, fontSize: '0.92rem' }}>{custName}</strong></div>
+                  <div><span style={labelStyle}>Primary Mobile:</span> <strong style={{ ...valStyle, color: '#38bdf8', fontFamily: 'monospace' }}>📞 {maskPhone(mobile)}</strong></div>
+                  <div><span style={labelStyle}>Alternate / Secondary Phone:</span> <strong style={{ ...valStyle, fontFamily: 'monospace' }}>{secondaryPhone !== 'N/A' ? maskPhone(secondaryPhone) : 'N/A'}</strong></div>
+                  <div><span style={labelStyle}>WhatsApp Number:</span> <strong style={{ ...valStyle, color: '#4ade80', fontFamily: 'monospace' }}>{whatsapp !== 'N/A' ? maskPhone(whatsapp) : 'N/A'}</strong></div>
+                  <div><span style={labelStyle}>Email Address:</span> <strong style={valStyle}>{email}</strong></div>
+                  <div><span style={labelStyle}>Preferred Language:</span> <strong style={valStyle}>{language}</strong></div>
+                  <div><span style={labelStyle}>Current City & Locality:</span> <strong style={valStyle}>{city} • {locality}</strong></div>
+                  <div><span style={labelStyle}>PIN Code:</span> <strong style={valStyle}>{pincode}</strong></div>
+                  <div><span style={labelStyle}>Call Disposition:</span> <strong style={{ ...valStyle, color: '#fbbf24' }}>{callDisposition}</strong></div>
+                  <div><span style={labelStyle}>Scheduled Follow-Up:</span> <strong style={valStyle}>{followupDate}{followupTime ? ` (${followupTime})` : ''}</strong></div>
+                  <div style={{ gridColumn: windowWidth <= 640 ? 'span 1' : 'span 2' }}><span style={labelStyle}>Follow-Up Remarks:</span> <strong style={valStyle}>{followupRemarks}</strong></div>
                 </div>
               </div>
 
-              {/* SECTION 3: 💰 BUDGET & FINANCIAL PROFILE */}
-              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <h4 style={{ fontSize: '0.95rem', fontWeight: '900', color: '#4ade80', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
-                  3. Budget & Financial Qualification
+              {/* STEP 3: PROPERTY PURCHASE PURPOSE & CATEGORY TYPE */}
+              <div style={cardStyle}>
+                <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: '#fbbf24', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                  STEP 3: Property Purchase Purpose & Category Type
                 </h4>
-                <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(3, 1fr)', gap: '12px', fontSize: '0.82rem' }}>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Target Budget Range:</span> <strong style={{ color: '#4ade80', display: 'block', fontSize: '0.95rem' }}>💰 {req.budget_min && req.budget_max ? `${req.budget_min} - ${req.budget_max}` : (req.budget_max || req.budget_min || '₹50 Lakhs - ₹1.00 Crore')}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Budget Flexibility:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>{details.budget_flexibility || '+10% Negotiable for Prime Location'}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Home Loan Status:</span> <strong style={{ color: '#38bdf8', display: 'block' }}>🏦 {details.loan_status || 'Pre-Approved (HDFC Bank)'}</strong></div>
+                <div style={gridStyle}>
+                  <div><span style={labelStyle}>Investment / Purchase Purpose:</span> <strong style={{ ...valStyle, color: '#4ade80' }}>{investmentPurpose}</strong></div>
+                  <div style={{ gridColumn: windowWidth <= 640 ? 'span 1' : 'span 2' }}><span style={labelStyle}>Selected Property Types:</span> <strong style={valStyle}>{propertyTypes}</strong></div>
                 </div>
               </div>
 
-              {/* SECTION 4: 🏢 SOURCING STAGE & AUDIT LOG */}
-              <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <h4 style={{ fontSize: '0.95rem', fontWeight: '900', color: '#c084fc', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
-                  4. Sourcing Desk Audit & Status History
+              {/* STEP 4: REQUIRED BHK CONFIGURATION, POSSESSION STATUS & FLOOR PREFERENCE */}
+              <div style={cardStyle}>
+                <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: '#f59e0b', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                  STEP 4: Required BHK Configuration, Possession Status & Floor Preference
                 </h4>
-                <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : 'repeat(3, 1fr)', gap: '12px', fontSize: '0.82rem' }}>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Current Sourcing Stage:</span> <strong style={{ color: '#ef4444', display: 'block' }}>⚡ {req.status}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Matched Property Code:</span> <strong style={{ color: '#38bdf8', fontFamily: 'monospace', display: 'block' }}>{req.matched_property_code || 'None yet (Sourcing active)'}</strong></div>
-                  <div><span style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.72rem' }}>Sourcing Created Date:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>📅 {new Date(req.created_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</strong></div>
+                <div style={gridStyle}>
+                  <div><span style={labelStyle}>BHK Configuration:</span> <strong style={{ ...valStyle, color: '#fbbf24', fontSize: '0.92rem' }}>{configuration}</strong></div>
+                  <div><span style={labelStyle}>Possession / Condition Status:</span> <strong style={valStyle}>⌛ {possessionStatus}</strong></div>
+                  <div><span style={labelStyle}>Preferred Floors:</span> <strong style={valStyle}>🏢 {preferredFloors}</strong></div>
+                  <div><span style={labelStyle}>Avoided / Non-Preferred Floors:</span> <strong style={{ ...valStyle, color: '#f87171' }}>{avoidedFloors}</strong></div>
+                </div>
+              </div>
+
+              {/* STEP 5: LOCATION REQUIREMENTS, SECONDARY LOCALITIES & MAP RADIUS */}
+              <div style={cardStyle}>
+                <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: '#38bdf8', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                  STEP 5: Location Requirements, Secondary Localities & Map Radius
+                </h4>
+                <div style={gridStyle}>
+                  <div><span style={labelStyle}>Primary Preferred Locality:</span> <strong style={valStyle}>📍 {preferredLocality}</strong></div>
+                  <div><span style={labelStyle}>Secondary Search Localities:</span> <strong style={valStyle}>{secondaryAreas}</strong></div>
+                  <div><span style={labelStyle}>Search Radius & Facing:</span> <strong style={valStyle}>📏 {radiusKm} KM • 🧭 {facing}</strong></div>
+                </div>
+              </div>
+
+              {/* STEP 6: FINANCIAL BUDGET & AREA DIMENSIONS PROFILING */}
+              <div style={cardStyle}>
+                <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: '#22c55e', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                  STEP 6: Financial Budget & Area Dimensions Profiling
+                </h4>
+                <div style={gridStyle}>
+                  <div><span style={labelStyle}>Target Budget Range:</span> <strong style={{ ...valStyle, color: '#4ade80', fontSize: '0.95rem' }}>💰 {budgetRange}</strong></div>
+                  <div><span style={labelStyle}>Budget Flexibility:</span> <strong style={valStyle}>{budgetFlexibility}</strong></div>
+                  <div><span style={labelStyle}>Required Carpet / Built-up Area:</span> <strong style={valStyle}>📐 {areaRange}</strong></div>
+                </div>
+              </div>
+
+              {/* STEP 7: PARKING REQUIREMENTS & GATED AMENITIES */}
+              <div style={cardStyle}>
+                <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: '#a855f7', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                  STEP 7: Parking Requirements & Gated Amenities
+                </h4>
+                <div style={gridStyle}>
+                  <div><span style={labelStyle}>Parking Requirement:</span> <strong style={valStyle}>🚗 {parking}</strong></div>
+                  <div style={{ gridColumn: windowWidth <= 640 ? 'span 1' : 'span 2' }}><span style={labelStyle}>Required Amenities & Features:</span> <strong style={{ ...valStyle, color: '#38bdf8' }}>✨ {amenities}</strong></div>
+                </div>
+              </div>
+
+              {/* STEP 8: HOME LOAN READINESS, POSSESSION TIMELINE & BROKERAGE TERMS */}
+              <div style={cardStyle}>
+                <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: '#06b6d4', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                  STEP 8: Home Loan Readiness, Possession Timeline & Brokerage Terms
+                </h4>
+                <div style={gridStyle}>
+                  <div><span style={labelStyle}>Home Loan Required & Status:</span> <strong style={{ ...valStyle, color: '#38bdf8' }}>🏦 {loanRequired} • {loanStatus}</strong></div>
+                  <div><span style={labelStyle}>Decision / Purchase Timeline:</span> <strong style={valStyle}>{decisionTimeline}</strong></div>
+                  <div><span style={labelStyle}>Brokerage Rate & Billing:</span> <strong style={valStyle}>{brokerageRate} ({billingChannel})</strong></div>
+                </div>
+              </div>
+
+              {/* STEP 9: REQUIREMENT COMPLETENESS AUDIT, EXECUTIVE HANDOFF & SOURCING STATUS */}
+              <div style={cardStyle}>
+                <h4 style={{ fontSize: '0.9rem', fontWeight: '900', color: '#c084fc', margin: 0, borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '6px' }}>
+                  STEP 9: Requirement Completeness Audit, Executive Handoff & Sourcing Status
+                </h4>
+                <div style={gridStyle}>
+                  <div><span style={labelStyle}>Assigned Executive Desk:</span> <strong style={valStyle}>{assignedExec}</strong></div>
+                  <div><span style={labelStyle}>Priority & Lead Quality Score:</span> <strong style={{ ...valStyle, color: '#fbbf24' }}>{priority} • Score: {qualityScore}/100</strong></div>
+                  <div><span style={labelStyle}>Current Sourcing Stage:</span> <strong style={{ ...valStyle, color: '#ef4444' }}>⚡ {req.status}</strong></div>
+                  <div><span style={labelStyle}>Matched Property Code:</span> <strong style={{ ...valStyle, color: '#38bdf8', fontFamily: 'monospace' }}>{req.matched_property_code || 'None yet (Sourcing active)'}</strong></div>
+                  <div><span style={labelStyle}>Sourcing Created Date:</span> <strong style={valStyle}>📅 {new Date(req.created_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</strong></div>
+                  <div><span style={labelStyle}>Executive Notes:</span> <strong style={valStyle}>{leadNotes}</strong></div>
                 </div>
               </div>
 
               {/* MODAL FOOTER */}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '14px' }}>
+                {setShowUpdateRequirementModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowLeadDetailsModal(null);
+                      setShowUpdateRequirementModal({
+                        open: true,
+                        customer: {
+                          custName,
+                          custCode: custNo !== 'N/A' ? custNo : '',
+                          mobile,
+                          matchId: matchingId !== 'N/A' ? matchingId : '',
+                          prefArea: preferredLocality !== 'N/A' ? preferredLocality : '',
+                          locality: preferredLocality !== 'N/A' ? preferredLocality : '',
+                          reason: sourcingReason
+                        }
+                      });
+                    }}
+                    style={{ background: '#eab308', color: '#0f172a', border: 'none', padding: '10px 18px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <Edit3 size={14} /> Edit 9-Step Details
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowLeadDetailsModal(null)}

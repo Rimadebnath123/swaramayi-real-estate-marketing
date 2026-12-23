@@ -1,7 +1,8 @@
-import React, { useState, useMemo, useDeferredValue, useTransition } from 'react';
+import React, { useState, useMemo, useDeferredValue, useTransition, useEffect } from 'react';
+import * as XLSX from 'xlsx';
 import {
   BarChart2, Calendar, TrendingUp, Building, Users, Compass, FileCheck,
-  Filter, Printer, Download, Search, CheckCircle2, ArrowUpRight, Sparkles,
+  Filter, Printer, Search, CheckCircle2, ArrowUpRight, Sparkles,
   Clock, ShieldCheck, Layers, Activity, RefreshCw, X, ChevronRight, DollarSign,
   UserCheck, AlertCircle, FileSpreadsheet, Tag
 } from 'lucide-react';
@@ -26,7 +27,7 @@ export function useCrmReport() {
 }
 
 export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
-  isLight,
+  isLight: propIsLight,
   windowWidth,
   customers = [],
   properties = [],
@@ -35,8 +36,35 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
   developerMasterList = [],
   bookings = []
 }) => {
+  const [isPrinting, setIsPrinting] = useState<boolean>(false);
+  const isLight = isPrinting || propIsLight;
+
+  useEffect(() => {
+    const onBeforePrint = () => setIsPrinting(true);
+    const onAfterPrint = () => setIsPrinting(false);
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+    };
+  }, []);
+
+  const handlePrintReport = () => {
+    setIsPrinting(true);
+    setTimeout(() => {
+      window.print();
+    }, 60);
+  };
+  const formatLocalYmd = (d: Date): string => {
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
   // DATE FILTER STATES
-  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const todayStr = useMemo(() => formatLocalYmd(new Date()), []);
   
   // Default to Last 30 Days or All Time
   const [dateFilterPreset, setDateFilterPreset] = useState<string>('ALL');
@@ -49,40 +77,42 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
   const [visibleProjectsLimit, setVisibleProjectsLimit] = useState<number>(50);
   const [visibleLeadsLimit, setVisibleLeadsLimit] = useState<number>(50);
 
+  const getPresetBounds = (preset: string): { start: string; end: string } => {
+    const now = new Date();
+    const today = formatLocalYmd(now);
+    if (preset === 'TODAY') {
+      return { start: today, end: today };
+    }
+    if (preset === 'YESTERDAY') {
+      const y = new Date(now);
+      y.setDate(y.getDate() - 1);
+      const yStr = formatLocalYmd(y);
+      return { start: yStr, end: yStr };
+    }
+    if (preset === 'LAST_7_DAYS') {
+      const past = new Date(now);
+      past.setDate(past.getDate() - 7);
+      return { start: formatLocalYmd(past), end: today };
+    }
+    if (preset === 'LAST_30_DAYS') {
+      const past = new Date(now);
+      past.setDate(past.getDate() - 30);
+      return { start: formatLocalYmd(past), end: today };
+    }
+    if (preset === 'THIS_MONTH') {
+      const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
+      return { start: formatLocalYmd(firstDay), end: today };
+    }
+    return { start: '', end: '' };
+  };
+
   // PRESET DATE HANDLER
   const handlePresetChange = (preset: string) => {
     startTransition(() => {
       setDateFilterPreset(preset);
-      const now = new Date();
-      
-      if (preset === 'TODAY') {
-        const dStr = now.toISOString().split('T')[0];
-        setCustomStartDate(dStr);
-        setCustomEndDate(dStr);
-      } else if (preset === 'YESTERDAY') {
-        const y = new Date(now);
-        y.setDate(y.getDate() - 1);
-        const yStr = y.toISOString().split('T')[0];
-        setCustomStartDate(yStr);
-        setCustomEndDate(yStr);
-      } else if (preset === 'LAST_7_DAYS') {
-        const past = new Date(now);
-        past.setDate(past.getDate() - 7);
-        setCustomStartDate(past.toISOString().split('T')[0]);
-        setCustomEndDate(now.toISOString().split('T')[0]);
-      } else if (preset === 'LAST_30_DAYS') {
-        const past = new Date(now);
-        past.setDate(past.getDate() - 30);
-        setCustomStartDate(past.toISOString().split('T')[0]);
-        setCustomEndDate(now.toISOString().split('T')[0]);
-      } else if (preset === 'THIS_MONTH') {
-        const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-        setCustomStartDate(firstDay.toISOString().split('T')[0]);
-        setCustomEndDate(now.toISOString().split('T')[0]);
-      } else if (preset === 'ALL') {
-        setCustomStartDate('');
-        setCustomEndDate('');
-      }
+      const { start, end } = getPresetBounds(preset);
+      setCustomStartDate(start);
+      setCustomEndDate(end);
     });
   };
 
@@ -108,27 +138,26 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
     try {
       const d = new Date(str);
       if (!isNaN(d.getTime())) {
-        return d.toISOString().split('T')[0];
+        return formatLocalYmd(d);
       }
     } catch (e) {}
 
     return '';
   };
 
-  // CHECK IF A DATE FALLS WITHIN CUSTOM START / END RANGE
-  const isDateInRange = (dateVal: any): boolean => {
-    if (!customStartDate && !customEndDate) return true;
+  // CHECK IF A DATE FALLS WITHIN GIVEN START / END BOUNDS
+  const isDateInBounds = (dateVal: any, startDate: string, endDate: string): boolean => {
+    if (!startDate && !endDate) return true;
     const norm = normalizeDateStr(dateVal);
     if (!norm) return true; // If no date, include by default or match fallback
 
-    if (customStartDate && norm < customStartDate) return false;
-    if (customEndDate && norm > customEndDate) return false;
+    if (startDate && norm < startDate) return false;
+    if (endDate && norm > endDate) return false;
     return true;
   };
 
-  // 1. FILTERED DAILY PROJECTS
-  const filteredProjectsList = useMemo(() => {
-    // Collect projects from properties and masterProjects
+  // NORMALIZED MASTER PROJECTS + PROPERTIES LIST
+  const allNormalizedProjects = useMemo(() => {
     const allProjs: any[] = [];
     const seenIds = new Set<string>();
 
@@ -168,12 +197,15 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
       }
     });
 
-    return allProjs.filter((item) => {
-      const matchDate = isDateInRange(item.date);
-      if (!matchDate) return false;
+    return allProjs;
+  }, [properties, masterProjects]);
 
-      if (!deferredSearchQuery) return true;
-      const q = deferredSearchQuery.toLowerCase();
+  const filterReportData = (startDate: string, endDate: string, searchQueryStr: string) => {
+    const q = (searchQueryStr || '').trim().toLowerCase();
+
+    const projects = allNormalizedProjects.filter((item) => {
+      if (!isDateInBounds(item.date, startDate, endDate)) return false;
+      if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
         item.developer.toLowerCase().includes(q) ||
@@ -181,17 +213,11 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
         item.locality.toLowerCase().includes(q)
       );
     });
-  }, [properties, masterProjects, customStartDate, customEndDate, deferredSearchQuery]);
 
-  // 2. FILTERED DAILY SITE VISITS / PVAs
-  const filteredVisitsList = useMemo(() => {
-    return (projectVisitAgreements || []).filter((v: any) => {
+    const visits = (projectVisitAgreements || []).filter((v: any) => {
       const vDate = v.visitDate || v.date || v.created_at;
-      const matchDate = isDateInRange(vDate);
-      if (!matchDate) return false;
-
-      if (!deferredSearchQuery) return true;
-      const q = deferredSearchQuery.toLowerCase();
+      if (!isDateInBounds(vDate, startDate, endDate)) return false;
+      if (!q) return true;
       return (
         (v.customerName || '').toLowerCase().includes(q) ||
         (v.customerMobile || '').toLowerCase().includes(q) ||
@@ -201,17 +227,11 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
         (v.projectVisitAgreementId || '').toLowerCase().includes(q)
       );
     });
-  }, [projectVisitAgreements, customStartDate, customEndDate, deferredSearchQuery]);
 
-  // 3. FILTERED DAILY NEW LEADS
-  const filteredLeadsList = useMemo(() => {
-    return (customers || []).filter((c: any) => {
+    const leads = (customers || []).filter((c: any) => {
       const cDate = c.created_at || c.registrationDate || c.date || c.timestamp || '2026-08-22';
-      const matchDate = isDateInRange(cDate);
-      if (!matchDate) return false;
-
-      if (!deferredSearchQuery) return true;
-      const q = deferredSearchQuery.toLowerCase();
+      if (!isDateInBounds(cDate, startDate, endDate)) return false;
+      if (!q) return true;
       return (
         (c.name || '').toLowerCase().includes(q) ||
         (c.mobile || c.phone || '').toLowerCase().includes(q) ||
@@ -221,13 +241,53 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
         (c.status || '').toLowerCase().includes(q)
       );
     });
-  }, [customers, customStartDate, customEndDate, deferredSearchQuery]);
+
+    const filteredBookings = (bookings || []).filter((b: any) => {
+      const bDate = b.booking_date || b.bookingDate || b.created_at || b.date;
+      if (!isDateInBounds(bDate, startDate, endDate)) return false;
+      if (!q) return true;
+      return (
+        (b.customer_name || b.customerName || '').toLowerCase().includes(q) ||
+        (b.customer_mobile || b.mobile || b.phone || '').toLowerCase().includes(q) ||
+        (b.property_name || b.propertyTitle || '').toLowerCase().includes(q) ||
+        (b.booking_code || b.bookingId || b.id || '').toString().toLowerCase().includes(q) ||
+        (b.executive_name || b.assignedExecutive || '').toLowerCase().includes(q)
+      );
+    });
+
+    return { projects, visits, leads, bookings: filteredBookings };
+  };
+
+  // 1. FILTERED DAILY PROJECTS
+  const filteredProjectsList = useMemo(
+    () => filterReportData(customStartDate, customEndDate, deferredSearchQuery).projects,
+    [allNormalizedProjects, customStartDate, customEndDate, deferredSearchQuery]
+  );
+
+  // 2. FILTERED DAILY SITE VISITS / PVAs
+  const filteredVisitsList = useMemo(
+    () => filterReportData(customStartDate, customEndDate, deferredSearchQuery).visits,
+    [projectVisitAgreements, customStartDate, customEndDate, deferredSearchQuery]
+  );
+
+  // 3. FILTERED DAILY NEW LEADS
+  const filteredLeadsList = useMemo(
+    () => filterReportData(customStartDate, customEndDate, deferredSearchQuery).leads,
+    [customers, customStartDate, customEndDate, deferredSearchQuery]
+  );
+
+  // 4. FILTERED BOOKED CONVERSIONS
+  const filteredBookingsList = useMemo(
+    () => filterReportData(customStartDate, customEndDate, deferredSearchQuery).bookings,
+    [bookings, customStartDate, customEndDate, deferredSearchQuery]
+  );
 
   // SUMMARY COMPUTATIONS
   const totalLeadsCount = customers.length;
   const filteredLeadsCount = filteredLeadsList.length;
   const filteredProjectsCount = filteredProjectsList.length;
   const filteredVisitsCount = filteredVisitsList.length;
+  const filteredBookingsCount = filteredBookingsList.length;
 
   const verifiedVisitsCount = useMemo(() => {
     return filteredVisitsList.filter(v => v.otpVerified || v.status === 'VERIFIED' || v.verified).length;
@@ -267,75 +327,162 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
     return map;
   }, [filteredLeadsList]);
 
-  // EXPORT CSV HANDLER
-  const handleExportCsv = () => {
-    let csvData: any[] = [];
-    let filename = `CRM_Report_${activeReportSubTab}_${new Date().toISOString().split('T')[0]}.csv`;
+  const formatDisplayDate = (val: any): string => {
+    const norm = normalizeDateStr(val);
+    return norm || (val ? String(val).trim() : 'N/A');
+  };
 
-    if (activeReportSubTab === 'daily_projects') {
-      csvData = filteredProjectsList.map(p => ({
-        Date_Added: p.date,
-        Project_Code: p.code,
-        Project_Title: p.title,
-        Developer: p.developer,
-        Locality: p.locality,
-        Units: p.units,
-        Price: p.price,
-        Status: p.status
-      }));
-    } else if (activeReportSubTab === 'daily_visits') {
-      csvData = filteredVisitsList.map(v => ({
-        Date_Of_Visit: v.visitDate || v.date,
-        PVA_ID: v.projectVisitAgreementId,
-        Customer_Name: v.customerName,
-        Customer_Mobile: v.customerMobile,
-        Project_Title: v.projectTitle,
-        Developer_Name: v.developerName,
-        Sales_Executive: v.salesPersonName,
-        Protection_End_Date: v.protectionEndDate,
-        Verification_Status: 'VERIFIED (GPS+OTP)'
-      }));
-    } else if (activeReportSubTab === 'daily_leads') {
-      csvData = filteredLeadsList.map(c => ({
-        Date_Registered: c.created_at || c.registrationDate || c.date || 'N/A',
-        Lead_Name: c.name,
-        Mobile_Phone: c.mobile || c.phone,
-        Preferred_Locality: c.locality || 'N/A',
-        Budget: c.budget || 'N/A',
-        Requirement: c.bhk_space || c.configuration || 'N/A',
-        Source: c.source || 'Direct',
-        Assigned_Agent: c.assignedAgent || c.assigned_to || 'Sales Team',
-        Status: c.status || 'New Lead'
-      }));
-    } else {
-      csvData = filteredLeadsList.map(c => ({
-        Date: c.created_at || c.registrationDate || 'N/A',
-        Customer: c.name,
-        Phone: c.mobile,
-        Locality: c.locality,
-        Status: c.status
-      }));
+  const mapLeadExportRow = (c: any) => ({
+    'Date Registered': formatDisplayDate(c.created_at || c.registrationDate || c.date || c.timestamp),
+    'Customer / Lead ID': String(c.lead_number || c.customer_number || c.id || 'N/A'),
+    'Lead Name': c.name || c.customer_name || 'N/A',
+    'Mobile Phone': String(c.mobile || c.phone || 'N/A'),
+    'Preferred Locality': c.locality || c.location || c.preferredArea || 'N/A',
+    'Budget': c.budget || (c.budget_max ? `₹${c.budget_max}` : 'N/A'),
+    'Requirement': c.bhk_space || c.configuration || 'N/A',
+    'Source': c.source || c.lead_source || 'Direct',
+    'Assigned Agent': c.assignedAgent || c.assigned_to || c.assigned_salesperson || 'Sales Team',
+    'Status': c.status || c.lead_status || 'NEW_LEAD'
+  });
+
+  const mapProjectExportRow = (p: any) => ({
+    'Date Added': formatDisplayDate(p.date),
+    'Project Code': String(p.code || 'N/A'),
+    'Project Title': p.title || 'Untitled Project',
+    'Developer': p.developer || 'Partner Builder',
+    'Locality': p.locality || 'Kolkata',
+    'Units': p.units ?? 1,
+    'Price': p.price || 'N/A',
+    'Status': p.status || 'LIVE'
+  });
+
+  const mapVisitExportRow = (v: any) => ({
+    'Visit Date': formatDisplayDate(v.visitDate || v.date || v.created_at),
+    'PVA ID': String(v.projectVisitAgreementId || v.pvaId || 'N/A'),
+    'Customer Name': v.customerName || 'N/A',
+    'Customer Mobile': String(v.customerMobile || 'N/A'),
+    'Project Title': v.projectTitle || 'N/A',
+    'Developer Name': v.developerName || 'N/A',
+    'Sales Executive': v.salesPersonName || 'N/A',
+    'Protection End Date': formatDisplayDate(v.protectionEndDate),
+    'Verification Status': (v.otpVerified || v.status === 'VERIFIED' || v.verified) ? 'VERIFIED (GPS+OTP)' : (v.status || 'SCHEDULED')
+  });
+
+  const mapBookingExportRow = (b: any) => ({
+    'Booking Date': formatDisplayDate(b.booking_date || b.bookingDate || b.created_at || b.date),
+    'Booking ID': String(b.booking_code || b.bookingId || b.id || 'N/A'),
+    'Customer ID': String(b.customer_number || b.customerNumber || 'N/A'),
+    'Customer Name': b.customer_name || b.customerName || 'N/A',
+    'Mobile': String(b.customer_mobile || b.mobile || b.phone || 'N/A'),
+    'Project Title': b.property_name || b.propertyTitle || 'N/A',
+    'Unit / Flat': b.flat_no || b.unit_number || 'N/A',
+    'Agreement Cost': b.agreement_cost || b.booking_amount || 'N/A',
+    'Executive': b.executive_name || b.assignedExecutive || 'N/A',
+    'Status': b.status || 'CONFIRMED'
+  });
+
+  const buildStyledWorksheet = (rows: Array<Record<string, any>>, textColumns: string[] = []) => {
+    const safeRows = rows.length > 0 ? rows : [{ Info: 'No records found for the selected period.' }];
+    const ws = XLSX.utils.json_to_sheet(safeRows);
+    const headers = Object.keys(safeRows[0]);
+    const textColIndices = new Set(
+      headers.map((h, idx) => (textColumns.includes(h) ? idx : -1)).filter((idx) => idx >= 0)
+    );
+
+    const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+    for (let R = 1; R <= range.e.r; R++) {
+      textColIndices.forEach((C) => {
+        const addr = XLSX.utils.encode_cell({ r: R, c: C });
+        const cell = ws[addr];
+        if (cell) {
+          cell.t = 's';
+          cell.v = String(cell.v ?? '');
+          cell.z = '@';
+        }
+      });
     }
 
-    if (csvData.length === 0) {
-      return alert('No report data available to export for the selected date range.');
-    }
+    ws['!cols'] = headers.map((h) => {
+      const maxLen = Math.max(
+        h.length,
+        ...safeRows.map((r) => String(r[h] ?? '').length)
+      );
+      return { wch: Math.min(Math.max(maxLen + 4, 14), 48) };
+    });
+    return ws;
+  };
 
-    const headers = Object.keys(csvData[0]).join(',');
-    const rows = csvData.map(obj => Object.values(obj).map(v => `"${(v || '').toString().replace(/"/g, '""')}"`).join(','));
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers, ...rows].join('\n');
-    
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', filename);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  // EXPORT EXCEL (.XLSX) HANDLER WITH ALL PERIODS COMPARISON & DETAILED SHEETS
+  const handleExportExcel = () => {
+    const wb = XLSX.utils.book_new();
+    const presets: Array<{ key: string; label: string }> = [
+      { key: 'TODAY', label: 'Today' },
+      { key: 'YESTERDAY', label: 'Yesterday' },
+      { key: 'LAST_7_DAYS', label: 'Last 7 Days' },
+      { key: 'LAST_30_DAYS', label: 'Last 30 Days' },
+      { key: 'THIS_MONTH', label: 'This Month' },
+      { key: 'ALL', label: 'All Time' }
+    ];
+
+    const periodComparisonRows = presets.map(({ key, label }) => {
+      const { start, end } = getPresetBounds(key);
+      const data = filterReportData(start, end, deferredSearchQuery);
+      const verified = data.visits.filter((v: any) => v.otpVerified || v.status === 'VERIFIED' || v.verified).length;
+      const vRate = data.visits.length > 0 ? `${Math.round((verified / data.visits.length) * 100)}%` : '0%';
+      const bookedCount = data.bookings.length > 0
+        ? data.bookings.length
+        : data.leads.filter((c: any) => String(c.status || '').toUpperCase().includes('BOOK')).length;
+
+      return {
+        'Period': label,
+        'Date Range': start && end ? `${start} to ${end}` : 'All Time',
+        'Daily New Leads': data.leads.length,
+        'Daily Projects Added': data.projects.length,
+        'Daily Site Visits (PVA)': data.visits.length,
+        'Verified PVAs': verified,
+        'PVA Verification Rate': vRate,
+        'Booked Conversions': bookedCount
+      };
+    });
+
+    const summaryRows: Array<Record<string, any>> = [
+      { Section: 'Report Filter', Metric: 'Active Preset', Value: dateFilterPreset },
+      { Section: 'Report Filter', Metric: 'Start Date', Value: customStartDate || 'All Time' },
+      { Section: 'Report Filter', Metric: 'End Date', Value: customEndDate || 'All Time' },
+      { Section: 'Report Filter', Metric: 'Exported On', Value: todayStr },
+      { Section: 'KPI Summary', Metric: 'Daily New Leads (Filtered / Total)', Value: `${filteredLeadsCount} / ${totalLeadsCount}` },
+      { Section: 'KPI Summary', Metric: 'Daily Projects Added', Value: filteredProjectsCount },
+      { Section: 'KPI Summary', Metric: 'Daily Site Visits (PVA)', Value: `${filteredVisitsCount} (${verifiedRate}% Verified)` },
+      { Section: 'KPI Summary', Metric: 'Booked Conversions', Value: filteredBookingsCount || leadStageCounts['BOOKED'] },
+      ...Object.entries(leadStageCounts).map(([stage, count]) => ({
+        Section: 'Lead Pipeline Stage',
+        Metric: stage,
+        Value: count
+      })),
+      ...Object.entries(leadSourceCounts).map(([src, count]) => ({
+        Section: 'Lead Source Attribution',
+        Metric: src,
+        Value: count
+      }))
+    ];
+
+    const leadRows = filteredLeadsList.map(mapLeadExportRow);
+    const projectRows = filteredProjectsList.map(mapProjectExportRow);
+    const visitRows = filteredVisitsList.map(mapVisitExportRow);
+    const bookingRows = filteredBookingsList.map(mapBookingExportRow);
+
+    XLSX.utils.book_append_sheet(wb, buildStyledWorksheet(periodComparisonRows, ['Date Range']), 'All Periods Comparison');
+    XLSX.utils.book_append_sheet(wb, buildStyledWorksheet(summaryRows, ['Value']), 'Summary & KPIs');
+    XLSX.utils.book_append_sheet(wb, buildStyledWorksheet(leadRows, ['Customer / Lead ID', 'Mobile Phone']), 'Daily New Leads');
+    XLSX.utils.book_append_sheet(wb, buildStyledWorksheet(projectRows, ['Project Code']), 'Daily Projects Added');
+    XLSX.utils.book_append_sheet(wb, buildStyledWorksheet(visitRows, ['PVA ID', 'Customer Mobile']), 'Daily Site Visits (PVA)');
+    XLSX.utils.book_append_sheet(wb, buildStyledWorksheet(bookingRows, ['Booking ID', 'Customer ID', 'Mobile']), 'Booked Conversions');
+
+    XLSX.writeFile(wb, `CRM_Report_${dateFilterPreset}_${todayStr}.xlsx`);
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', width: '100%' }}>
+    <div id="printable-crm-report-area" style={{ display: 'flex', flexDirection: 'column', gap: '20px', width: '100%' }}>
       
       {/* PAGE HEADER & TITLE */}
       <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: windowWidth <= 640 ? '16px' : '24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px', boxShadow: isLight ? '0 4px 16px rgba(0,0,0,0.04)' : 'none' }}>
@@ -357,18 +504,18 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
         </div>
 
         {/* ACTION BUTTONS */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', width: windowWidth <= 640 ? '100%' : 'auto' }}>
+        <div className="no-print" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', width: windowWidth <= 640 ? '100%' : 'auto' }}>
           <button
             type="button"
-            onClick={handleExportCsv}
-            style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '10px 18px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', width: windowWidth <= 640 ? '100%' : 'auto', boxShadow: '0 4px 12px rgba(2, 132, 199, 0.25)' }}
+            onClick={handleExportExcel}
+            style={{ background: 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)', color: '#ffffff', border: 'none', padding: '10px 18px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', width: windowWidth <= 640 ? '100%' : 'auto', boxShadow: '0 4px 12px rgba(22, 163, 74, 0.25)' }}
           >
-            <Download size={16} /> EXPORT CSV DATA
+            <FileSpreadsheet size={16} /> EXPORT EXCEL (.XLSX)
           </button>
 
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={handlePrintReport}
             style={{ background: isLight ? '#f1f5f9' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '10px 18px', borderRadius: '8px', fontWeight: '800', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', width: windowWidth <= 640 ? '100%' : 'auto' }}
           >
             <Printer size={16} /> PRINT REPORT
@@ -538,7 +685,7 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
             </span>
           </div>
           <h3 style={{ fontSize: '1.6rem', fontWeight: '900', color: '#fbbf24', margin: '2px 0 0 0' }}>
-            {leadStageCounts['BOOKED'] || (bookings ? bookings.length : 0)} <span style={{ fontSize: '0.85rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '600' }}>Units</span>
+            {filteredBookingsCount || leadStageCounts['BOOKED']} <span style={{ fontSize: '0.85rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '600' }}>Units</span>
           </h3>
           <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>
             Customer booking conversions

@@ -229,6 +229,11 @@ input[type="number"] {
   appearance: textfield;
 }
 
+/* Hide print-only official payment receipt on screen */
+.receipt-print-only {
+  display: none !important;
+}
+
 /* Printable Cost Sheet Media Print Rules (Enforced 1-Page A4 PDF Output) */
 @media print {
   @page {
@@ -342,6 +347,139 @@ input[type="number"] {
     overflow: visible !important;
     margin: 0 !important;
   }
+
+  /* Printable CRM Report Area */
+  html:has(#printable-crm-report-area),
+  body:has(#printable-crm-report-area) {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  #printable-crm-report-area,
+  #printable-crm-report-area * {
+    visibility: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #printable-crm-report-area .no-print {
+    display: none !important;
+  }
+
+  #printable-crm-report-area {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 12px !important;
+    background: #ffffff !important;
+    box-sizing: border-box !important;
+    overflow: visible !important;
+  }
+
+  #printable-crm-report-area .table-responsive-wrapper {
+    overflow: visible !important;
+  }
+
+  /* Printable Public Payment Confirmation / Paid Receipt (Official A4 Design) */
+  :root:has(#printable-payment-receipt),
+  html:has(#printable-payment-receipt),
+  body:has(#printable-payment-receipt),
+  #root:has(#printable-payment-receipt) {
+    color-scheme: light !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  #printable-payment-receipt,
+  #printable-payment-receipt * {
+    visibility: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #printable-payment-receipt .no-print,
+  #printable-payment-receipt .receipt-screen-only {
+    display: none !important;
+  }
+
+  #printable-payment-receipt .receipt-print-only {
+    display: block !important;
+  }
+
+  #printable-payment-receipt {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 100vh !important;
+    margin: 0 !important;
+    padding: 20px 24px !important;
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    box-sizing: border-box !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+    display: block !important;
+  }
+
+  #printable-payment-receipt .official-receipt-sheet {
+    position: relative !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 auto !important;
+    background: #ffffff !important;
+    border: 1px solid #cbd5e1 !important;
+    border-top: 5px solid #b45309 !important;
+    border-radius: 10px !important;
+    padding: 24px 26px !important;
+    box-sizing: border-box !important;
+    color: #0f172a !important;
+    overflow: hidden !important;
+    box-shadow: none !important;
+    page-break-inside: avoid !important;
+  }
+
+  #printable-payment-receipt .official-receipt-sheet.is-paid {
+    border-top-color: #15803d !important;
+  }
+
+  #printable-payment-receipt .official-receipt-sheet.is-pending {
+    border-top-color: #0369a1 !important;
+  }
+}
+
+/* Compact 2-buttons-per-row Actions Grid */
+.srm-actions-2col-grid {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 5px !important;
+  align-items: stretch !important;
+}
+
+.srm-actions-2col-grid > button {
+  width: 100% !important;
+  min-width: 0 !important;
+  justify-content: center !important;
+  padding: 5px 6px !important;
+  font-size: 0.68rem !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  box-sizing: border-box !important;
 }
 
 

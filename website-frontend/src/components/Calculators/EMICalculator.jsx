@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { Calculator, IndianRupee, Percent, Calendar } from 'lucide-react';
+import CallModal from '../Common/CallModal';
 
-export default function EMICalculator({ defaultPrice = 7500000 }) {
+export default function EMICalculator({ defaultPrice = 7500000, propertyTitle = '' }) {
   const [loanAmount, setLoanAmount] = useState(defaultPrice * 0.8);
   const [interestRate, setInterestRate] = useState(8.5);
   const [tenureYears, setTenureYears] = useState(20);
+  const [isLoanModalOpen, setIsLoanModalOpen] = useState(false);
 
   // Calculate EMI
   const calculateEMI = () => {
@@ -116,14 +118,24 @@ export default function EMICalculator({ defaultPrice = 7500000 }) {
             </div>
           </div>
 
-          <a
-            href="tel:+918902130791"
-            className="mt-6 w-full py-2.5 bg-gold-500 hover:bg-gold-400 text-navy-900 font-bold text-xs rounded-lg text-center transition-colors block"
+          <button
+            type="button"
+            onClick={() => setIsLoanModalOpen(true)}
+            className="mt-6 w-full py-2.5 bg-gold-500 hover:bg-gold-400 text-navy-900 font-bold text-xs rounded-lg text-center transition-colors block cursor-pointer"
           >
             Apply for Home Loan Assistance
-          </a>
+          </button>
         </div>
       </div>
+
+      <CallModal
+        isOpen={isLoanModalOpen}
+        onClose={() => setIsLoanModalOpen(false)}
+        name="Home Loan Assistance"
+        role="Swarnamayi Help Desk"
+        phone="+91 89021 30791"
+        whatsappMsg={`Hello Swarnamayi Real Estate Team, I would like to apply for Home Loan Assistance${propertyTitle ? ` for ${propertyTitle}` : ''}. Estimated details — Loan Amount: ₹ ${Number(loanAmount).toLocaleString('en-IN')}, Interest Rate: ${interestRate}% p.a., Tenure: ${tenureYears} Years, Estimated EMI: ₹ ${emi.toLocaleString('en-IN')}/month.`}
+      />
     </div>
   );
 }

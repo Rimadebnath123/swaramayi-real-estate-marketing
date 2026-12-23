@@ -1,9 +1,79 @@
-import React, { useState, useEffect } from 'react';
-import { CreditCard, Plus, Printer, Calendar, Link, CheckCircle2, Clock, Share2, Copy, Send, DollarSign, X, Edit3 } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { CreditCard, Plus, Printer, Calendar, Link, CheckCircle2, Clock, Share2, Copy, Send, DollarSign, X, Edit3, Building2, Download, ExternalLink, ShieldCheck } from 'lucide-react';
+import { QRCodeCanvas } from 'qrcode.react';
 import { PaginationControls, getPaginationSlice } from './PaginationControls';
 import { SearchablePropertySelect } from './SearchablePropertySelect';
 import { SearchableCustomerSelect } from './SearchableCustomerSelect';
 import { getProperPropertyLocation } from '../utils/googleMapsLoader';
+
+const parseSafeMoney = (val: any, fallback = 0): number => {
+  if (val === undefined || val === null || val === '') return fallback;
+  if (typeof val === 'number') return isNaN(val) ? fallback : val;
+  const cleaned = String(val).replace(/[^0-9.]/g, '');
+  if (!cleaned) return fallback;
+  const parsed = parseFloat(cleaned);
+  return isNaN(parsed) ? fallback : parsed;
+};
+
+const normalizeUpiId = (raw: any): string => {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d{10}[a-zA-Z]+$/.test(s)) {
+    return s.replace(/^(\d{10})([a-zA-Z]+)$/, (_m: string, p1: string, p2: string) => `${p1}@${p2}`);
+  }
+  return s;
+};
+
+const computeInvoicePayable = (inv: any) => {
+  const taxableValue = Math.round(parseSafeMoney(inv?.taxable_value, 0));
+  const applyGst = inv?.apply_gst !== false;
+  // Match Print GST Invoice PDF exactly: respect saved 0% GST rates (only default to 9% if blank/missing)
+  const cgstRate = applyGst ? parseSafeMoney(inv?.cgst_rate, 9) : 0;
+  const sgstRate = applyGst ? parseSafeMoney(inv?.sgst_rate, 9) : 0;
+  const gstRate = applyGst ? parseSafeMoney(inv?.gst_rate, cgstRate + sgstRate) : 0;
+
+  const cgstAmount = applyGst
+    ? (typeof inv?.cgst_amount === 'number' && inv.cgst_amount >= 0 && cgstRate > 0
+        ? Math.round(inv.cgst_amount)
+        : Math.round(taxableValue * (cgstRate / 100)))
+    : 0;
+  const sgstAmount = applyGst
+    ? (typeof inv?.sgst_amount === 'number' && inv.sgst_amount >= 0 && sgstRate > 0
+        ? Math.round(inv.sgst_amount)
+        : Math.round(taxableValue * (sgstRate / 100)))
+    : 0;
+
+  const totalPayable = taxableValue + cgstAmount + sgstAmount;
+
+  return { applyGst, taxableValue, cgstRate, sgstRate, gstRate, cgstAmount, sgstAmount, totalPayable };
+};
+
+const buildUpiPaymentUri = (upiId: string, payeeName: string, amount: number, invoiceNumber: string): string => {
+  const cleanUpi = normalizeUpiId(upiId);
+  if (!cleanUpi) return '';
+  const params = new URLSearchParams({
+    pa: cleanUpi,
+    pn: payeeName || 'Swaramayi Real Estate Marketing',
+    cu: 'INR',
+    tn: `Invoice ${invoiceNumber}`
+  });
+  if (amount > 0) {
+    params.set('am', Number(amount).toFixed(2));
+  }
+  return `upi://pay?${params.toString()}`;
+};
+
+const getPublicPaymentUrl = (invoiceNumber: string, customAmount?: number, pdfTotal?: number): string => {
+  const envOrigin = (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_PUBLIC_APP_URL)
+    ? String((import.meta as any).env.VITE_PUBLIC_APP_URL).replace(/\/+$/, '')
+    : '';
+  const origin = envOrigin || (typeof window !== 'undefined' ? window.location.origin : '');
+  const baseUrl = `${origin}/pay/invoice?inv=${encodeURIComponent(invoiceNumber || '')}`;
+  if (customAmount !== undefined && !isNaN(customAmount) && customAmount > 0 && (pdfTotal === undefined || Math.round(customAmount * 100) !== Math.round(pdfTotal * 100))) {
+    return `${baseUrl}&amt=${customAmount}`;
+  }
+  return baseUrl;
+};
 
 export const exportBillingCSVData = (
   invoices: any[],
@@ -28,6 +98,8 @@ interface BillingManagementViewProps {
   isLight: boolean;
   billingInvoiceCategory: string;
   setBillingInvoiceCategory: (category: string) => void;
+  billingStatusFilter?: 'ALL' | 'PAID_SETTLED' | 'UNPAID_PENDING' | 'DUE_RECEIVABLES';
+  setBillingStatusFilter?: (val: 'ALL' | 'PAID_SETTLED' | 'UNPAID_PENDING' | 'DUE_RECEIVABLES') => void;
   invoices: any[];
   setInvoices?: (invoices: any[]) => void;
   bookings?: any[];
@@ -57,6 +129,8 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
   isLight,
   billingInvoiceCategory,
   setBillingInvoiceCategory,
+  billingStatusFilter = 'ALL',
+  setBillingStatusFilter,
   invoices = [],
   setInvoices,
   bookings = [],
@@ -176,6 +250,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
 
   // MODAL STATES
   const [showPaymentLinkModal, setShowPaymentLinkModal] = useState<any>(null);
+  const [customPayAmount, setCustomPayAmount] = useState<string>('');
   const [showRecordPaymentModal, setShowRecordPaymentModal] = useState<any>(null);
   const [showCustomerPaymentPortal, setShowCustomerPaymentPortal] = useState<any>(null);
   const [portalPaymentTab, setPortalPaymentTab] = useState<'UPI' | 'CARD' | 'NEFT'>('UPI');
@@ -219,6 +294,12 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
   const [showEditInvoiceModal, setShowEditInvoiceModal] = useState<any | null>(null);
   const [editInvoiceForm, setEditInvoiceForm] = useState<any>({});
 
+  const getBrokeragePercent = (val: any, fallback = 2.0): number => {
+    if (val === undefined || val === null || String(val).trim() === '') return fallback;
+    const parsed = parseFloat(String(val).replace(/[^0-9.]/g, ''));
+    return isNaN(parsed) ? fallback : parsed;
+  };
+
   const handleSaveEditInvoice = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!editInvoiceForm || !setInvoices) return;
@@ -256,6 +337,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
       bank_account_number: resolvedAccNo,
       bank_ifsc_code: cleanIfsc,
       bank_upi_id: resolvedUpi,
+      brokerage_percent: String(getBrokeragePercent(editInvoiceForm.brokerage_percent, 0)),
       taxable_value: taxVal,
       apply_gst: applyGst,
       gst_rate: String(gstRate),
@@ -495,8 +577,17 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
     [invoices, otherCategory]
   );
   const filteredInvoices = React.useMemo(
-    () => categoryInvoices.filter(i => matchInvoiceEnhanced(i, searchQuery) && isDateInPeriod(i.created_date)),
-    [categoryInvoices, matchInvoiceEnhanced, searchQuery, datePeriodFilter, startDateFilter, endDateFilter]
+    () =>
+      categoryInvoices.filter(i => {
+        if (!matchInvoiceEnhanced(i, searchQuery)) return false;
+        if (!isDateInPeriod(i.created_date)) return false;
+        if (billingStatusFilter === 'PAID_SETTLED') return i.payment_status === 'PAID_SETTLED';
+        if (billingStatusFilter === 'UNPAID_PENDING' || billingStatusFilter === 'DUE_RECEIVABLES') {
+          return i.payment_status !== 'PAID_SETTLED';
+        }
+        return true;
+      }),
+    [categoryInvoices, matchInvoiceEnhanced, searchQuery, datePeriodFilter, startDateFilter, endDateFilter, billingStatusFilter]
   );
   const otherCategoryMatches = React.useMemo(
     () => (searchQuery.trim() ? otherCategoryInvoices.filter(i => matchInvoiceEnhanced(i, searchQuery)) : []),
@@ -643,6 +734,39 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
           </div>
         </div>
 
+        {/* PAYMENT STATUS FILTER PILLS */}
+        {setBillingStatusFilter && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', paddingTop: '6px', borderTop: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b' }}>
+            <span style={{ fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8', marginRight: '4px' }}>
+              Payment Status:
+            </span>
+            {[
+              { key: 'ALL', label: 'All Invoices', color: '#0284c7' },
+              { key: 'PAID_SETTLED', label: '✓ Received / Paid', color: '#16a34a' },
+              { key: 'UNPAID_PENDING', label: '⏳ Pending Brokerage', color: '#d97706' },
+              { key: 'DUE_RECEIVABLES', label: '💰 Due Receivables', color: '#0284c7' },
+            ].map(s => (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => setBillingStatusFilter(s.key as any)}
+                style={{
+                  padding: '5px 12px',
+                  borderRadius: '6px',
+                  border: billingStatusFilter === s.key ? `2px solid ${s.color}` : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'),
+                  background: billingStatusFilter === s.key ? s.color : (isLight ? '#ffffff' : '#1e293b'),
+                  color: billingStatusFilter === s.key ? '#ffffff' : (isLight ? '#475569' : '#94a3b8'),
+                  fontWeight: billingStatusFilter === s.key ? '900' : '700',
+                  fontSize: '0.74rem',
+                  cursor: 'pointer'
+                }}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* CUSTOM DATE RANGE PICKER */}
         {datePeriodFilter === 'CUSTOM' && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', background: isLight ? '#ffffff' : '#1e293b', padding: '10px 14px', borderRadius: '8px', border: '1px solid #38bdf8', flexWrap: 'wrap' }}>
@@ -772,7 +896,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                         🆔 {(i.invoice_number || '').replace('SRM-INV-2026-000188', 'SRM-INV-2026-000001').replace('SRM-DEV-INV-2026-000188', 'SRM-DEV-INV-2026-000001').replace('000188', '000001')}
                       </span>
                       <div style={{ fontSize: '0.74rem', color: isLight ? '#475569' : '#cbd5e1', fontWeight: '800', marginTop: '4px' }}>
-                        🏛️ {i.branch_name || 'Kolkata Branch'}
+                        🏛️ {i.branch_name || 'Head Office (Kolkata)'}
                       </div>
                       <div style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>
                         📅 {i.created_date || '2026-08-25'}
@@ -866,9 +990,15 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                     <td style={{ padding: '12px', textAlign: 'center' }}>
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
                         <span style={{ 
-                          background: i.payment_status === 'PAID_SETTLED' ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)', 
-                          color: i.payment_status === 'PAID_SETTLED' ? '#4ade80' : '#fbbf24', 
-                          border: `1px solid ${i.payment_status === 'PAID_SETTLED' ? '#22c55e' : '#eab308'}`, 
+                          background: i.payment_status === 'PAID_SETTLED'
+                            ? 'rgba(34, 197, 94, 0.15)'
+                            : (i.payment_status === 'VERIFICATION_PENDING' ? 'rgba(56, 189, 248, 0.15)' : 'rgba(234, 179, 8, 0.15)'), 
+                          color: i.payment_status === 'PAID_SETTLED'
+                            ? '#4ade80'
+                            : (i.payment_status === 'VERIFICATION_PENDING' ? '#38bdf8' : '#fbbf24'), 
+                          border: `1px solid ${i.payment_status === 'PAID_SETTLED'
+                            ? '#22c55e'
+                            : (i.payment_status === 'VERIFICATION_PENDING' ? '#38bdf8' : '#eab308')}`, 
                           padding: '4px 12px', 
                           borderRadius: '20px', 
                           fontWeight: '900', 
@@ -879,10 +1009,17 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                         }}>
                           {i.payment_status === 'PAID_SETTLED' ? (
                             <>✓ PAID ({i.payment_mode || 'ONLINE'})</>
+                          ) : i.payment_status === 'VERIFICATION_PENDING' ? (
+                            <>🔍 VERIFY UTR ({i.payment_mode || 'UPI'})</>
                           ) : (
                             <>⏳ UNPAID / PENDING</>
                           )}
                         </span>
+                        {i.payment_status === 'VERIFICATION_PENDING' && i.payment_ref && (
+                          <div style={{ fontSize: '0.7rem', color: '#38bdf8', fontFamily: 'monospace', background: 'rgba(56, 189, 248, 0.1)', border: '1px solid rgba(56, 189, 248, 0.35)', padding: '2px 8px', borderRadius: '6px', maxWidth: '190px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`UTR: ${i.payment_ref}${i.payer_name ? ` | Payer: ${i.payer_name}` : ''}`}>
+                            UTR: {i.payment_ref}
+                          </div>
+                        )}
 
 <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', justifyContent: 'center' }}>
                           {(() => {
@@ -1022,7 +1159,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                             const agreeVal = Number(i.agreement_value || (i.flat_price ? Number(i.flat_price) + Number(i.parking_price || 0) : i.taxable_value ? Math.round(Number(i.taxable_value) / 0.02) : (matchedProp?.final_price || 2800000)));
                             const flatVal = Number(i.flat_price || Math.round(agreeVal * 0.95));
                             const parkVal = Number(i.parking_price !== undefined ? i.parking_price : Math.round(agreeVal * 0.05));
-                            const brokPct = Number(i.brokerage_percent || 2.0);
+                            const brokPct = getBrokeragePercent(i.brokerage_percent, 2.0);
                             const taxVal = Number(i.taxable_value || Math.round(agreeVal * (brokPct / 100)));
                             const applyGst = i.apply_gst !== false;
                             const cgstRate = (i.cgst_rate !== undefined && i.cgst_rate !== null && i.cgst_rate !== '') ? Number(i.cgst_rate) : 9;
@@ -1093,6 +1230,8 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
 
                         <button 
                           onClick={() => {
+                            const pdfAmt = computeInvoicePayable(i).totalPayable;
+                            setCustomPayAmount(String(pdfAmt));
                             setShowPaymentLinkModal(i);
                             setCopyToast(false);
                           }} 
@@ -1309,71 +1448,143 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
         </div>
       )}
 
-      {/* MODAL 2: GENERATE & SHARE INSTANT PAYMENT LINK */}
-      {showPaymentLinkModal && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.85)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, padding: '20px' }}>
-          <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #6366f1', borderRadius: '16px', width: '100%', maxWidth: '580px', padding: '28px', display: 'flex', flexDirection: 'column', gap: '18px', boxShadow: '0 20px 40px rgba(0,0,0,0.4)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '14px' }}>
+      {/* MODAL 2: GENERATE & SHARE PAYMENT LINK WITH UPI QR SCANNER */}
+      {showPaymentLinkModal && (() => {
+        const payCalc = computeInvoicePayable(showPaymentLinkModal);
+        const parsedCustomAmt = customPayAmount.trim() === '' ? NaN : parseFloat(customPayAmount);
+        const activePayableAmount = !isNaN(parsedCustomAmt) && parsedCustomAmt >= 0 ? parsedCustomAmt : payCalc.totalPayable;
+        const isCustomDiff = Math.round(activePayableAmount * 100) !== Math.round(payCalc.totalPayable * 100);
+        const modalPayUrl = getPublicPaymentUrl(showPaymentLinkModal.invoice_number, activePayableAmount, payCalc.totalPayable);
+        const modalUpiId = normalizeUpiId((bankDetails && bankDetails[0]?.upi_id) || showPaymentLinkModal.bank_upi_id || defaultUpi);
+        const modalBankName = (bankDetails && bankDetails[0]?.bank_name) || showPaymentLinkModal.bank_name || defaultBankName;
+        const modalAccNo = (bankDetails && bankDetails[0]?.account_number) || showPaymentLinkModal.bank_account_number || defaultAccNo;
+        const modalIfsc = ((bankDetails && bankDetails[0]?.ifsc_code) || showPaymentLinkModal.bank_ifsc_code || defaultIfsc).toUpperCase();
+        const modalHolder = (bankDetails && bankDetails[0]?.account_holder_name) || 'Swaramayi Real Estate Marketing';
+        const modalUpiUri = buildUpiPaymentUri(modalUpiId, modalHolder, activePayableAmount, showPaymentLinkModal.invoice_number);
+        const recipientName = showPaymentLinkModal.customer_name || showPaymentLinkModal.developer_name || 'Customer';
+        const totalGstAmt = payCalc.cgstAmount + payCalc.sgstAmount;
+
+        return (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.85)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, padding: '20px', overflowY: 'auto' }}>
+          <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #6366f1', borderRadius: '16px', width: '100%', maxWidth: '640px', maxHeight: '92vh', overflowY: 'auto', padding: '26px', display: 'flex', flexDirection: 'column', gap: '16px', boxShadow: '0 20px 40px rgba(0,0,0,0.4)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '12px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <span style={{ fontSize: '1.2rem', color: '#6366f1' }}>🔗</span>
-                <h3 style={{ fontSize: '1.25rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>
-                  Invoice Payment Link
+                <h3 style={{ fontSize: '1.22rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>
+                  Invoice Payment Link & UPI Scanner
                 </h3>
               </div>
               <button onClick={() => setShowPaymentLinkModal(null)} style={{ background: 'none', border: 'none', color: isLight ? '#64748b' : '#94a3b8', cursor: 'pointer' }}><X size={20} /></button>
             </div>
 
             {/* GREEN ALERT BANNER */}
-            <div style={{ background: 'rgba(34, 197, 94, 0.15)', border: '1px solid #22c55e', borderRadius: '8px', padding: '12px 16px', display: 'flex', alignItems: 'center', gap: '8px', color: '#22c55e', fontSize: '0.85rem', fontWeight: '800' }}>
+            <div style={{ background: 'rgba(34, 197, 94, 0.15)', border: '1px solid #22c55e', borderRadius: '8px', padding: '10px 14px', display: 'flex', alignItems: 'center', gap: '8px', color: '#22c55e', fontSize: '0.84rem', fontWeight: '800' }}>
               <CheckCircle2 size={18} />
-              <span>Payment link successfully generated for invoice <strong>{showPaymentLinkModal.invoice_number}</strong>!</span>
+              <span>Payment link ready for invoice <strong>{showPaymentLinkModal.invoice_number}</strong>!</span>
             </div>
 
-            {/* INVOICE DETAILS WHITE CARD */}
-            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '16px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', color: '#0f172a', fontSize: '0.82rem' }}>
-              <div>
-                <span style={{ color: '#64748b', fontSize: '0.72rem', display: 'block', fontWeight: '700' }}>Customer / Billed Name</span>
-                <strong style={{ fontSize: '0.9rem' }}>{showPaymentLinkModal.customer_name || showPaymentLinkModal.developer_name}</strong>
+            {/* INVOICE DETAILS & MINI UPI QR PREVIEW CARD */}
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '16px', flexWrap: 'wrap', color: '#0f172a' }}>
+              <div style={{ flex: 1, minWidth: '240px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', fontSize: '0.82rem' }}>
+                <div>
+                  <span style={{ color: '#64748b', fontSize: '0.7rem', display: 'block', fontWeight: '700' }}>Customer / Billed Name</span>
+                  <strong style={{ fontSize: '0.88rem' }}>{recipientName}</strong>
+                </div>
+                <div>
+                  <span style={{ color: '#64748b', fontSize: '0.7rem', display: 'block', fontWeight: '700' }}>Invoice Reference Number</span>
+                  <strong style={{ color: '#6366f1', fontFamily: 'monospace', fontSize: '0.84rem' }}>{showPaymentLinkModal.invoice_number}</strong>
+                </div>
+                <div>
+                  <span style={{ color: '#64748b', fontSize: '0.7rem', display: 'block', fontWeight: '700' }}>Property Unit</span>
+                  <strong style={{ fontSize: '0.84rem' }}>{showPaymentLinkModal.property_title}</strong>
+                </div>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
+                    <span style={{ color: '#64748b', fontSize: '0.7rem', fontWeight: '700' }}>Total Payable Amount (Editable)</span>
+                    {isCustomDiff && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomPayAmount(String(payCalc.totalPayable))}
+                        style={{ background: 'none', border: 'none', color: '#4f46e5', fontSize: '0.66rem', fontWeight: '800', cursor: 'pointer', padding: 0, textDecoration: 'underline' }}
+                        title="Reset to PDF Total Amount"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', border: '1.5px solid #16a34a', borderRadius: '6px', padding: '3px 8px', background: '#f0fdf4', marginTop: '2px' }}>
+                    <span style={{ color: '#16a34a', fontWeight: '900', fontSize: '0.98rem', marginRight: '3px' }}>₹</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={customPayAmount}
+                      onChange={(e) => setCustomPayAmount(e.target.value)}
+                      placeholder={String(payCalc.totalPayable)}
+                      style={{ width: '100%', border: 'none', outline: 'none', background: 'transparent', color: '#15803d', fontWeight: '900', fontSize: '1.02rem', fontFamily: 'inherit' }}
+                    />
+                  </div>
+                  <span style={{ display: 'block', fontSize: '0.66rem', color: '#64748b', fontWeight: '700', marginTop: '2px' }}>
+                    {isCustomDiff
+                      ? `PDF Total: ₹${payCalc.totalPayable.toLocaleString('en-IN')}`
+                      : (totalGstAmt > 0
+                          ? `₹${payCalc.taxableValue.toLocaleString('en-IN')} + GST ₹${totalGstAmt.toLocaleString('en-IN')}`
+                          : `Matches PDF Total (0% GST)`)}
+                  </span>
+                </div>
+                <div style={{ gridColumn: '1 / -1', borderTop: '1px solid #e2e8f0', paddingTop: '8px', fontSize: '0.74rem', color: '#334155' }}>
+                  <div><strong>UPI ID:</strong> <span style={{ fontFamily: 'monospace', color: '#4f46e5', fontWeight: '800' }}>{modalUpiId || 'Not configured'}</span></div>
+                  <div style={{ marginTop: '2px' }}><strong>Bank:</strong> {modalBankName} • A/C: <span style={{ fontFamily: 'monospace' }}>{modalAccNo}</span> • IFSC: <span style={{ fontFamily: 'monospace' }}>{modalIfsc}</span></div>
+                </div>
               </div>
-              <div>
-                <span style={{ color: '#64748b', fontSize: '0.72rem', display: 'block', fontWeight: '700' }}>Invoice Reference Number</span>
-                <strong style={{ color: '#6366f1', fontFamily: 'monospace', fontSize: '0.9rem' }}>{showPaymentLinkModal.invoice_number}</strong>
-              </div>
-              <div>
-                <span style={{ color: '#64748b', fontSize: '0.72rem', display: 'block', fontWeight: '700' }}>Property Unit</span>
-                <strong style={{ fontSize: '0.85rem' }}>{showPaymentLinkModal.property_title}</strong>
-              </div>
-              <div>
-                <span style={{ color: '#64748b', fontSize: '0.72rem', display: 'block', fontWeight: '700' }}>Total Payable Amount</span>
-                <strong style={{ color: '#16a34a', fontSize: '1.1rem' }}>₹{Number(showPaymentLinkModal.total_invoice_amount).toLocaleString('en-IN')}</strong>
-              </div>
+
+              {modalUpiUri && (
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', padding: '8px', border: '1px solid #e2e8f0', borderRadius: '10px', background: '#f8fafc' }}>
+                  <QRCodeCanvas value={modalUpiUri} size={108} level="M" includeMargin={true} />
+                  <span style={{ fontSize: '0.66rem', fontWeight: '800', color: '#475569' }}>
+                    {activePayableAmount > 0 ? `Scan to Pay ₹${activePayableAmount.toLocaleString('en-IN')}` : 'Scan to Pay'}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* GENERATED PAYMENT LINK URL INPUT BOX */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <label style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>
-                Generated Payment Link URL:
+                Generated Customer Payment Portal URL:
               </label>
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <input 
                   type="text" 
                   readOnly 
-                  value={`${window.location.origin}/pay/invoice?inv=${showPaymentLinkModal.invoice_number}`} 
-                  style={{ flex: 1, background: isLight ? '#0f172a' : '#0f172a', border: '1px solid #6366f1', color: '#38bdf8', padding: '10px 14px', borderRadius: '8px', fontSize: '0.85rem', fontWeight: '800', fontFamily: 'monospace' }} 
+                  value={modalPayUrl} 
+                  style={{ flex: 1, minWidth: '220px', background: '#0f172a', border: '1px solid #6366f1', color: '#38bdf8', padding: '10px 14px', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800', fontFamily: 'monospace' }} 
                 />
                 <button
                   type="button"
                   onClick={() => {
-                    const payUrl = `${window.location.origin}/pay/invoice?inv=${showPaymentLinkModal.invoice_number}`;
-                    navigator.clipboard.writeText(payUrl);
+                    navigator.clipboard.writeText(modalPayUrl);
                     setCopyToast(true);
                     setTimeout(() => setCopyToast(false), 3000);
                   }}
-                  style={{ background: '#6366f1', color: '#ffffff', border: 'none', padding: '10px 18px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
+                  style={{ background: '#6366f1', color: '#ffffff', border: 'none', padding: '10px 16px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
                 >
                   <Copy size={16} /> {copyToast ? '✓ Copied!' : 'Copy'}
                 </button>
+                <a
+                  href={modalPayUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ background: isLight ? '#e2e8f0' : '#334155', color: isLight ? '#0f172a' : '#ffffff', textDecoration: 'none', padding: '10px 14px', borderRadius: '8px', fontWeight: '800', fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
+                >
+                  <ExternalLink size={15} /> Open
+                </a>
               </div>
+              {typeof window !== 'undefined' && window.location.hostname === 'localhost' && !(import.meta as any).env?.VITE_PUBLIC_APP_URL && (
+                <div style={{ fontSize: '0.72rem', color: '#fbbf24', fontWeight: '700', marginTop: '2px' }}>
+                  ⚠️ Running on localhost — share from your live HTTPS domain (or set <code>VITE_PUBLIC_APP_URL</code>) so customers can open this link on their phone.
+                </div>
+              )}
               {copyToast && (
                 <div style={{ fontSize: '0.75rem', color: '#22c55e', fontWeight: '800', marginTop: '2px' }}>
                   ✓ Payment Link URL successfully copied to clipboard!
@@ -1382,14 +1593,30 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
             </div>
 
             {/* INSTANT SHARE ACTION BUTTONS */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '16px', flexWrap: 'wrap', gap: '10px' }}>
-              <div style={{ display: 'flex', gap: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingTop: '14px', flexWrap: 'wrap', gap: '10px' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   onClick={() => {
                     const phone = (showPaymentLinkModal.customer_mobile || showPaymentLinkModal.developer_mobile || '').replace(/[^0-9]/g, '');
-                    const payUrl = `${window.location.origin}/pay/invoice?inv=${showPaymentLinkModal.invoice_number}`;
-                    const msg = encodeURIComponent(`Hello ${showPaymentLinkModal.customer_name || showPaymentLinkModal.developer_name},\n\nHere is your official Swaramayi Real Estate GST Tax Invoice ${showPaymentLinkModal.invoice_number} for ₹${Number(showPaymentLinkModal.total_invoice_amount).toLocaleString('en-IN')}.\n\nPay online securely via UPI / Card / Net Banking:\n${payUrl}\n\nThank you,\nSwaramayi Real Estate Marketing`);
+                    const gstLine = !isCustomDiff && totalGstAmt > 0
+                      ? ` (Taxable: ₹${payCalc.taxableValue.toLocaleString('en-IN')} + GST: ₹${totalGstAmt.toLocaleString('en-IN')})`
+                      : '';
+                    const msg = encodeURIComponent(
+                      `Hello ${recipientName},\n\n` +
+                      `Here is your official Swaramayi Real Estate GST Tax Invoice payment link:\n` +
+                      `• Invoice No: ${showPaymentLinkModal.invoice_number}\n` +
+                      `• Property: ${showPaymentLinkModal.property_title}\n` +
+                      `• Total Payable: ₹${activePayableAmount.toLocaleString('en-IN')}${gstLine}\n\n` +
+                      `📲 Open Payment Portal (UPI QR Scanner & Bank Details):\n${modalPayUrl}\n\n` +
+                      `Direct Payment Details:\n` +
+                      `• UPI ID: ${modalUpiId}\n` +
+                      `• Bank: ${modalBankName}\n` +
+                      `• A/C No: ${modalAccNo}\n` +
+                      `• IFSC: ${modalIfsc}\n\n` +
+                      `After paying, please share your payment screenshot with our team so we can verify and issue your paid receipt.\n\n` +
+                      `Thank you,\nSwaramayi Real Estate Marketing`
+                    );
                     window.open(`https://wa.me/${phone}?text=${msg}`, '_blank');
                   }}
                   style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: '10px 16px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
@@ -1401,9 +1628,23 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                   type="button"
                   onClick={() => {
                     const email = showPaymentLinkModal.customer_email || showPaymentLinkModal.developer_email || '';
-                    const payUrl = `${window.location.origin}/pay/invoice?inv=${showPaymentLinkModal.invoice_number}`;
                     const subject = encodeURIComponent(`Tax Invoice Payment Link - ${showPaymentLinkModal.invoice_number}`);
-                    const body = encodeURIComponent(`Dear ${showPaymentLinkModal.customer_name || showPaymentLinkModal.developer_name},\n\nPlease find your official Swaramayi Real Estate GST Tax Invoice payment link below:\n\n• Invoice Number: ${showPaymentLinkModal.invoice_number}\n• Property Unit: ${showPaymentLinkModal.property_title}\n• Total Payable Amount: ₹${Number(showPaymentLinkModal.total_invoice_amount).toLocaleString('en-IN')}\n\n🌐 Secure Online Payment URL:\n${payUrl}\n\nRegards,\nSwaramayi Real Estate Marketing`);
+                    const body = encodeURIComponent(
+                      `Dear ${recipientName},\n\n` +
+                      `Please find your official Swaramayi Real Estate GST Tax Invoice payment details below:\n\n` +
+                      `• Invoice Number: ${showPaymentLinkModal.invoice_number}\n` +
+                      `• Property Unit: ${showPaymentLinkModal.property_title}\n` +
+                      `• Total Payable Amount: ₹${activePayableAmount.toLocaleString('en-IN')}\n\n` +
+                      `🌐 Payment Portal (UPI QR Scanner & Submit UTR):\n${modalPayUrl}\n\n` +
+                      `Direct Bank / UPI Details:\n` +
+                      `• Account Holder: ${modalHolder}\n` +
+                      `• UPI ID: ${modalUpiId}\n` +
+                      `• Bank: ${modalBankName}\n` +
+                      `• Account Number: ${modalAccNo}\n` +
+                      `• IFSC Code: ${modalIfsc}\n\n` +
+                      `After making the payment, please share your payment screenshot with our team to receive your paid receipt.\n\n` +
+                      `Regards,\nSwaramayi Real Estate Marketing`
+                    );
                     window.open(`mailto:${email}?subject=${subject}&body=${body}`, '_blank');
                   }}
                   style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '10px 16px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
@@ -1414,8 +1655,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const payUrl = `${window.location.origin}/pay/invoice?inv=${showPaymentLinkModal.invoice_number}`;
-                    navigator.clipboard.writeText(payUrl);
+                    navigator.clipboard.writeText(modalPayUrl);
                     setCopyToast(true);
                     setTimeout(() => setCopyToast(false), 3000);
                   }}
@@ -1431,7 +1671,8 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* MODAL 3: LIVE INTERACTIVE CUSTOMER ONLINE PAYMENT GATEWAY PORTAL */}
       {showCustomerPaymentPortal && (
@@ -1698,7 +1939,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                     onChange={(e) => {
                       const newCat = e.target.value;
                       const agreeVal = Number(editInvoiceForm.agreement_value || 8400000);
-                      const brokPct = Number(editInvoiceForm.brokerage_percent || 2.0);
+                      const brokPct = getBrokeragePercent(editInvoiceForm.brokerage_percent, 2.0);
                       const compTaxable = Math.round(agreeVal * (brokPct / 100));
                       setEditInvoiceForm({ 
                         ...editInvoiceForm, 
@@ -1728,7 +1969,6 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                     ) : (
                       <>
                         <option value="Head Office (Kolkata)">Head Office (Kolkata)</option>
-                        <option value="Kolkata Branch">Kolkata Branch</option>
                         <option value="Hyderabad Corporate HQ">Hyderabad Corporate HQ</option>
                       </>
                     )}
@@ -1785,7 +2025,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                       const computedParkPrice = Math.round(numPrice * 0.05);
                       const computedAgreementVal = computedFlatPrice + computedParkPrice;
                       const isDev = editInvoiceForm.invoice_category === 'DEVELOPER';
-                      const brokPct = Number(editInvoiceForm.brokerage_percent || 2.0);
+                      const brokPct = getBrokeragePercent(editInvoiceForm.brokerage_percent, 2.0);
                       const computedTaxableVal = Math.round(computedAgreementVal * (brokPct / 100));
 
                       setEditInvoiceForm({
@@ -1828,7 +2068,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                           const fPrice = Math.round(numPrice * 0.95);
                           const pPrice = Math.round(numPrice * 0.05);
                           const compAgree = fPrice + pPrice;
-                          const brokPct = Number(editInvoiceForm.brokerage_percent || 2.0);
+                          const brokPct = getBrokeragePercent(editInvoiceForm.brokerage_percent, 2.0);
                           const compTaxable = Math.round(compAgree * (brokPct / 100));
                           setEditInvoiceForm({
                             ...editInvoiceForm,
@@ -2220,7 +2460,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                         const flatVal = Number(e.target.value || 0);
                         const parkVal = Number(editInvoiceForm.parking_price || 0);
                         const totalAgree = flatVal + parkVal;
-                        const brokPct = Number(editInvoiceForm.brokerage_percent || 2.0);
+                        const brokPct = getBrokeragePercent(editInvoiceForm.brokerage_percent, 2.0);
                         const computedTaxable = Math.round(totalAgree * (brokPct / 100));
 
                         setEditInvoiceForm({
@@ -2247,7 +2487,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                         const flatVal = Number(editInvoiceForm.flat_price || 0);
                         const parkVal = Number(e.target.value || 0);
                         const totalAgree = flatVal + parkVal;
-                        const brokPct = Number(editInvoiceForm.brokerage_percent || 2.0);
+                        const brokPct = getBrokeragePercent(editInvoiceForm.brokerage_percent, 2.0);
                         const computedTaxable = Math.round(totalAgree * (brokPct / 100));
 
                         setEditInvoiceForm({
@@ -2271,7 +2511,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                       value={editInvoiceForm.agreement_value || ''} 
                       onChange={(e) => {
                         const totalAgree = Number(e.target.value || 0);
-                        const brokPct = Number(editInvoiceForm.brokerage_percent || 2.0);
+                        const brokPct = getBrokeragePercent(editInvoiceForm.brokerage_percent, 2.0);
                         const computedTaxable = Math.round(totalAgree * (brokPct / 100));
                         setEditInvoiceForm({
                           ...editInvoiceForm,
@@ -2295,7 +2535,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                     <input 
                       type="number" 
                       step="0.1" 
-                      value={editInvoiceForm.brokerage_percent || '2.0'} 
+                      value={editInvoiceForm.brokerage_percent !== undefined ? editInvoiceForm.brokerage_percent : '2.0'} 
                       onChange={(e) => {
                         const brokPct = Number(e.target.value || 0);
                         const totalAgree = Number(editInvoiceForm.agreement_value || 8400000);
@@ -2743,7 +2983,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                 id: `INV-${Date.now()}`,
                 invoice_number: invNum,
                 invoice_category: createInvoiceForm.invoice_category,
-                branch_name: createInvoiceForm.branch_name || 'Kolkata Branch',
+                branch_name: createInvoiceForm.branch_name || 'Head Office (Kolkata)',
                 property_code: createInvoiceForm.property_code || '',
                 property_locality: createInvoiceForm.property_locality,
                 property_configuration: createInvoiceForm.property_configuration,
@@ -2767,6 +3007,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                 flat_price: '₹' + Number(createInvoiceForm.flat_price || 8000000).toLocaleString('en-IN'),
                 parking_price: '₹' + Number(createInvoiceForm.parking_price || 400000).toLocaleString('en-IN'),
                 agreement_value: '₹' + Number(createInvoiceForm.agreement_value || 8400000).toLocaleString('en-IN'),
+                brokerage_percent: String(getBrokeragePercent(createInvoiceForm.brokerage_percent, 2.0)),
                 taxable_value: taxVal,
                 apply_gst: applyGst,
                 gst_rate: applyGst ? `${cgstRate + sgstRate}%` : '0%',
@@ -2818,7 +3059,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                     onChange={(e) => {
                       const newCat = e.target.value;
                       const agreeVal = Number(createInvoiceForm.agreement_value || 8400000);
-                      const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                      const brokPct = getBrokeragePercent(createInvoiceForm.brokerage_percent, 2.0);
                       const compTaxable = Math.round(agreeVal * (brokPct / 100));
                       setCreateInvoiceForm({ 
                         ...createInvoiceForm, 
@@ -2837,7 +3078,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                 <div>
                   <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Issuing Branch *</label>
                   <select 
-                    value={createInvoiceForm.branch_name || 'Kolkata Branch'} 
+                    value={createInvoiceForm.branch_name || 'Head Office (Kolkata)'} 
                     onChange={(e) => setCreateInvoiceForm({ ...createInvoiceForm, branch_name: e.target.value })} 
                     style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: '2px solid #38bdf8', color: isLight ? '#0f172a' : '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.85rem', fontWeight: '800' }}
                   >
@@ -2848,7 +3089,6 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                     ) : (
                       <>
                         <option value="Head Office (Kolkata)">Head Office (Kolkata)</option>
-                        <option value="Kolkata Branch">Kolkata Branch</option>
                         <option value="Hyderabad Corporate HQ">Hyderabad Corporate HQ</option>
                       </>
                     )}
@@ -2894,7 +3134,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                       const computedParkPrice = Math.round(numPrice * 0.05);
                       const computedAgreementVal = computedFlatPrice + computedParkPrice;
                       const isDev = createInvoiceForm.invoice_category === 'DEVELOPER';
-                      const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                      const brokPct = getBrokeragePercent(createInvoiceForm.brokerage_percent, 2.0);
                       const computedTaxableVal = Math.round(computedAgreementVal * (brokPct / 100));
 
                       setCreateInvoiceForm({
@@ -2937,7 +3177,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                           const fPrice = Math.round(numPrice * 0.95);
                           const pPrice = Math.round(numPrice * 0.05);
                           const compAgree = fPrice + pPrice;
-                          const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                          const brokPct = getBrokeragePercent(createInvoiceForm.brokerage_percent, 2.0);
                           const compTaxable = Math.round(compAgree * (brokPct / 100));
                           setCreateInvoiceForm({
                             ...createInvoiceForm,
@@ -3327,7 +3567,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                         const flatVal = Number(e.target.value || 0);
                         const parkVal = Number(createInvoiceForm.parking_price || 0);
                         const totalAgree = flatVal + parkVal;
-                        const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                        const brokPct = getBrokeragePercent(createInvoiceForm.brokerage_percent, 2.0);
                         const computedTaxable = Math.round(totalAgree * (brokPct / 100));
 
                         setCreateInvoiceForm({
@@ -3354,7 +3594,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                         const flatVal = Number(createInvoiceForm.flat_price || 0);
                         const parkVal = Number(e.target.value || 0);
                         const totalAgree = flatVal + parkVal;
-                        const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                        const brokPct = getBrokeragePercent(createInvoiceForm.brokerage_percent, 2.0);
                         const computedTaxable = Math.round(totalAgree * (brokPct / 100));
 
                         setCreateInvoiceForm({
@@ -3378,7 +3618,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                       value={createInvoiceForm.agreement_value || ''} 
                       onChange={(e) => {
                         const totalAgree = Number(e.target.value || 0);
-                        const brokPct = Number(createInvoiceForm.brokerage_percent || 2.0);
+                        const brokPct = getBrokeragePercent(createInvoiceForm.brokerage_percent, 2.0);
                         const computedTaxable = Math.round(totalAgree * (brokPct / 100));
                         setCreateInvoiceForm({
                           ...createInvoiceForm,
@@ -3402,7 +3642,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                     <input 
                       type="number" 
                       step="0.1" 
-                      value={createInvoiceForm.brokerage_percent || '2.0'} 
+                      value={createInvoiceForm.brokerage_percent !== undefined ? createInvoiceForm.brokerage_percent : ''} 
                       onChange={(e) => {
                         const brokPct = Number(e.target.value || 0);
                         const totalAgree = Number(createInvoiceForm.agreement_value || 8400000);
@@ -3804,7 +4044,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
 
         const agreementValNum = parseNumVal(inv.agreement_value || inv.agreementValue, 8400000);
         const flatPriceNum = parseNumVal(inv.flat_price || inv.flatPrice, agreementValNum ? Math.round(agreementValNum * 0.95) : 8000000);
-        const brokeragePctNum = parseNumVal(inv.brokerage_percent || inv.brokeragePercent, 2.0) || 2.0;
+        const brokeragePctNum = getBrokeragePercent(inv.brokerage_percent ?? inv.brokeragePercent, 2.0);
 
         const computedTaxable = Math.round(agreementValNum * (brokeragePctNum / 100));
         const taxableValNum = (inv.taxable_value !== undefined && parseNumVal(inv.taxable_value, 0) > 0)
@@ -3987,7 +4227,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
               {/* CORPORATE CONTACT & ADDRESS SUB-HEADER BANNER */}
               <div style={{ background: activeT.subHeaderBg, border: `1px solid ${activeT.subHeaderBorder}`, borderRadius: '10px', padding: '10px 14px', fontSize: '0.73rem', color: activeT.subHeaderTitle, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
                 <div>
-                  🏛️ <strong>Issuing Enterprise Branch:</strong> <span style={{ fontWeight: '900', color: activeT.cardTitle }}>{showPrintInvoiceModal.invoice.branch_name || 'Kolkata Branch'}</span>
+                  🏛️ <strong>Issuing Enterprise Branch:</strong> <span style={{ fontWeight: '900', color: activeT.cardTitle }}>{showPrintInvoiceModal.invoice.branch_name || 'Head Office (Kolkata)'}</span>
                   <span style={{ margin: '0 8px', opacity: 0.5 }}>|</span>
                   🏢 <strong>Registered Corporate Office:</strong> {showPrintInvoiceModal.invoice.company_address || '4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, North 24 Parganas, Madhyamgram, Kolkata - 700129'}
                 </div>
@@ -4228,12 +4468,12 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
               </div>
 
               {/* 🛡️ LUXURY FOOTER CARD (BANKING DETAILS & DIGITAL SIGNATURE) */}
-              <div style={{ background: activeT.footerBg, border: `1px solid ${activeT.cardBorder}`, borderTop: `3px solid ${activeT.footerBorder}`, borderRadius: '12px', padding: '14px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-                <div>
+              <div style={{ background: activeT.footerBg, border: `1px solid ${activeT.cardBorder}`, borderTop: `3px solid ${activeT.footerBorder}`, borderRadius: '12px', padding: '14px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'nowrap', gap: '16px' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
                   <span style={{ fontSize: '0.72rem', color: activeT.cardTitle, fontWeight: '900', letterSpacing: '0.5px', textTransform: 'uppercase', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     🏦 OFFICIAL BANK ACCOUNT DETAILS FOR PAYOUT / SETTLEMENT
                   </span>
-                  <div style={{ fontWeight: '800', color: activeT.footerText, fontSize: '0.8rem', marginTop: '3px' }}>
+                  <div style={{ fontWeight: '800', color: activeT.footerText, fontSize: '0.8rem', marginTop: '4px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
                     {(() => {
                       const bName = (bankDetails && bankDetails[0]?.bank_name) || showPrintInvoiceModal.invoice.bank_name || 'KOTAK Bank';
                       const bAcc = (bankDetails && bankDetails[0]?.account_number) || showPrintInvoiceModal.invoice.bank_account_number || '7950182077';
@@ -4244,9 +4484,13 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                       }
                       return (
                         <>
-                          {bName} • A/C: <span style={{ fontFamily: 'monospace' }}>{bAcc}</span> • IFSC: <span style={{ fontFamily: 'monospace' }}>{bIfsc}</span>
+                          <div>
+                            {bName} • A/C: <span style={{ fontFamily: 'monospace' }}>{bAcc}</span> • IFSC: <span style={{ fontFamily: 'monospace' }}>{bIfsc}</span>
+                          </div>
                           {bUpi ? (
-                            <span> • UPI ID: <span style={{ fontFamily: 'monospace' }}>{bUpi}</span></span>
+                            <div>
+                              UPI ID: <span style={{ fontFamily: 'monospace' }}>{bUpi}</span>
+                            </div>
                           ) : null}
                         </>
                       );
@@ -4254,8 +4498,8 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                   </div>
                 </div>
 
-                <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px' }}>
-                  <span style={{ fontSize: '0.72rem', color: '#16a34a', fontWeight: '900', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <div style={{ flexShrink: 0, marginLeft: 'auto', textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px' }}>
+                  <span style={{ fontSize: '0.72rem', color: '#16a34a', fontWeight: '900', display: 'flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
                     <CheckCircle2 size={15} color="#16a34a" /> AUTHORIZED DIGITAL SIGNATURE
                   </span>
                 </div>
@@ -4293,248 +4537,609 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
   );
 };
 
-export const PublicInvoiceCheckoutView: React.FC<{ invoice: any; onSettlePayment: (invNo: string, txnId: string) => void }> = ({ invoice, onSettlePayment }) => {
-  const [selectedPayMethod, setSelectedPayMethod] = useState<'UPI' | 'CARD' | 'INSTANT'>('UPI');
-  const [upiIdInput, setUpiIdInput] = useState<string>('');
-  const [isProcessing, setIsProcessing] = useState<boolean>(false);
-  const [paymentSuccess, setPaymentSuccess] = useState<any>(null);
+interface PublicInvoiceCheckoutViewProps {
+  invoiceNumber: string;
+  requestedAmount?: number;
+  initialInvoice?: any;
+  bankDetails?: any[];
+  apiBaseUrl?: string;
+  onPaymentProofSubmitted?: (invNo: string, refData: any) => void;
+}
 
-  const totalAmount = Number(invoice.total_invoice_amount || 0);
+export const PublicInvoiceCheckoutView: React.FC<PublicInvoiceCheckoutViewProps> = ({
+  invoiceNumber,
+  requestedAmount,
+  initialInvoice,
+  bankDetails = [],
+  apiBaseUrl = '',
+  onPaymentProofSubmitted
+}) => {
+  const [selectedPayMethod, setSelectedPayMethod] = useState<'UPI' | 'BANK_TRANSFER'>('UPI');
+  const [invoiceData, setInvoiceData] = useState<any>(initialInvoice || null);
+  const [resolvedBank, setResolvedBank] = useState<any>(() => {
+    const primary = Array.isArray(bankDetails) && bankDetails.length > 0 ? (bankDetails.find((b: any) => b?.is_primary) || bankDetails[0]) : null;
+    return {
+      account_holder_name: primary?.account_holder_name || 'Swaramayi Real Estate Marketing',
+      bank_name: primary?.bank_name || initialInvoice?.bank_name || 'KOTAK Bank',
+      account_number: primary?.account_number || initialInvoice?.bank_account_number || '7950182077',
+      ifsc_code: (primary?.ifsc_code || initialInvoice?.bank_ifsc_code || 'KKBK0000323').toUpperCase(),
+      upi_id: normalizeUpiId(primary?.upi_id || initialInvoice?.bank_upi_id || '9432328947@kotak'),
+      branch_name: primary?.branch_name || initialInvoice?.branch_name || 'Head Office (Kolkata)'
+    };
+  });
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string>('');
+  const [utrInput, setUtrInput] = useState<string>('');
+  const [payerNameInput, setPayerNameInput] = useState<string>('');
+  const [payerUpiInput, setPayerUpiInput] = useState<string>('');
+  const [submitError, setSubmitError] = useState<string>('');
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [copiedField, setCopiedField] = useState<string>('');
+  const qrContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!invoiceNumber) {
+      setIsLoading(false);
+      setLoadError('No invoice number provided in this payment link.');
+      return;
+    }
+
+    let cancelled = false;
+    const loadPublicInvoice = async () => {
+      setIsLoading(true);
+      setLoadError('');
+      try {
+        const base = apiBaseUrl
+          ? apiBaseUrl.replace(/\/+$/, '')
+          : (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+              ? 'http://localhost:5000'
+              : '');
+        const res = await fetch(`${base}/api/v1/public/invoice/${encodeURIComponent(invoiceNumber)}?_t=${Date.now()}`, {
+          cache: 'no-store'
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || json.status !== 'SUCCESS' || !json.data?.invoice) {
+          if (!cancelled && !initialInvoice) {
+            setLoadError(json.message || 'Invoice not found. Please check your payment link or contact Swaramayi Real Estate.');
+          }
+          return;
+        }
+        if (!cancelled) {
+          setInvoiceData(json.data.invoice);
+          if (json.data.bank_details) {
+            setResolvedBank({
+              ...json.data.bank_details,
+              upi_id: normalizeUpiId(json.data.bank_details.upi_id)
+            });
+          }
+        }
+      } catch (_err) {
+        if (!cancelled && !initialInvoice) {
+          setLoadError('Unable to reach the billing server right now. Please try again in a moment.');
+        }
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    };
+
+    loadPublicInvoice();
+    return () => { cancelled = true; };
+  }, [invoiceNumber, apiBaseUrl]);
+
+  const handleCopy = (label: string, text: string) => {
+    if (!text) return;
+    navigator.clipboard.writeText(text);
+    setCopiedField(label);
+    setTimeout(() => setCopiedField(''), 2200);
+  };
+
+  const handleDownloadQr = () => {
+    const canvas = qrContainerRef.current?.querySelector('canvas');
+    if (!canvas) return;
+    const dataUrl = canvas.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `UPI-QR-${invoiceData?.invoice_number || 'invoice'}.png`;
+    a.click();
+  };
+
+  const handleSubmitProof = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitError('');
+
+    const cleanUtr = utrInput.trim().toUpperCase().replace(/\s+/g, '');
+    if (!cleanUtr || cleanUtr.length < 8 || cleanUtr.length > 35 || !/^[A-Z0-9\-_/]+$/.test(cleanUtr)) {
+      setSubmitError(
+        selectedPayMethod === 'UPI'
+          ? 'Please enter a valid 12-digit UPI UTR / Transaction Reference Number from your GPay, PhonePe, or Paytm receipt.'
+          : 'Please enter a valid NEFT / IMPS / RTGS Transaction Reference Number (8–35 characters).'
+      );
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const base = apiBaseUrl
+        ? apiBaseUrl.replace(/\/+$/, '')
+        : (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+            ? 'http://localhost:5000'
+            : '');
+      const res = await fetch(`${base}/api/v1/public/invoice/${encodeURIComponent(invoiceData.invoice_number)}/submit-payment-proof`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          payment_mode: selectedPayMethod,
+          utr_number: cleanUtr,
+          payer_name: payerNameInput.trim(),
+          payer_upi_id: payerUpiInput.trim(),
+          requested_amount: displayPayableAmount
+        })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.status !== 'SUCCESS') {
+        setSubmitError(json.message || 'Could not submit payment reference. Please check your UTR and try again.');
+        return;
+      }
+
+      const updatedFields = json.data || {
+        payment_status: 'VERIFICATION_PENDING',
+        payment_mode: selectedPayMethod,
+        payment_ref: cleanUtr,
+        payer_name: payerNameInput.trim(),
+        payer_upi_id: payerUpiInput.trim(),
+        payment_submitted_at: new Date().toISOString()
+      };
+
+      setInvoiceData((prev: any) => ({ ...prev, ...updatedFields }));
+      if (onPaymentProofSubmitted) {
+        onPaymentProofSubmitted(invoiceData.invoice_number, updatedFields);
+      }
+    } catch (_err) {
+      setSubmitError('Network error while submitting your UTR. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const payCalc = computeInvoicePayable(invoiceData || {});
+  const hasCustomReqAmt = requestedAmount !== undefined && !isNaN(requestedAmount) && requestedAmount > 0;
+  const displayPayableAmount = hasCustomReqAmt ? requestedAmount! : payCalc.totalPayable;
+  const isCustomAmtDifferent = hasCustomReqAmt && Math.round(displayPayableAmount * 100) !== Math.round(payCalc.totalPayable * 100);
+  const upiUri = buildUpiPaymentUri(
+    resolvedBank.upi_id,
+    resolvedBank.account_holder_name,
+    displayPayableAmount,
+    invoiceData?.invoice_number || invoiceNumber
+  );
+  const isPaid = invoiceData?.payment_status === 'PAID_SETTLED' || invoiceData?.payment_status === 'PAID';
+  const isPendingVerification = invoiceData?.payment_status === 'VERIFICATION_PENDING';
+
+  const receiptDisplayAmount = isPaid
+    ? payCalc.totalPayable
+    : (invoiceData?.payment_submitted_amount || displayPayableAmount);
+  const receiptDateStr = invoiceData?.payment_submitted_at
+    ? new Date(invoiceData.payment_submitted_at).toLocaleString('en-IN')
+    : new Date().toLocaleDateString('en-IN');
 
   return (
-    <div style={{ minHeight: '100vh', width: '100vw', background: '#0f172a', color: '#ffffff', fontFamily: 'system-ui, -apple-system, sans-serif', display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '36px 16px' }}>
+    <div id="printable-payment-receipt" style={{ minHeight: '100vh', width: '100vw', background: '#0f172a', color: '#ffffff', fontFamily: 'system-ui, -apple-system, sans-serif', display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '32px 16px', boxSizing: 'border-box' }}>
+      <style>{`
+        @media print {
+          @page {
+            size: A4 portrait;
+            margin: 0mm !important;
+          }
+          :root, html, body, #root {
+            color-scheme: light !important;
+            background: #ffffff !important;
+            background-color: #ffffff !important;
+            color: #0f172a !important;
+            margin: 0 !important;
+            padding: 0 !important;
+          }
+        }
+      `}</style>
       
-      {/* HEADER LOGO & BRANDING */}
-      <div style={{ textAlign: 'center', marginBottom: '24px' }}>
+      {/* OFFICIAL A4 PRINT RECEIPT DESIGN (VISIBLE ONLY IN PRINT / PDF) */}
+      {(isPaid || isPendingVerification) && (
+        <div className={`receipt-print-only official-receipt-sheet ${isPaid ? 'is-paid' : 'is-pending'}`}>
+          {/* SUBTLE WATERMARK */}
+          <div style={{ position: 'absolute', top: '44%', left: '50%', transform: 'translate(-50%, -50%) rotate(-24deg)', fontSize: '5.5rem', fontWeight: 900, letterSpacing: '10px', color: isPaid ? 'rgba(21, 128, 61, 0.06)' : 'rgba(3, 105, 161, 0.06)', pointerEvents: 'none', userSelect: 'none', whiteSpace: 'nowrap', zIndex: 0 }}>
+            {isPaid ? 'PAID' : 'PENDING'}
+          </div>
+
+          <div style={{ position: 'relative', zIndex: 1, display: 'flex', flexDirection: 'column', gap: '18px' }}>
+            {/* HEADER: LOGO + COMPANY NAME + STAMP */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid #e2e8f0', paddingBottom: '14px', gap: '16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                <img src="/swaramayi-logo.png" alt="Swaramayi Real Estate" style={{ height: '58px', objectFit: 'contain', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '4px 8px', background: '#ffffff' }} />
+                <div>
+                  <div style={{ fontSize: '1.18rem', fontWeight: 900, color: '#0f172a', letterSpacing: '0.4px' }}>SWARAMAYI REAL ESTATE MARKETING</div>
+                  <div style={{ fontSize: '0.72rem', color: '#475569', fontWeight: 700, marginTop: '2px' }}>4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, Madhyamgram, Kolkata - 700129</div>
+                  <div style={{ fontSize: '0.7rem', color: '#64748b', marginTop: '2px' }}>Official Payment Receipt • RERA Reg: WBRERA/A/NOR/2025/000737 • +91 89021 30791</div>
+                </div>
+              </div>
+              <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                <div style={{ display: 'inline-block', border: `2px solid ${isPaid ? '#15803d' : '#0369a1'}`, color: isPaid ? '#15803d' : '#0369a1', background: isPaid ? '#f0fdf4' : '#f0f9ff', padding: '6px 12px', borderRadius: '8px', fontSize: '0.78rem', fontWeight: 900, letterSpacing: '0.6px' }}>
+                  {isPaid ? '✓ PAID & VERIFIED' : '⏳ PENDING VERIFICATION'}
+                </div>
+                <div style={{ fontSize: '0.7rem', color: '#64748b', marginTop: '6px', fontWeight: 700 }}>Receipt Date: {receiptDateStr}</div>
+              </div>
+            </div>
+
+            {/* RECEIPT TITLE BAR */}
+            <div style={{ background: isPaid ? '#f0fdf4' : '#f0f9ff', border: `1px solid ${isPaid ? '#bbf7d0' : '#bae6fd'}`, borderRadius: '8px', padding: '12px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.8px' }}>
+                  {isPaid ? 'Official Payment Receipt' : 'Payment Submission Acknowledgement'}
+                </div>
+                <div style={{ fontSize: '0.92rem', fontWeight: 900, color: '#0f172a', marginTop: '2px', fontFamily: 'monospace' }}>
+                  Invoice: {invoiceData?.invoice_number}
+                </div>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <div style={{ fontSize: '0.66rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>
+                  {isPaid ? 'Amount Paid' : 'Amount Submitted'}
+                </div>
+                <div style={{ fontSize: '1.65rem', fontWeight: 900, color: isPaid ? '#15803d' : '#0369a1', lineHeight: 1.1 }}>
+                  ₹{Number(receiptDisplayAmount || 0).toLocaleString('en-IN')}
+                </div>
+              </div>
+            </div>
+
+            {/* 2-COLUMN CUSTOMER & PROPERTY DETAILS */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div style={{ border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 14px', background: '#fafafa' }}>
+                <div style={{ fontSize: '0.68rem', fontWeight: 900, color: '#475569', textTransform: 'uppercase', borderBottom: '1px solid #e2e8f0', paddingBottom: '5px', marginBottom: '7px', letterSpacing: '0.5px' }}>
+                  Billed To / Customer Details
+                </div>
+                <div style={{ fontSize: '0.78rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <div><span style={{ color: '#64748b' }}>Name: </span><strong style={{ color: '#0f172a' }}>{invoiceData?.customer_name || invoiceData?.developer_name || 'Customer'}</strong></div>
+                  {invoiceData?.payer_name && <div><span style={{ color: '#64748b' }}>Payer Name: </span><strong>{invoiceData.payer_name}</strong></div>}
+                  <div><span style={{ color: '#64748b' }}>Branch: </span><strong>{resolvedBank.branch_name || 'Head Office (Kolkata)'}</strong></div>
+                  <div><span style={{ color: '#64748b' }}>Invoice Date: </span><strong>{invoiceData?.created_date || '-'}</strong></div>
+                </div>
+              </div>
+
+              <div style={{ border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 14px', background: '#fafafa' }}>
+                <div style={{ fontSize: '0.68rem', fontWeight: 900, color: '#475569', textTransform: 'uppercase', borderBottom: '1px solid #e2e8f0', paddingBottom: '5px', marginBottom: '7px', letterSpacing: '0.5px' }}>
+                  Property &amp; Payment Details
+                </div>
+                <div style={{ fontSize: '0.78rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <div><span style={{ color: '#64748b' }}>Property Unit: </span><strong style={{ color: '#0f172a' }}>{invoiceData?.property_title || 'Property Unit'}</strong></div>
+                  {invoiceData?.property_code && <div><span style={{ color: '#64748b' }}>Property Code: </span><strong style={{ fontFamily: 'monospace' }}>{invoiceData.property_code}</strong></div>}
+                  <div><span style={{ color: '#64748b' }}>Payment Mode: </span><strong>{invoiceData?.payment_mode || 'ONLINE'}</strong></div>
+                  {invoiceData?.payment_ref && <div><span style={{ color: '#64748b' }}>UTR / Reference: </span><strong style={{ fontFamily: 'monospace', color: '#0369a1' }}>{invoiceData.payment_ref}</strong></div>}
+                </div>
+              </div>
+            </div>
+
+            {/* BREAKDOWN TABLE */}
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', border: '1px solid #cbd5e1' }}>
+              <thead>
+                <tr style={{ background: '#f1f5f9', color: '#0f172a', borderBottom: '2px solid #cbd5e1' }}>
+                  <th style={{ textAlign: 'left', padding: '9px 12px', fontWeight: 900 }}>Description / Particulars</th>
+                  <th style={{ textAlign: 'right', padding: '9px 10px', fontWeight: 900 }}>Taxable (₹)</th>
+                  <th style={{ textAlign: 'right', padding: '9px 10px', fontWeight: 900 }}>CGST ({payCalc.cgstRate}%)</th>
+                  <th style={{ textAlign: 'right', padding: '9px 10px', fontWeight: 900 }}>SGST ({payCalc.sgstRate}%)</th>
+                  <th style={{ textAlign: 'right', padding: '9px 12px', fontWeight: 900 }}>Total (₹)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                  <td style={{ padding: '10px 12px', fontWeight: 700, color: '#0f172a' }}>
+                    {invoiceData?.particulars || `Brokerage & Real Estate Marketing Service Charges for ${invoiceData?.property_title || 'Property Unit'}`}
+                  </td>
+                  <td style={{ textAlign: 'right', padding: '10px', fontWeight: 700 }}>₹{payCalc.taxableValue.toLocaleString('en-IN')}</td>
+                  <td style={{ textAlign: 'right', padding: '10px' }}>₹{payCalc.cgstAmount.toLocaleString('en-IN')}</td>
+                  <td style={{ textAlign: 'right', padding: '10px' }}>₹{payCalc.sgstAmount.toLocaleString('en-IN')}</td>
+                  <td style={{ textAlign: 'right', padding: '10px 12px', fontWeight: 900 }}>₹{payCalc.totalPayable.toLocaleString('en-IN')}</td>
+                </tr>
+              </tbody>
+              <tfoot>
+                <tr style={{ background: isPaid ? '#f0fdf4' : '#f0f9ff', borderTop: '2px solid #cbd5e1' }}>
+                  <td colSpan={4} style={{ textAlign: 'right', padding: '10px 12px', fontWeight: 900, fontSize: '0.84rem', color: '#0f172a' }}>
+                    {isPaid ? 'TOTAL AMOUNT PAID:' : 'AMOUNT SUBMITTED (FOR VERIFICATION):'}
+                  </td>
+                  <td style={{ textAlign: 'right', padding: '10px 12px', fontWeight: 900, fontSize: '1.02rem', color: isPaid ? '#15803d' : '#0369a1' }}>
+                    ₹{Number(receiptDisplayAmount || 0).toLocaleString('en-IN')}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+
+            {/* LEGAL MICRO FOOTER */}
+            <div style={{ textAlign: 'center', fontSize: '0.68rem', color: '#64748b', borderTop: '1px dashed #cbd5e1', paddingTop: '12px', marginTop: '4px' }}>
+              {isPaid
+                ? 'This is a computer-generated official payment receipt issued by Swaramayi Real Estate Marketing. No physical signature is required.'
+                : 'This document confirms submission of your payment reference. Final paid receipt will be issued upon bank verification.'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* HEADER LOGO & BRANDING (SCREEN) */}
+      <div className="receipt-screen-only" style={{ textAlign: 'center', marginBottom: '22px' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '14px', marginBottom: '10px' }}>
           <img 
             src="/swaramayi-logo.png" 
             alt="Swaramayi Real Estate Logo" 
-            style={{ height: '64px', background: '#ffffff', padding: '6px 16px', borderRadius: '16px', boxShadow: '0 6px 24px rgba(0, 0, 0, 0.5)', objectFit: 'contain' }} 
+            style={{ height: '62px', background: '#ffffff', padding: '6px 16px', borderRadius: '16px', boxShadow: '0 6px 24px rgba(0, 0, 0, 0.5)', objectFit: 'contain' }} 
           />
         </div>
-        <div style={{ fontSize: '0.82rem', color: '#94a3b8', fontWeight: '700' }}>
-          Secure Vehicle & GST Invoice Payment Portal
+        <div style={{ fontSize: '0.84rem', color: '#94a3b8', fontWeight: '700' }}>
+          Secure Real Estate & GST Invoice Payment Portal
         </div>
       </div>
 
-      {/* MAIN CHECKOUT CARD MATCHING IMAGE 3 */}
-      <div style={{ width: '100%', maxWidth: '520px', background: '#1e293b', border: '1px solid #334155', borderRadius: '20px', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)' }}>
+      {/* MAIN CHECKOUT CARD (SCREEN) */}
+      <div className="receipt-screen-only" style={{ width: '100%', maxWidth: '540px', background: '#1e293b', border: '1px solid #334155', borderRadius: '20px', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)' }}>
         
-        {/* HEADER PURPLE/BLUE BANNER */}
-        <div style={{ background: 'linear-gradient(135deg, #4f46e5 0%, #4338ca 100%)', padding: '24px 28px', color: '#ffffff' }}>
-          <span style={{ fontSize: '0.7rem', fontWeight: '900', letterSpacing: '1px', opacity: 0.9, textTransform: 'uppercase' }}>
-            GST INVOICE CHECKOUT
-          </span>
-          <h1 style={{ fontSize: '2.5rem', fontWeight: '900', margin: '4px 0 10px 0' }}>
-            ₹{totalAmount.toLocaleString('en-IN')}
-          </h1>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', fontSize: '0.75rem' }}>
-            <span style={{ background: 'rgba(255, 255, 255, 0.2)', backdropFilter: 'blur(4px)', padding: '3px 10px', borderRadius: '12px', fontWeight: '800' }}>
-              Invoice: {invoice.invoice_number}
-            </span>
-            <span style={{ background: 'rgba(255, 255, 255, 0.2)', backdropFilter: 'blur(4px)', padding: '3px 10px', borderRadius: '12px', fontWeight: '800' }}>
-              Customer: {invoice.customer_name || invoice.developer_name || 'Customer'}
-            </span>
+        {isLoading && !invoiceData ? (
+          <div style={{ padding: '56px 28px', textAlign: 'center', color: '#94a3b8', fontSize: '0.95rem', fontWeight: '700' }}>
+            ⏳ Loading official invoice details...
           </div>
-        </div>
-
-        {paymentSuccess ? (
-          /* SUCCESS CONFIRMATION RECEIPT */
-          <div style={{ padding: '32px 28px', display: 'flex', flexDirection: 'column', gap: '20px', alignItems: 'center', textAlign: 'center' }}>
-            <div style={{ width: '72px', height: '72px', borderRadius: '50%', background: 'rgba(34, 197, 94, 0.2)', border: '2px solid #22c55e', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <CheckCircle2 size={40} color="#22c55e" />
-            </div>
-
-            <div>
-              <h2 style={{ fontSize: '1.5rem', fontWeight: '900', color: '#22c55e' }}>Payment Successful & Invoice Settled!</h2>
-              <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginTop: '6px' }}>
-                Your payment of ₹{totalAmount.toLocaleString('en-IN')} has been processed successfully.
-              </p>
-            </div>
-
-            <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '12px', padding: '18px', width: '100%', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.85rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Transaction ID:</span><strong style={{ color: '#38bdf8', fontFamily: 'monospace' }}>#{paymentSuccess.txnId}</strong></div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Invoice Number:</span><strong>{invoice.invoice_number}</strong></div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Amount Settled:</span><strong style={{ color: '#22c55e' }}>₹{totalAmount.toLocaleString('en-IN')}</strong></div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Payment Method:</span><strong>{paymentSuccess.mode}</strong></div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Timestamp:</span><span>{paymentSuccess.timestamp}</span></div>
-              <div style={{ borderTop: '1px solid #334155', paddingTop: '8px', fontSize: '0.72rem', color: '#64748b' }}>
-                SHA256 Digital Verification: <span style={{ color: '#38bdf8', fontFamily: 'monospace' }}>{paymentSuccess.hash}</span>
-              </div>
-            </div>
-
-            {/* SHARE SCREENSHOT & WHATSAPP RECEIPT ACTION BUTTONS */}
-            <div style={{ display: 'flex', gap: '10px', width: '100%', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                onClick={() => {
-                  const phone = (invoice.customer_mobile || '').replace(/[^0-9]/g, '');
-                  const msg = encodeURIComponent(`✅ PAYMENT SUCCESSFUL RECEIPT - Swaramayi Real Estate CRM\n\n• Transaction ID: #${paymentSuccess.txnId}\n• Invoice Number: ${invoice.invoice_number}\n• Amount Settled: ₹${totalAmount.toLocaleString('en-IN')}\n• Payment Method: ${paymentSuccess.mode}\n• Timestamp: ${paymentSuccess.timestamp}\n\nSHA256 Verification: ${paymentSuccess.hash}\n\nThank you for choosing Swaramayi Real Estate Marketing!`);
-                  window.open(`https://wa.me/${phone}?text=${msg}`, '_blank');
-                }}
-                style={{ flex: 1, minWidth: '200px', background: '#22c55e', color: '#ffffff', border: 'none', padding: '12px 16px', borderRadius: '10px', fontWeight: '900', fontSize: '0.88rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-              >
-                <Share2 size={18} /> Share Receipt on WhatsApp
-              </button>
-
-              <button
-                type="button"
-                onClick={() => window.print()}
-                style={{ flex: 1, minWidth: '200px', background: '#0284c7', color: '#ffffff', border: 'none', padding: '12px 16px', borderRadius: '10px', fontWeight: '900', fontSize: '0.88rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-              >
-                📸 Share Screenshot / Download Receipt
-              </button>
-            </div>
+        ) : loadError && !invoiceData ? (
+          <div style={{ padding: '44px 28px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontSize: '2.2rem' }}>⚠️</div>
+            <h2 style={{ fontSize: '1.25rem', fontWeight: '900', color: '#fbbf24' }}>Payment Link Unavailable</h2>
+            <p style={{ fontSize: '0.88rem', color: '#cbd5e1', lineHeight: 1.5 }}>{loadError}</p>
           </div>
         ) : (
-          /* CHECKOUT FORM CONTENT */
-          <div style={{ padding: '24px 28px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-            
-            {/* INVOICE DETAILS SUMMARY CARD */}
-            <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.85rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: '#94a3b8' }}>Property Unit:</span>
-                <strong>{invoice.property_title || 'Property Unit'}</strong>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: '#94a3b8' }}>Total Payable Amount:</span>
-                <strong style={{ color: '#4ade80', fontSize: '1.1rem' }}>₹{totalAmount.toLocaleString('en-IN')}</strong>
+          <>
+            {/* HEADER PURPLE/BLUE BANNER */}
+            <div className="receipt-print-banner" style={{ background: 'linear-gradient(135deg, #4f46e5 0%, #4338ca 100%)', padding: '24px 28px', color: '#ffffff' }}>
+              <span style={{ fontSize: '0.7rem', fontWeight: '900', letterSpacing: '1px', opacity: 0.9, textTransform: 'uppercase' }}>
+                GST INVOICE PAYMENT
+              </span>
+              <h1 style={{ fontSize: '2.4rem', fontWeight: '900', margin: '4px 0 10px 0' }}>
+                ₹{displayPayableAmount.toLocaleString('en-IN')}
+              </h1>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', fontSize: '0.75rem' }}>
+                <span style={{ background: 'rgba(255, 255, 255, 0.2)', backdropFilter: 'blur(4px)', padding: '3px 10px', borderRadius: '12px', fontWeight: '800' }}>
+                  Invoice: {invoiceData?.invoice_number}
+                </span>
+                <span style={{ background: 'rgba(255, 255, 255, 0.2)', backdropFilter: 'blur(4px)', padding: '3px 10px', borderRadius: '12px', fontWeight: '800' }}>
+                  Billed To: {invoiceData?.customer_name || invoiceData?.developer_name || 'Customer'}
+                </span>
               </div>
             </div>
 
-            {/* PAYMENT METHOD SELECTOR MATCHING IMAGE 3 */}
-            <div>
-              <label style={{ fontSize: '0.85rem', fontWeight: '800', color: '#ffffff', display: 'block', marginBottom: '10px' }}>
-                Select Payment Method
-              </label>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {isPaid ? (
+              /* ALREADY PAID & VERIFIED RECEIPT */
+              <div style={{ padding: '32px 28px', display: 'flex', flexDirection: 'column', gap: '18px', alignItems: 'center', textAlign: 'center' }}>
+                <div style={{ width: '72px', height: '72px', borderRadius: '50%', background: 'rgba(34, 197, 94, 0.2)', border: '2px solid #22c55e', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <CheckCircle2 size={40} color="#22c55e" />
+                </div>
+                <div>
+                  <h2 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#22c55e' }}>Invoice Paid & Verified</h2>
+                  <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginTop: '6px' }}>
+                    Thank you! This invoice of ₹{payCalc.totalPayable.toLocaleString('en-IN')} has been verified and settled.
+                  </p>
+                </div>
+                <div className="receipt-print-details" style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '12px', padding: '16px', width: '100%', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.84rem', boxSizing: 'border-box' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Invoice Number:</span><strong>{invoiceData?.invoice_number}</strong></div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Amount Paid:</span><strong style={{ color: '#22c55e' }}>₹{payCalc.totalPayable.toLocaleString('en-IN')}</strong></div>
+                  {invoiceData?.payment_mode && <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Payment Mode:</span><strong>{invoiceData.payment_mode}</strong></div>}
+                  {invoiceData?.payment_ref && <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Reference / UTR:</span><strong style={{ color: '#38bdf8', fontFamily: 'monospace' }}>{invoiceData.payment_ref}</strong></div>}
+                </div>
+                <button className="no-print" type="button" onClick={() => window.print()} style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '12px 20px', borderRadius: '10px', fontWeight: '900', fontSize: '0.88rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Printer size={16} /> Download / Print Receipt
+                </button>
+              </div>
+            ) : isPendingVerification ? (
+              /* PAYMENT SUBMITTED — PENDING BANK VERIFICATION */
+              <div style={{ padding: '32px 28px', display: 'flex', flexDirection: 'column', gap: '18px', alignItems: 'center', textAlign: 'center' }}>
+                <div style={{ width: '72px', height: '72px', borderRadius: '50%', background: 'rgba(56, 189, 248, 0.2)', border: '2px solid #38bdf8', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <Clock size={38} color="#38bdf8" />
+                </div>
+                <div>
+                  <h2 style={{ fontSize: '1.35rem', fontWeight: '900', color: '#38bdf8' }}>Payment Submitted — Pending Verification</h2>
+                  <p style={{ fontSize: '0.85rem', color: '#cbd5e1', marginTop: '6px', lineHeight: 1.45 }}>
+                    Thank you! We received your transaction reference. Our accounts team will verify it in our bank statement and confirm your paid receipt shortly.
+                  </p>
+                </div>
+                <div className="receipt-print-details" style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '12px', padding: '16px', width: '100%', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.84rem', boxSizing: 'border-box' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Invoice Number:</span><strong>{invoiceData?.invoice_number}</strong></div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Amount:</span><strong style={{ color: '#4ade80' }}>₹{(invoiceData?.payment_submitted_amount || displayPayableAmount).toLocaleString('en-IN')}</strong></div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>UTR / Reference No:</span><strong style={{ color: '#38bdf8', fontFamily: 'monospace' }}>{invoiceData?.payment_ref}</strong></div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Payment Mode:</span><strong>{invoiceData?.payment_mode === 'BANK_TRANSFER' ? 'Bank Transfer (NEFT/IMPS/RTGS)' : 'UPI'}</strong></div>
+                  {invoiceData?.payer_name && <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Payer Name:</span><span>{invoiceData.payer_name}</span></div>}
+                  {invoiceData?.payment_submitted_at && <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Submitted At:</span><span>{new Date(invoiceData.payment_submitted_at).toLocaleString('en-IN')}</span></div>}
+                </div>
+                <div className="no-print" style={{ display: 'flex', gap: '10px', width: '100%', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const msg = encodeURIComponent(
+                        `Hello Swaramayi Real Estate,\n\nI have completed the payment for GST Invoice ${invoiceData?.invoice_number}.\n` +
+                        `• Amount: ₹${(invoiceData?.payment_submitted_amount || displayPayableAmount).toLocaleString('en-IN')}\n` +
+                        `• UTR / Ref No: ${invoiceData?.payment_ref}\n` +
+                        `• Mode: ${invoiceData?.payment_mode === 'BANK_TRANSFER' ? 'Bank Transfer' : 'UPI'}\n` +
+                        (invoiceData?.payer_name ? `• Payer: ${invoiceData.payer_name}\n` : '') +
+                        `\nPlease verify and share the paid receipt.`
+                      );
+                      window.open(`https://wa.me/?text=${msg}`, '_blank');
+                    }}
+                    style={{ flex: 1, minWidth: '180px', background: '#22c55e', color: '#ffffff', border: 'none', padding: '12px 16px', borderRadius: '10px', fontWeight: '900', fontSize: '0.85rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                  >
+                    <Share2 size={16} /> Share UTR on WhatsApp
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    style={{ flex: 1, minWidth: '160px', background: '#0284c7', color: '#ffffff', border: 'none', padding: '12px 16px', borderRadius: '10px', fontWeight: '900', fontSize: '0.85rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                  >
+                    <Printer size={16} /> Print Confirmation
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* REAL PAYMENT VIEW: DYNAMIC UPI QR SCANNER + BANK TRANSFER */
+              <div style={{ padding: '24px 26px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
                 
-                {/* OPTION 1: UPI */}
-                <div 
-                  onClick={() => setSelectedPayMethod('UPI')}
-                  style={{ 
-                    background: selectedPayMethod === 'UPI' ? '#0f172a' : '#1e293b', 
-                    border: selectedPayMethod === 'UPI' ? '2px solid #6366f1' : '1px solid #334155', 
-                    borderRadius: '12px', 
-                    padding: '14px 16px', 
-                    cursor: 'pointer',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '10px'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <input type="radio" checked={selectedPayMethod === 'UPI'} readOnly style={{ accentColor: '#6366f1' }} />
-                    <span style={{ fontSize: '0.9rem', fontWeight: '800' }}>📱 UPI / Google Pay / PhonePe / Paytm</span>
+                {/* INVOICE SUMMARY WITH GST BREAKDOWN */}
+                <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '12px', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '7px', fontSize: '0.83rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+                    <span style={{ color: '#94a3b8' }}>Property Unit:</span>
+                    <strong style={{ textAlign: 'right' }}>{invoiceData?.property_title || 'Property Unit'}</strong>
                   </div>
-
-                  {selectedPayMethod === 'UPI' && (
-                    <div style={{ marginTop: '4px' }}>
-                      <input 
-                        type="text" 
-                        value={upiIdInput}
-                        onChange={(e) => setUpiIdInput(e.target.value)}
-                        placeholder="Enter UPI ID (e.g. mobile@upi or name@okaxis)"
-                        style={{ width: '100%', background: '#1e293b', border: '1px solid #475569', color: '#ffffff', padding: '10px', borderRadius: '8px', fontSize: '0.85rem' }}
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* OPTION 2: CREDIT / DEBIT CARD */}
-                <div 
-                  onClick={() => setSelectedPayMethod('CARD')}
-                  style={{ 
-                    background: selectedPayMethod === 'CARD' ? '#0f172a' : '#1e293b', 
-                    border: selectedPayMethod === 'CARD' ? '2px solid #6366f1' : '1px solid #334155', 
-                    borderRadius: '12px', 
-                    padding: '14px 16px', 
-                    cursor: 'pointer',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '10px'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <input type="radio" checked={selectedPayMethod === 'CARD'} readOnly style={{ accentColor: '#6366f1' }} />
-                    <span style={{ fontSize: '0.9rem', fontWeight: '800' }}>💳 Credit / Debit Card</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#94a3b8' }}>Taxable Value:</span>
+                    <span>₹{payCalc.taxableValue.toLocaleString('en-IN')}</span>
                   </div>
-
-                  {selectedPayMethod === 'CARD' && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' }}>
-                      <input type="text" defaultValue="4532 8910 2034 9012" placeholder="Card Number" style={{ width: '100%', background: '#1e293b', border: '1px solid #475569', color: '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace' }} />
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                        <input type="text" defaultValue="09/29" placeholder="MM/YY" style={{ width: '100%', background: '#1e293b', border: '1px solid #475569', color: '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace' }} />
-                        <input type="password" defaultValue="849" placeholder="CVV" style={{ width: '100%', background: '#1e293b', border: '1px solid #475569', color: '#ffffff', padding: '8px', borderRadius: '6px', fontSize: '0.82rem', fontFamily: 'monospace' }} />
+                  {payCalc.applyGst && (
+                    <>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#94a3b8' }}>CGST ({payCalc.cgstRate}%):</span>
+                        <span>₹{payCalc.cgstAmount.toLocaleString('en-IN')}</span>
                       </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#94a3b8' }}>SGST ({payCalc.sgstRate}%):</span>
+                        <span>₹{payCalc.sgstAmount.toLocaleString('en-IN')}</span>
+                      </div>
+                    </>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #334155', paddingTop: '8px', marginTop: '2px' }}>
+                    <span style={{ color: '#cbd5e1', fontWeight: '800' }}>{isCustomAmtDifferent ? 'Invoice PDF Total:' : 'Total Payable Amount:'}</span>
+                    <strong style={{ color: isCustomAmtDifferent ? '#e2e8f0' : '#4ade80', fontSize: isCustomAmtDifferent ? '0.9rem' : '1.1rem' }}>₹{payCalc.totalPayable.toLocaleString('en-IN')}</strong>
+                  </div>
+                  {isCustomAmtDifferent && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#4ade80', fontWeight: '800' }}>Requested Payable Amount:</span>
+                      <strong style={{ color: '#4ade80', fontSize: '1.1rem' }}>₹{displayPayableAmount.toLocaleString('en-IN')}</strong>
                     </div>
                   )}
                 </div>
 
-                {/* OPTION 3: INSTANT TEST ONLINE PAYMENT */}
-                <div 
-                  onClick={() => setSelectedPayMethod('INSTANT')}
-                  style={{ 
-                    background: selectedPayMethod === 'INSTANT' ? '#0f172a' : '#1e293b', 
-                    border: selectedPayMethod === 'INSTANT' ? '2px solid #22c55e' : '1px solid #334155', 
-                    borderRadius: '12px', 
-                    padding: '14px 16px', 
-                    cursor: 'pointer'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <input type="radio" checked={selectedPayMethod === 'INSTANT'} readOnly style={{ accentColor: '#22c55e' }} />
-                    <span style={{ fontSize: '0.9rem', fontWeight: '800', color: '#4ade80' }}>⚡ Instant Test Online Payment (1-Click Settlement)</span>
+                {/* PAYMENT METHOD TABS */}
+                <div>
+                  <label style={{ fontSize: '0.82rem', fontWeight: '800', color: '#e2e8f0', display: 'block', marginBottom: '8px' }}>
+                    Pay Directly via UPI or Bank Transfer
+                  </label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPayMethod('UPI')}
+                      style={{
+                        background: selectedPayMethod === 'UPI' ? 'rgba(99, 102, 241, 0.2)' : '#0f172a',
+                        border: selectedPayMethod === 'UPI' ? '2px solid #6366f1' : '1px solid #334155',
+                        color: selectedPayMethod === 'UPI' ? '#ffffff' : '#94a3b8',
+                        borderRadius: '10px',
+                        padding: '10px',
+                        fontWeight: '800',
+                        fontSize: '0.82rem',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      📱 UPI QR / Apps
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPayMethod('BANK_TRANSFER')}
+                      style={{
+                        background: selectedPayMethod === 'BANK_TRANSFER' ? 'rgba(99, 102, 241, 0.2)' : '#0f172a',
+                        border: selectedPayMethod === 'BANK_TRANSFER' ? '2px solid #6366f1' : '1px solid #334155',
+                        color: selectedPayMethod === 'BANK_TRANSFER' ? '#ffffff' : '#94a3b8',
+                        borderRadius: '10px',
+                        padding: '10px',
+                        fontWeight: '800',
+                        fontSize: '0.82rem',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '6px'
+                      }}
+                    >
+                      <Building2 size={15} /> Bank Transfer
+                    </button>
                   </div>
                 </div>
 
+                {/* PAYMENT METHOD PANEL */}
+                {selectedPayMethod === 'UPI' ? (
+                  <div style={{ background: '#0f172a', border: '1px solid #6366f1', borderRadius: '14px', padding: '18px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', textAlign: 'center' }}>
+                    <div ref={qrContainerRef} style={{ background: '#ffffff', padding: '12px', borderRadius: '14px', boxShadow: '0 8px 20px rgba(0,0,0,0.4)' }}>
+                      {upiUri ? (
+                        <QRCodeCanvas value={upiUri} size={200} level="M" includeMargin={false} />
+                      ) : (
+                        <div style={{ width: '200px', height: '200px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#475569', fontSize: '0.8rem' }}>
+                          UPI ID not configured
+                        </div>
+                      )}
+                    </div>
+
+                    <div style={{ fontSize: '0.78rem', color: '#cbd5e1', lineHeight: 1.4 }}>
+                      Scan with <strong>GPay / PhonePe / Paytm / BHIM</strong> — payee &amp; <strong>₹{displayPayableAmount.toLocaleString('en-IN')}</strong> auto-fill automatically.
+                    </div>
+
+                    {/* COPYABLE UPI ADDRESS */}
+                    <div style={{ width: '100%', background: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: '10px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', boxSizing: 'border-box' }}>
+                      <div style={{ textAlign: 'left', minWidth: 0 }}>
+                        <div style={{ fontSize: '0.68rem', color: '#94a3b8', fontWeight: '700' }}>Official UPI Address / ID</div>
+                        <div style={{ fontSize: '0.9rem', fontWeight: '900', color: '#38bdf8', fontFamily: 'monospace', wordBreak: 'break-all' }}>{resolvedBank.upi_id}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy('upi', resolvedBank.upi_id)}
+                        style={{ background: '#4f46e5', color: '#ffffff', border: 'none', padding: '7px 12px', borderRadius: '8px', fontWeight: '800', fontSize: '0.75rem', cursor: 'pointer', flexShrink: 0, display: 'flex', alignItems: 'center', gap: '4px' }}
+                      >
+                        <Copy size={13} /> {copiedField === 'upi' ? 'Copied!' : 'Copy'}
+                      </button>
+                    </div>
+
+                    {/* MOBILE UPI APP & DOWNLOAD QR ACTIONS */}
+                    <div style={{ display: 'flex', gap: '8px', width: '100%', flexWrap: 'wrap' }}>
+                      {upiUri && (
+                        <a
+                          href={upiUri}
+                          style={{ flex: 1, minWidth: '170px', background: '#22c55e', color: '#ffffff', textDecoration: 'none', padding: '10px 12px', borderRadius: '10px', fontWeight: '900', fontSize: '0.82rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                        >
+                          📲 Pay via UPI App
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleDownloadQr}
+                        style={{ flex: 1, minWidth: '150px', background: '#334155', color: '#ffffff', border: 'none', padding: '10px 12px', borderRadius: '10px', fontWeight: '800', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                      >
+                        <Download size={14} /> Save QR Image
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ background: '#0f172a', border: '1px solid #6366f1', borderRadius: '14px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.84rem' }}>
+                    <div style={{ fontSize: '0.78rem', color: '#94a3b8', fontWeight: '700' }}>
+                      Transfer via NEFT / IMPS / RTGS to the official bank account below:
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#1e293b', padding: '10px 12px', borderRadius: '8px' }}>
+                      <div><div style={{ fontSize: '0.68rem', color: '#94a3b8' }}>Account Holder</div><strong>{resolvedBank.account_holder_name}</strong></div>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#1e293b', padding: '10px 12px', borderRadius: '8px' }}>
+                      <div><div style={{ fontSize: '0.68rem', color: '#94a3b8' }}>Bank Name</div><strong>{resolvedBank.bank_name}</strong></div>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#1e293b', padding: '10px 12px', borderRadius: '8px', gap: '8px' }}>
+                      <div><div style={{ fontSize: '0.68rem', color: '#94a3b8' }}>Account Number</div><strong style={{ fontFamily: 'monospace', color: '#38bdf8' }}>{resolvedBank.account_number}</strong></div>
+                      <button type="button" onClick={() => handleCopy('acc', resolvedBank.account_number)} style={{ background: '#4f46e5', color: '#fff', border: 'none', padding: '6px 10px', borderRadius: '6px', fontSize: '0.74rem', fontWeight: '800', cursor: 'pointer' }}>
+                        {copiedField === 'acc' ? 'Copied!' : 'Copy'}
+                      </button>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#1e293b', padding: '10px 12px', borderRadius: '8px', gap: '8px' }}>
+                      <div><div style={{ fontSize: '0.68rem', color: '#94a3b8' }}>IFSC Code</div><strong style={{ fontFamily: 'monospace', color: '#38bdf8' }}>{resolvedBank.ifsc_code}</strong></div>
+                      <button type="button" onClick={() => handleCopy('ifsc', resolvedBank.ifsc_code)} style={{ background: '#4f46e5', color: '#fff', border: 'none', padding: '6px 10px', borderRadius: '6px', fontSize: '0.74rem', fontWeight: '800', cursor: 'pointer' }}>
+                        {copiedField === 'ifsc' ? 'Copied!' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ fontSize: '0.72rem', color: '#94a3b8', textAlign: 'center', lineHeight: 1.4 }}>
+                  🔒 Direct payment to <strong>{resolvedBank.account_holder_name}</strong> ({resolvedBank.bank_name}). After paying, please share your payment screenshot with our team to confirm your receipt.
+                </div>
               </div>
-            </div>
-
-            {/* ACTION PAYMENT BUTTON */}
-            <button
-              type="button"
-              disabled={isProcessing}
-              onClick={() => {
-                setIsProcessing(true);
-                setTimeout(() => {
-                  const txnId = 'TXN-2026-' + Math.floor(100000 + Math.random() * 900000);
-                  const hash = 'SHA256-' + Math.random().toString(36).substring(2, 14).toUpperCase();
-                  
-                  onSettlePayment(invoice.invoice_number, txnId);
-                  
-                  setIsProcessing(false);
-                  setPaymentSuccess({
-                    txnId,
-                    hash,
-                    mode: selectedPayMethod === 'UPI' ? 'UPI (GPay / Paytm)' : (selectedPayMethod === 'CARD' ? 'Credit/Debit Card' : 'Direct Instant Settlement'),
-                    timestamp: new Date().toLocaleString('en-IN')
-                  });
-                }, 1200);
-              }}
-              style={{
-                background: 'linear-gradient(135deg, #4f46e5 0%, #4338ca 100%)',
-                color: '#ffffff',
-                border: 'none',
-                padding: '14px',
-                borderRadius: '12px',
-                fontWeight: '900',
-                fontSize: '1rem',
-                cursor: isProcessing ? 'wait' : 'pointer',
-                boxShadow: '0 4px 16px rgba(79, 70, 229, 0.4)',
-                marginTop: '6px'
-              }}
-            >
-              {isProcessing ? '⏳ Processing Payment with Bank Gateway...' : `Pay ₹${totalAmount.toLocaleString('en-IN')} & Settle Invoice`}
-            </button>
-
-            <div style={{ fontSize: '0.72rem', color: '#64748b', textAlign: 'center' }}>
-              🔒 256-bit SSL Encrypted Payment & Direct Invoice Settlement
-            </div>
-
-          </div>
+            )}
+          </>
         )}
       </div>
     </div>

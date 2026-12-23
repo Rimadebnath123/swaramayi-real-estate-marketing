@@ -181,7 +181,7 @@ export const BookingManagementView: React.FC<BookingManagementViewProps> = ({
     const devEmail = matchedProp?.developer_email || b.developer_email || '';
     const devAddress = matchedProp?.developer_address || b.developer_address || '';
     const devPos = placeOfSupply || '19 - West Bengal';
-    const branchName = b.branch_name || (propLocality.includes('Kolkata') ? 'Kolkata Branch' : 'Head Office (Kolkata)');
+    const branchName = b.branch_name || (propLocality.includes('Kolkata') ? 'Head Office (Kolkata)' : 'Head Office (Kolkata)');
     const agreeVal = String(b.agreement_value_num || 0);
     const flatVal = String(b.flat_price || Math.round(Number(agreeVal) * 0.95));
     const parkVal = String(b.parking_price || Math.round(Number(agreeVal) * 0.05));
@@ -313,11 +313,11 @@ export const BookingManagementView: React.FC<BookingManagementViewProps> = ({
 
         const isMatch = (
           (pCode && propCodeLookup && pCode === propCodeLookup) ||
-          (pTitle && bProject && (pTitle.includes(bProject) || bProject.includes(pTitle)))
+          false && (pTitle && bProject && (pTitle.includes(bProject) || bProject.includes(pTitle)))
         );
 
         if (isMatch) {
-          return { ...p, status: 'SOLD OUT' };
+          return { ...p, status: 'SOLD OUT', listing_status: 'SOLD OUT', updated_at: new Date().toISOString() };
         }
         return p;
       });
@@ -875,12 +875,14 @@ export const BookingManagementView: React.FC<BookingManagementViewProps> = ({
                 (cleanMob && c.mobile && String(c.mobile).replace(/\D/g, '').slice(-10) === cleanMob) ||
                 (newBookingForm.customer_name && (c.name || c.full_name || '').toLowerCase() === newBookingForm.customer_name.toLowerCase())
               );
+              const formPropCode = String((newBookingForm as any).property_code || '').trim().toLowerCase();
               const matchedProp = (properties || []).find((p: any) =>
-                (newBookingForm.property_title && (p.title || '').toLowerCase() === newBookingForm.property_title.toLowerCase()) ||
-                (newBookingForm.project_name && (p.title || '').toLowerCase().includes(newBookingForm.project_name.toLowerCase()))
+                (formPropCode && String(p.property_code || p.code || p.id || '').trim().toLowerCase() === formPropCode) ||
+                (!formPropCode && newBookingForm.property_title && (p.title || '').toLowerCase() === newBookingForm.property_title.toLowerCase()) ||
+                (!formPropCode && newBookingForm.project_name && (p.title || '').toLowerCase().includes(newBookingForm.project_name.toLowerCase()))
               );
               const resolvedCustNum = newBookingForm.customer_number || matchedCust?.customer_number || '';
-              const resolvedPropCode = matchedProp?.property_code || matchedProp?.id || '';
+              const resolvedPropCode = (newBookingForm as any).property_code || matchedProp?.property_code || matchedProp?.code || matchedProp?.id || '';
 
               const newBkgObj = {
                 id: newBkgCode || `BKG-${Date.now()}`,
@@ -909,9 +911,27 @@ export const BookingManagementView: React.FC<BookingManagementViewProps> = ({
 
               const updatedBookings = [newBkgObj, ...(bookings || [])];
               if (setBookings) setBookings(updatedBookings);
+
+              // Update ONLY the exact matching property_code status to BOOKED in Project Management + MongoDB
+              let updatedProps: any[] = [];
+              if (setProperties && properties && properties.length > 0 && resolvedPropCode) {
+                const targetCode = String(resolvedPropCode).trim().toLowerCase();
+                updatedProps = properties.map((p: any) => {
+                  const pCode = String(p.property_code || p.code || p.id || '').trim().toLowerCase();
+                  if (pCode && pCode === targetCode) {
+                    return { ...p, status: 'BOOKED', listing_status: 'BOOKED', updated_at: new Date().toISOString() };
+                  }
+                  return p;
+                });
+                setProperties(updatedProps);
+              }
+
               setShowNewBookingModal(false);
               if (syncAllToMongoDB) {
-                await syncAllToMongoDB({ bookings: updatedBookings });
+                await syncAllToMongoDB({
+                  bookings: updatedBookings,
+                  ...(updatedProps.length > 0 ? { properties: updatedProps } : {})
+                });
               }
               alert(`🎉 Property Unit Booking ${newBkgCode} registered & saved to MongoDB successfully!`);
             }} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -1153,7 +1173,7 @@ export const BookingManagementView: React.FC<BookingManagementViewProps> = ({
               {/* CORPORATE CONTACT & ADDRESS SUB-HEADER BANNER */}
               <div style={{ background: activeT.subHeaderBg, border: `1px solid ${activeT.subHeaderBorder}`, borderRadius: '10px', padding: '10px 14px', fontSize: '0.73rem', color: activeT.subHeaderTitle, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
                 <div>
-                  🏛️ <strong>Issuing Enterprise Branch:</strong> <span style={{ fontWeight: '900', color: activeT.cardTitle }}>{bkg.branch_name || 'Kolkata Branch'}</span>
+                  🏛️ <strong>Issuing Enterprise Branch:</strong> <span style={{ fontWeight: '900', color: activeT.cardTitle }}>{bkg.branch_name || 'Head Office (Kolkata)'}</span>
                   <span style={{ margin: '0 8px', opacity: 0.5 }}>|</span>
                   🏢 <strong>Registered Corporate Office:</strong> 4, Samarkunja Apartment, Sarada Sarani, Udayrajpur, North 24 Parganas, Madhyamgram, Kolkata - 700129
                 </div>
@@ -1177,7 +1197,7 @@ export const BookingManagementView: React.FC<BookingManagementViewProps> = ({
 
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span style={{ color: '#64748b' }}>Issuing Branch:</span>
-                    <strong style={{ color: activeT.cardTitle }}>{bkg.branch_name || 'Kolkata Branch'}</strong>
+                    <strong style={{ color: activeT.cardTitle }}>{bkg.branch_name || 'Head Office (Kolkata)'}</strong>
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>

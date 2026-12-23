@@ -182,11 +182,10 @@ interface ProjectManagementViewProps {
   setPropertyStatusFilter?: (val: 'ALL' | 'AVAILABLE') => void;
   properties: any[];
   propertyUnits: any[];
-  projectVisitAgreements: any[];  verifiedDevProjectsList: any[];
+  verifiedDevProjectsList: any[];
   setVerifiedDevProjectsList: React.Dispatch<React.SetStateAction<any[]>>;
   generateNextPropertyCode: () => string;
-  generateNextAgreementCode?: (isDev?: boolean) => string;  setShowDeveloperIntroductionReportModal: (val: boolean) => void;
-  setShowPvaDocumentModal: (val: any) => void;  searchQuery: string;
+  generateNextAgreementCode?: (isDev?: boolean) => string;  searchQuery: string;
   setSearchQuery: (val: string) => void;
   matchesSearchQuery: (item: any, query: string) => boolean;
   activeRadius: string;
@@ -393,11 +392,10 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   agreements = [],
   setAgreements,
   propertyUnits = [],
-  projectVisitAgreements = [],  verifiedDevProjectsList = [],
+  verifiedDevProjectsList = [],
   setVerifiedDevProjectsList,
     generateNextPropertyCode,
-  generateNextAgreementCode,  setShowDeveloperIntroductionReportModal,
-  setShowPvaDocumentModal,  searchQuery,
+  generateNextAgreementCode,  searchQuery,
   setSearchQuery,
   matchesSearchQuery,
   activeRadius,
@@ -5157,146 +5155,11 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
           <button onClick={() => setActiveProjectSubTab('property_master')} style={{ padding: '8px 16px', borderRadius: '8px', fontSize: '0.85rem', fontWeight: '800', cursor: 'pointer', background: activeProjectSubTab === 'property_master' ? '#0284c7' : (isLight ? '#ffffff' : '#1e293b'), color: activeProjectSubTab === 'property_master' ? '#ffffff' : (isLight ? '#0f172a' : '#94a3b8'), border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', whiteSpace: 'nowrap', flexShrink: 0 }}>
             🏠 Property Master Stock ({properties.length})
           </button>
-          <button onClick={() => setActiveProjectSubTab('introduction_register' as any)} style={{ padding: '8px 16px', borderRadius: '8px', fontSize: '0.85rem', fontWeight: '800', cursor: 'pointer', background: activeProjectSubTab === ('introduction_register' as any) ? '#0284c7' : (isLight ? '#ffffff' : '#1e293b'), color: activeProjectSubTab === ('introduction_register' as any) ? '#ffffff' : '#a855f7', border: activeProjectSubTab === ('introduction_register' as any) ? '1px solid #0284c7' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'), whiteSpace: 'nowrap', flexShrink: 0 }}>
-            🛡️ Customer Introduction Register ({projectVisitAgreements.length})
-          </button>
           <button onClick={() => setShowDevVaultModal(true)} style={{ padding: '8px 16px', borderRadius: '8px', fontSize: '0.85rem', fontWeight: '800', cursor: 'pointer', background: isLight ? '#ffffff' : '#1e293b', color: '#fbbf24', border: '1px solid #fbbf24', display: 'inline-flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap', flexShrink: 0 }}>
             🏢 Developer Master Vault ({(developerMasterList || []).filter((d: any) => !isItemInRecycledSet(d, recycledSet)).length} Developer IDs)
           </button>
         </div>
       </div>
-
-      {/* SUB-TAB: CUSTOMER INTRODUCTION REGISTER & BROKERAGE PROTECTION */}
-      {activeProjectSubTab === ('introduction_register' as any) && (
-        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-            <div>
-              <h3 style={{ fontSize: windowWidth <= 640 ? '1rem' : '1.15rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>🛡️ PROJECT-WISE CUSTOMER INTRODUCTION REGISTER</h3>
-              <p style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>
-                Time-stamped, project-specific proof of introduced buyers backed by Project Visit Agreements (PVA)
-              </p>
-            </div>
-            <button 
-              onClick={() => setShowDeveloperIntroductionReportModal(true)}
-              style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '8px', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', width: windowWidth <= 640 ? '100%' : 'auto' }}
-            >
-              🏢 VIEW DEVELOPER INTRODUCTION SUMMARY REPORT
-            </button>
-          </div>
-
-          {windowWidth <= 768 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {projectVisitAgreements.length === 0 ? (
-                <div style={{ padding: '24px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', background: isLight ? '#f8fafc' : '#0f172a', borderRadius: '12px' }}>
-                  No customer introduction records found.
-                </div>
-              ) : (
-                projectVisitAgreements.map((pva: any, idx: number) => (
-                  <div key={idx} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '6px' }}>
-                      <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900', fontSize: '0.82rem' }}>
-                        {pva.projectVisitAgreementId}
-                      </span>
-                      <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                        📅 {pva.visitDate}
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px', fontSize: '0.8rem' }}>
-                      <div>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', display: 'block' }}>Customer</span>
-                        <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{pva.customerName}</strong>
-                        <div style={{ fontSize: '0.72rem', color: '#4ade80', fontFamily: 'monospace' }}>{pva.customerMobile}</div>
-                      </div>
-                      <div>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', display: 'block' }}>Project & Dev</span>
-                        <strong style={{ color: '#fbbf24' }}>{pva.projectTitle}</strong>
-                        <div style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>{pva.developerName}</div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px', fontSize: '0.78rem', borderTop: isLight ? '1px solid #e2e8f0' : '1px solid #334155', paddingTop: '8px' }}>
-                      <div>
-                        <span style={{ fontSize: '0.68rem', color: isLight ? '#64748b' : '#94a3b8', display: 'block' }}>Sales Exec</span>
-                        <strong style={{ color: '#38bdf8' }}>{pva.salesPersonName}</strong>
-                      </div>
-                      <div>
-                        <span style={{ fontSize: '0.68rem', color: isLight ? '#64748b' : '#94a3b8', display: 'block' }}>Protection Expiry</span>
-                        <strong style={{ color: '#4ade80' }}>🗓️ {pva.protectionEndDate}</strong>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', borderTop: isLight ? '1px solid #e2e8f0' : '1px solid #334155', paddingTop: '8px' }}>
-                      <span style={{ background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', padding: '3px 8px', borderRadius: '12px', fontSize: '0.7rem', fontWeight: '900' }}>
-                        ✓ VISIT VERIFIED (GPS+OTP)
-                      </span>
-                      <button 
-                        onClick={() => setShowPvaDocumentModal({ open: true, pva })}
-                        style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.75rem', width: windowWidth <= 640 ? '100%' : 'auto', textAlign: 'center' }}
-                      >
-                        📄 View PVA Document
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          ) : (
-            <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-                <thead>
-                  <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
-                    <th style={{ padding: '10px' }}>PVA ID & Date</th>
-                    <th style={{ padding: '10px' }}>Customer & Mobile</th>
-                    <th style={{ padding: '10px' }}>Project & Developer</th>
-                    <th style={{ padding: '10px' }}>Assigned Sales Exec</th>
-                    <th style={{ padding: '10px' }}>Protection Expiry Date</th>
-                    <th style={{ padding: '10px' }}>Verification Status</th>
-                    <th style={{ padding: '10px', textAlign: 'center' }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {projectVisitAgreements.map((pva: any, idx: number) => (
-                    <tr key={idx} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                      <td style={{ padding: '10px' }}>
-                        <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900' }}>{pva.projectVisitAgreementId}</span>
-                        <br /><span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>📅 {pva.visitDate}</span>
-                      </td>
-                      <td style={{ padding: '10px' }}>
-                        <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.88rem' }}>{pva.customerName}</strong>
-                        <br /><span style={{ fontSize: '0.75rem', color: '#4ade80', fontFamily: 'monospace' }}>{pva.customerMobile}</span>
-                      </td>
-                      <td style={{ padding: '10px' }}>
-                        <strong style={{ color: '#fbbf24', fontSize: '0.85rem' }}>{pva.projectTitle}</strong>
-                        <br /><span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>Dev: {pva.developerName}</span>
-                      </td>
-                      <td style={{ padding: '10px', color: '#38bdf8', fontWeight: '800' }}>
-                        {pva.salesPersonName}
-                      </td>
-                      <td style={{ padding: '10px', color: '#4ade80', fontWeight: '800' }}>
-                        🗓️ {pva.protectionEndDate} ({pva.protectionPeriodMonths}M Protection)
-                      </td>
-                      <td style={{ padding: '10px' }}>
-                        <span style={{ background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', padding: '3px 8px', borderRadius: '12px', fontSize: '0.72rem', fontWeight: '900' }}>
-                          ✓ VISIT VERIFIED (GPS+OTP)
-                        </span>
-                      </td>
-                      <td style={{ padding: '10px', textAlign: 'center' }}>
-                        <button 
-                          onClick={() => setShowPvaDocumentModal({ open: true, pva })}
-                          style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.75rem' }}
-                        >
-                          📄 View PVA Document
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* SUB-TAB: FULL DEDICATED PAGE VIEW FOR PROJECT & DEVELOPER IDENTIFICATION */}
       {activeProjectSubTab === 'add_project_developer' && (

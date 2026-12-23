@@ -424,7 +424,7 @@ export default function App() {
     syncAllToMongoDB: (overrideData?: any) => syncAllToMongoDBVoid(overrideData),
     downloadFormattedCSV: (rows: Array<Record<string, any>>, filenamePrefix: string) => downloadFormattedCSV(rows, filenamePrefix)
   });
-  const [activeProjectSubTab, setActiveProjectSubTab] = useState<'property_master' | 'live_inventory_board' | 'map_radius' | 'price_security' | 'deal_pipeline_tracker' | 'add_property_master' | 'introduction_register' | 'developer_master_vault'>('property_master');
+  const [activeProjectSubTab, setActiveProjectSubTab] = useState<'property_master' | 'live_inventory_board' | 'map_radius' | 'price_security' | 'deal_pipeline_tracker' | 'add_property_master' | 'developer_master_vault'>('property_master');
   const [propertyStatusFilter, setPropertyStatusFilter] = useState<'ALL' | 'AVAILABLE'>('ALL');
   const [billingStatusFilter, setBillingStatusFilter] = useState<'ALL' | 'PAID_SETTLED' | 'UNPAID_PENDING' | 'DUE_RECEIVABLES'>('ALL');
   // Agreement Management State, Helpers & Export (from AgreementManagementView.tsx)
@@ -702,7 +702,6 @@ export default function App() {
   // PVA MODAL STATES
   const [showCustomerPublicVerificationModal, setShowCustomerPublicVerificationModal] = useState<{ open: boolean; pvaId: string } | null>(null);
   const { showDeveloperIntroductionReportModal, setShowDeveloperIntroductionReportModal } = useCrmReport();
-  const [projectSubTab, setProjectSubTab] = useState<'project_master' | 'introduction_register'>('project_master');
 
 
   const [newRoutePlanForm, setNewRoutePlanForm] = useState({
@@ -5037,14 +5036,11 @@ export default function App() {
               setParkingStockConfig={setParkingStockConfig}
               projectParkingStockMap={projectParkingStockMap}
               setProjectParkingStockMap={setProjectParkingStockMap}
-              projectVisitAgreements={projectVisitAgreements}
               verifiedDevProjectsList={verifiedDevProjectsList}
               setVerifiedDevProjectsList={handleSetVerifiedDevProjectsList}
               detectLocalityFromCoords={detectLocalityFromCoords}
               generateNextPropertyCode={generateNextPropertyCode}
               generateNextAgreementCode={generateNextAgreementCode}
-              setShowDeveloperIntroductionReportModal={setShowDeveloperIntroductionReportModal}
-              setShowPvaDocumentModal={setShowPvaDocumentModal}
               searchQuery={searchQuery}
               setSearchQuery={setSearchQuery}
               matchesSearchQuery={matchesSearchQuery}

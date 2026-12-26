@@ -446,6 +446,7 @@ import { resolveAndPersistLocationAsync, cleanAddressText, isGenericLocation } f
 let lastAtlasBackgroundSync = 0;
 let isAtlasBackgroundSyncing = false;
 let lastLiveOverlayRefreshMs = 0;
+let lastCrmWriteAt = 0;
 const LIVE_OVERLAY_TTL_MS = 10000; // Serve warm RAM cache for 10s between live Atlas overlay refreshes
 
 export function invalidateCrmSyncCache() {
@@ -457,6 +458,7 @@ export function markCrmSyncCacheFresh() {
   const now = Date.now();
   lastLiveOverlayRefreshMs = now;
   lastAtlasBackgroundSync = now;
+  lastCrmWriteAt = now;
 }
 
 export async function getMongoDBSync(req: AuthRequest, res: Response) {
@@ -513,30 +515,41 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
     const overlayNow = Date.now();
     if (overlayNow - lastLiveOverlayRefreshMs >= LIVE_OVERLAY_TTL_MS) {
       lastLiveOverlayRefreshMs = overlayNow;
+      const overlayStartedAt = Date.now();
       try {
-        const [freshBankDetails, freshLeads, freshRecycled, freshUsers, freshSiteVisits, freshFollowups] = await Promise.all([
+        const [freshBankDetails, freshLeads, freshRecycled, freshUsers, freshSiteVisits, freshFollowups, freshSourcing, freshMatching] = await Promise.all([
           AgencyBankDetailModel.find({}).lean(),
           mongoose.connection.readyState === 1 ? LeadModel.find({}).sort({ created_at: -1 }).lean() : Promise.resolve(null),
           mongoose.connection.readyState === 1 ? RecycleBinModel.find({}).lean() : Promise.resolve(null),
           mongoose.connection.readyState === 1 ? UserModel.find({}).lean() : Promise.resolve(null),
           mongoose.connection.readyState === 1 ? SiteVisitModel.find({}).lean() : Promise.resolve(null),
-          mongoose.connection.readyState === 1 ? FollowupModel.find({}).lean() : Promise.resolve(null)
+          mongoose.connection.readyState === 1 ? FollowupModel.find({}).lean() : Promise.resolve(null),
+          mongoose.connection.readyState === 1 ? SourcingRequestModel.find({}).lean() : Promise.resolve(null),
+          mongoose.connection.readyState === 1 ? MatchingRequestModel.find({}).lean() : Promise.resolve(null)
         ]);
-        if (Array.isArray(freshUsers) && freshUsers.length > 0) {
-          dbStore.data.users = freshUsers as any;
-        }
-        if (Array.isArray(freshSiteVisits)) {
-          dbStore.data.site_visits = freshSiteVisits as any;
-        }
-        if (Array.isArray(freshFollowups)) {
-          dbStore.data.followups = freshFollowups as any;
-        }
-        if (Array.isArray(freshBankDetails) && freshBankDetails.length > 0) {
-          (dbStore.data as any).agency_bank_details = freshBankDetails;
-          (dbStore.data as any).bank_details = freshBankDetails;
-        }
-        if (Array.isArray(freshRecycled)) {
-          (dbStore.data as any).recycled_items = freshRecycled;
+        if (lastCrmWriteAt <= overlayStartedAt) {
+          if (Array.isArray(freshUsers) && freshUsers.length > 0) {
+            dbStore.data.users = freshUsers as any;
+          }
+          if (Array.isArray(freshSiteVisits)) {
+            dbStore.data.site_visits = freshSiteVisits as any;
+          }
+          if (Array.isArray(freshFollowups)) {
+            dbStore.data.followups = freshFollowups as any;
+          }
+          if (Array.isArray(freshSourcing)) {
+            (dbStore.data as any).sourcing_requests = freshSourcing as any;
+          }
+          if (Array.isArray(freshMatching)) {
+            (dbStore.data as any).matching_requests = freshMatching as any;
+          }
+          if (Array.isArray(freshBankDetails) && freshBankDetails.length > 0) {
+            (dbStore.data as any).agency_bank_details = freshBankDetails;
+            (dbStore.data as any).bank_details = freshBankDetails;
+          }
+          if (Array.isArray(freshRecycled)) {
+            (dbStore.data as any).recycled_items = freshRecycled;
+          }
         }
         if (Array.isArray(freshLeads)) {
           const recycledLeadIds = new Set<string>();
@@ -569,7 +582,11 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
     // Non-blocking background sync every 60 seconds to ensure fresh data without holding up the user
     if (now - lastAtlasBackgroundSync > 60000 && !isAtlasBackgroundSyncing) {
       isAtlasBackgroundSyncing = true;
+      const bgLoadStartedAt = Date.now();
       loadDataFromMongoDB().then((mongoData) => {
+        if (lastCrmWriteAt > bgLoadStartedAt) {
+          return; // Discard stale background snapshot if a CRM write occurred after load started
+        }
         if (mongoData) {
           if (Array.isArray(mongoData.properties) && mongoData.properties.length > 0) {
             dbStore.data.properties = mongoData.properties as any;
@@ -708,6 +725,7 @@ export async function getMongoDBSync(req: AuthRequest, res: Response) {
 export async function syncMongoDB(req: AuthRequest, res: Response) {
   const payload = req.body;
   if (payload) {
+    lastCrmWriteAt = Date.now();
     // FAST SINGLE-PROPERTY UPSERT PATH: Avoids 747-item diff/bulkWrite & blocking geocoding
     if (payload.upsert_property && typeof payload.upsert_property === 'object') {
       const rawProp = payload.upsert_property;
@@ -1381,8 +1399,8 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
     }
 
     await syncToMongoDB(mongoPayload);
-    // Keep warm overlay timestamp current since dbStore.data already has latest writes
-    lastLiveOverlayRefreshMs = Date.now();
+    // Keep warm overlay & write timestamps current since dbStore.data already has latest writes
+    markCrmSyncCacheFresh();
 
     // Respond immediately — run slow external geocoding in background
     res.json({
@@ -1958,5 +1976,113 @@ export async function upsertSingleLead(req: AuthRequest, res: Response) {
   return upsertSingleCrmRecord(req, res, {
     model: LeadModel, storeKey: 'leads', primaryField: 'lead_number', fallbackField: 'id', paramName: 'id', label: 'Lead'
   });
+}
+
+export async function atomicSourcingHandoff(req: AuthRequest, res: Response) {
+  try {
+    const sourcingRequest = req.body?.sourcingRequest;
+    const removeMatching = req.body?.removeMatching || {};
+    if (!sourcingRequest || typeof sourcingRequest !== 'object') {
+      return res.status(400).json({ status: 'ERROR', message: 'sourcingRequest payload is required.' });
+    }
+
+    lastCrmWriteAt = Date.now();
+    const cleanSrc: any = { ...sourcingRequest };
+    delete cleanSrc._id;
+    delete cleanSrc.__v;
+    const srcId = String(cleanSrc.id || cleanSrc.sourcing_id || `SRM-SRC-2026-${Date.now()}`).trim();
+    cleanSrc.id = srcId;
+    cleanSrc.sourcing_id = cleanSrc.sourcing_id || srcId;
+    cleanSrc.updated_at = new Date().toISOString();
+
+    const targetReqId = String(removeMatching.requestId || cleanSrc.matching_id || '').trim().toLowerCase();
+    const targetCustNo = String(removeMatching.customerNumber || cleanSrc.customer_number || cleanSrc.customer_id || '').trim().toLowerCase();
+    const targetMob = String(removeMatching.mobile || cleanSrc.mobile || '').replace(/\D/g, '').slice(-10);
+
+    let savedSrc: any = cleanSrc;
+    if (mongoose.connection.readyState === 1) {
+      savedSrc = await SourcingRequestModel.findOneAndUpdate(
+        { $or: [{ id: srcId }, { sourcing_id: srcId }] },
+        { $set: cleanSrc },
+        { upsert: true, new: true, lean: true }
+      );
+
+      const delOr: any[] = [];
+      if (targetReqId) {
+        delOr.push({ requestId: new RegExp(`^${targetReqId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
+        delOr.push({ id: new RegExp(`^${targetReqId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
+      }
+      if (targetCustNo) {
+        delOr.push({ customerNumber: new RegExp(`^${targetCustNo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
+      }
+      if (delOr.length > 0) {
+        await MatchingRequestModel.deleteMany({ $or: delOr }).catch(() => {});
+      }
+    }
+
+    // Update in-memory store synchronously
+    const currentSrcList = Array.isArray((dbStore.data as any).sourcing_requests)
+      ? [...(dbStore.data as any).sourcing_requests]
+      : [];
+    const srcIdx = currentSrcList.findIndex((r: any) => {
+      const rId = String(r?.id || r?.sourcing_id || '').trim().toLowerCase();
+      const rCust = String(r?.customer_number || r?.customer_id || '').trim().toLowerCase();
+      const rMob = String(r?.mobile || '').replace(/\D/g, '').slice(-10);
+      return (
+        rId === srcId.toLowerCase() ||
+        (targetCustNo && rCust === targetCustNo) ||
+        (targetMob.length >= 7 && rMob === targetMob)
+      );
+    });
+    if (srcIdx >= 0) {
+      currentSrcList[srcIdx] = { ...currentSrcList[srcIdx], ...savedSrc };
+    } else {
+      currentSrcList.unshift(savedSrc);
+    }
+    (dbStore.data as any).sourcing_requests = currentSrcList;
+
+    if (Array.isArray((dbStore.data as any).matching_requests)) {
+      (dbStore.data as any).matching_requests = (dbStore.data as any).matching_requests.filter((m: any) => {
+        const mId = String(m?.requestId || m?.id || '').trim().toLowerCase();
+        const mCust = String(m?.customerNumber || m?.customerId || '').trim().toLowerCase();
+        const mMob = String(m?.mobile || '').replace(/\D/g, '').slice(-10);
+        if (targetReqId && mId === targetReqId) return false;
+        if (targetCustNo && mCust === targetCustNo) return false;
+        if (targetMob.length >= 7 && mMob === targetMob) return false;
+        return true;
+      });
+    }
+
+    markCrmSyncCacheFresh();
+    setImmediate(() => { try { dbStore.save(); } catch {} });
+
+    return res.json({ status: 'SUCCESS', message: 'Customer moved to Property Sourcing atomically.', data: savedSrc });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'ERROR', message: err?.message || 'Failed sourcing handoff' });
+  }
+}
+
+export async function deleteSingleSourcingRequest(req: AuthRequest, res: Response) {
+  try {
+    const rawKey = decodeURIComponent(String(req.params.id || '')).trim();
+    if (!rawKey) return res.status(400).json({ status: 'ERROR', message: 'Sourcing request ID is required.' });
+
+    lastCrmWriteAt = Date.now();
+    if (mongoose.connection.readyState === 1) {
+      await SourcingRequestModel.deleteMany({ $or: [{ id: rawKey }, { sourcing_id: rawKey }] });
+    }
+    if (Array.isArray((dbStore.data as any).sourcing_requests)) {
+      const k = rawKey.toLowerCase();
+      (dbStore.data as any).sourcing_requests = (dbStore.data as any).sourcing_requests.filter((r: any) =>
+        String(r?.id || '').toLowerCase() !== k && String(r?.sourcing_id || '').toLowerCase() !== k
+      );
+    }
+
+    markCrmSyncCacheFresh();
+    setImmediate(() => { try { dbStore.save(); } catch {} });
+    return res.json({ status: 'SUCCESS', message: 'Sourcing request removed.' });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'ERROR', message: err?.message || 'Failed to delete sourcing request' });
+  }
 }
 

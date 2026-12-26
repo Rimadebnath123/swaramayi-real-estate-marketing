@@ -651,8 +651,14 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
       return;
     }
 
-    const nextCount = (sourcingRequests || []).length + 105;
-    const newSourcingId = `SRM-SRC-2026-000${nextCount}`;
+    const existingSrcNums = (sourcingRequests || [])
+      .map((r: any) => {
+        const m = String(r?.id || r?.sourcing_id || '').match(/(\d+)$/);
+        return m ? parseInt(m[1], 10) : 0;
+      })
+      .filter((n: number) => !isNaN(n) && n > 0);
+    const nextCount = Math.max(105, (existingSrcNums.length > 0 ? Math.max(...existingSrcNums) : 105) + 1);
+    const newSourcingId = `SRM-SRC-2026-${String(nextCount).padStart(6, '0')}`;
     const cust = customers.find(c => c.customer_number === sourcingModalRequest.customerNumber || c.name === sourcingModalRequest.customerName) || {};
 
     const newSourcingObj = {
@@ -712,85 +718,109 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
       }
     };
 
+    let nextSourcingList: any[] = [newSourcingObj, ...(sourcingRequests || [])];
     if (setSourcingRequests) {
-      setSourcingRequests(prev => {
-        const existingList = prev || [];
-        const targetCustNo = (newSourcingObj.customer_number || newSourcingObj.customer_id || '').toString().trim().toLowerCase();
-        const targetMob = (newSourcingObj.mobile || '').toString().replace(/\D/g, '');
-        const targetName = (newSourcingObj.customer_name || '').toString().trim().toLowerCase();
+      const existingList = sourcingRequests || [];
+      const targetCustNo = (newSourcingObj.customer_number || newSourcingObj.customer_id || '').toString().trim().toLowerCase();
+      const targetMob = (newSourcingObj.mobile || '').toString().replace(/\D/g, '').slice(-10);
+      const targetName = (newSourcingObj.customer_name || '').toString().trim().toLowerCase();
 
-        const existingIdx = existingList.findIndex((r: any) => {
+      const existingIdx = existingList.findIndex((r: any) => {
+        const rCustNo = (r.customer_number || r.customer_id || r.customerNumber || '').toString().trim().toLowerCase();
+        const rMob = (r.mobile || '').toString().replace(/\D/g, '').slice(-10);
+        const rName = (r.customer_name || r.customerName || '').toString().trim().toLowerCase();
+
+        if (targetCustNo && rCustNo && targetCustNo === rCustNo) return true;
+        if (targetMob && rMob && targetMob.length >= 7 && targetMob === rMob) return true;
+        if (targetName && rName && targetName.length > 2 && targetName === rName) return true;
+        return false;
+      });
+
+      if (existingIdx !== -1) {
+        const existingItem = existingList[existingIdx];
+        const updatedItem = {
+          ...existingItem,
+          matching_id: sourcingModalRequest.requestId || existingItem.matching_id,
+          notes: finalReason,
+          sourcing_reason: finalReason,
+          status: 'PENDING_SOURCING',
+          updated_at: new Date().toISOString(),
+          lead_details: {
+            ...existingItem.lead_details,
+            ...newSourcingObj.lead_details,
+            sourcing_id: existingItem.id || existingItem.sourcing_id
+          }
+        };
+
+        const remaining = existingList.filter((_, idx) => idx !== existingIdx).filter((r: any) => {
           const rCustNo = (r.customer_number || r.customer_id || r.customerNumber || '').toString().trim().toLowerCase();
-          const rMob = (r.mobile || '').toString().replace(/\D/g, '');
-          const rName = (r.customer_name || r.customerName || '').toString().trim().toLowerCase();
-
-          if (targetCustNo && rCustNo && targetCustNo === rCustNo) return true;
-          if (targetMob && rMob && targetMob.length >= 7 && targetMob === rMob) return true;
-          if (targetName && rName && targetName.length > 2 && targetName === rName) return true;
-          return false;
+          const rMob = (r.mobile || '').toString().replace(/\D/g, '').slice(-10);
+          if (targetCustNo && rCustNo && targetCustNo === rCustNo) return false;
+          if (targetMob && rMob && targetMob.length >= 7 && targetMob === rMob) return false;
+          return true;
         });
 
-        let nextList: any[];
-        if (existingIdx !== -1) {
-          const existingItem = existingList[existingIdx];
-          const updatedItem = {
-            ...existingItem,
-            matching_id: sourcingModalRequest.requestId || existingItem.matching_id,
-            notes: finalReason,
-            sourcing_reason: finalReason,
-            status: 'PENDING_SOURCING',
-            updated_at: new Date().toISOString(),
-            lead_details: {
-              ...existingItem.lead_details,
-              ...newSourcingObj.lead_details,
-              sourcing_id: existingItem.id || existingItem.sourcing_id
-            }
-          };
-
-          const remaining = existingList.filter((_, idx) => idx !== existingIdx).filter((r: any) => {
-            const rCustNo = (r.customer_number || r.customer_id || r.customerNumber || '').toString().trim().toLowerCase();
-            const rMob = (r.mobile || '').toString().replace(/\D/g, '');
-            if (targetCustNo && rCustNo && targetCustNo === rCustNo) return false;
-            if (targetMob && rMob && targetMob.length >= 7 && targetMob === rMob) return false;
-            return true;
-          });
-
-          nextList = [updatedItem, ...remaining];
-        } else {
-          nextList = [newSourcingObj, ...existingList];
-        }
-
-        if (syncAllToMongoDB) syncAllToMongoDB({ sourcing_requests: nextList });
-        return nextList;
-      });
-    } else if (syncAllToMongoDB) {
-      syncAllToMongoDB({ sourcing_requests: [newSourcingObj] });
+        nextSourcingList = [updatedItem, ...remaining];
+      } else {
+        nextSourcingList = [newSourcingObj, ...existingList];
+      }
+      setSourcingRequests(nextSourcingList);
     }
 
     // AUTOMATICALLY REMOVE FROM MATCHING MANAGEMENT QUEUE UPON TRANSFER
     const targetReqId = (sourcingModalRequest.requestId || sourcingModalRequest.id || '').toString().trim();
     const targetCustNum = (sourcingModalRequest.customerNumber || sourcingModalRequest.customerId || '').toString().trim();
     const targetCustName = (sourcingModalRequest.customerName || sourcingModalRequest.name || '').toString().trim();
-    const targetMobile = (sourcingModalRequest.mobile || '').toString().replace(/\D/g, '');
+    const targetMobile = (sourcingModalRequest.mobile || '').toString().replace(/\D/g, '').slice(-10);
 
+    let nextMatchingList: any[] = matchingRequestsQueue || [];
     if (setMatchingRequestsQueue) {
-      setMatchingRequestsQueue(prev => {
-        const next = (prev || []).filter(r => {
-          const rId = (r.requestId || r.id || '').toString().trim();
-          const rCustNum = (r.customerNumber || r.customerId || '').toString().trim();
-          const rName = (r.customerName || r.name || '').toString().trim();
-          const rMob = (r.mobile || '').toString().replace(/\D/g, '');
+      nextMatchingList = (matchingRequestsQueue || []).filter(r => {
+        const rId = (r.requestId || r.id || '').toString().trim();
+        const rCustNum = (r.customerNumber || r.customerId || '').toString().trim();
+        const rName = (r.customerName || r.name || '').toString().trim();
+        const rMob = (r.mobile || '').toString().replace(/\D/g, '').slice(-10);
 
-          if (targetReqId && rId && rId.toLowerCase() === targetReqId.toLowerCase()) return false;
-          if (targetCustNum && rCustNum && rCustNum.toLowerCase() === targetCustNum.toLowerCase()) return false;
-          if (targetMobile && rMob && targetMobile.length >= 7 && rMob === targetMobile) return false;
-          if (targetCustName && rName && rName.toLowerCase() === targetCustName.toLowerCase()) return false;
-          return true;
-        });
-        if (syncAllToMongoDB) syncAllToMongoDB({ matching_requests: next });
-        return next;
+        if (targetReqId && rId && rId.toLowerCase() === targetReqId.toLowerCase()) return false;
+        if (targetCustNum && rCustNum && rCustNum.toLowerCase() === targetCustNum.toLowerCase()) return false;
+        if (targetMobile && rMob && targetMobile.length >= 7 && rMob === targetMobile) return false;
+        if (targetCustName && rName && rName.toLowerCase() === targetCustName.toLowerCase()) return false;
+        return true;
       });
+      setMatchingRequestsQueue(nextMatchingList);
     }
+
+    const savedSourcingObj = nextSourcingList[0] || newSourcingObj;
+    const handoffUrl = (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'))
+      ? `http://${window.location.hostname}:5000/api/v1/crm/sourcing-handoff`
+      : '/api/v1/crm/sourcing-handoff';
+    fetch(handoffUrl, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sourcingRequest: savedSourcingObj,
+        removeMatching: {
+          requestId: targetReqId,
+          customerNumber: targetCustNum,
+          mobile: targetMobile
+        }
+      })
+    }).then(r => {
+      if (!r.ok && syncAllToMongoDB) {
+        syncAllToMongoDB({
+          sourcing_requests: nextSourcingList,
+          ...(setMatchingRequestsQueue ? { matching_requests: nextMatchingList } : {})
+        });
+      }
+    }).catch(() => {
+      if (syncAllToMongoDB) {
+        syncAllToMongoDB({
+          sourcing_requests: nextSourcingList,
+          ...(setMatchingRequestsQueue ? { matching_requests: nextMatchingList } : {})
+        });
+      }
+    });
 
     if (selectedMatchingId === targetReqId && setSelectedMatchingId) {
       setSelectedMatchingId('');
@@ -999,6 +1029,8 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
 
           activeSourcingQueue.forEach((s: any) => {
             if (s.matching_id) sourcedMatchingIds.add(s.matching_id.toString().trim().toLowerCase());
+            if (s.matchingId) sourcedMatchingIds.add(s.matchingId.toString().trim().toLowerCase());
+            if (s.lead_details?.matching_id) sourcedMatchingIds.add(s.lead_details.matching_id.toString().trim().toLowerCase());
             if (s.id) sourcedMatchingIds.add(s.id.toString().trim().toLowerCase());
             if (s.sourcing_id) sourcedMatchingIds.add(s.sourcing_id.toString().trim().toLowerCase());
             
@@ -1007,7 +1039,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
             if (s.customerNumber) sourcedCustNums.add(s.customerNumber.toString().trim().toLowerCase());
 
             if (s.mobile) {
-              const cleanM = s.mobile.toString().replace(/\D/g, '');
+              const cleanM = s.mobile.toString().replace(/\D/g, '').slice(-10);
               if (cleanM && cleanM.length >= 7) sourcedMobiles.add(cleanM);
             }
             if (s.customer_name) sourcedNames.add(s.customer_name.toString().trim().toLowerCase());
@@ -1018,7 +1050,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
             const rId = (reqId || '').toString().trim().toLowerCase();
             const cNum = (custNum || '').toString().trim().toLowerCase();
             const cName = (custName || '').toString().trim().toLowerCase();
-            const cMob = (mob || '').toString().replace(/\D/g, '');
+            const cMob = (mob || '').toString().replace(/\D/g, '').slice(-10);
 
             if (rId && sourcedMatchingIds.has(rId)) return true;
             if (cNum && sourcedCustNums.has(cNum)) return true;

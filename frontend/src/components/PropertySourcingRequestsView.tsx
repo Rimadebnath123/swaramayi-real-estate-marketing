@@ -221,24 +221,36 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
 
     const originalMatchingId = req.matching_id || (req.lead_details && req.lead_details.matching_id) || 'SRM-MAT-2026-000422';
     const targetCustNo = (req.customer_number || req.customer_id || '').toString().trim().toLowerCase();
-    const targetMob = (req.mobile || '').toString().replace(/\D/g, '');
+    const targetMob = (req.mobile || '').toString().replace(/\D/g, '').slice(-10);
     const targetReqId = (req.id || req.sourcing_id || '').toString().trim().toLowerCase();
 
     if (setSourcingRequests) {
-      setSourcingRequests(prev => {
-        const nextList = (prev || []).filter((r: any) => {
-          const rId = (r.id || r.sourcing_id || '').toString().trim().toLowerCase();
-          const rCustNo = (r.customer_number || r.customer_id || r.customerNumber || '').toString().trim().toLowerCase();
-          const rMob = (r.mobile || '').toString().replace(/\D/g, '');
+      const nextList = (sourcingRequests || []).filter((r: any) => {
+        const rId = (r.id || r.sourcing_id || '').toString().trim().toLowerCase();
+        const rCustNo = (r.customer_number || r.customer_id || r.customerNumber || '').toString().trim().toLowerCase();
+        const rMob = (r.mobile || '').toString().replace(/\D/g, '').slice(-10);
 
-          if (targetReqId && rId && rId === targetReqId) return false;
-          if (targetCustNo && rCustNo && targetCustNo === rCustNo) return false;
-          if (targetMob && rMob && targetMob.length >= 7 && targetMob === rMob) return false;
-          return true;
-        });
-        if (syncAllToMongoDB) syncAllToMongoDB({ sourcing_requests: nextList });
-        return nextList;
+        if (targetReqId && rId && rId === targetReqId) return false;
+        if (targetCustNo && rCustNo && targetCustNo === rCustNo) return false;
+        if (targetMob && rMob && targetMob.length >= 7 && targetMob === rMob) return false;
+        return true;
       });
+      setSourcingRequests(nextList);
+      const delKey = req.id || req.sourcing_id || '';
+      if (delKey) {
+        const delUrl = (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'))
+          ? `http://${window.location.hostname}:5000/api/v1/crm/sourcing-requests/${encodeURIComponent(delKey)}`
+          : `/api/v1/crm/sourcing-requests/${encodeURIComponent(delKey)}`;
+        fetch(delUrl, { method: 'DELETE', credentials: 'include' })
+          .then(r => {
+            if (!r.ok && syncAllToMongoDB) syncAllToMongoDB({ sourcing_requests: nextList });
+          })
+          .catch(() => {
+            if (syncAllToMongoDB) syncAllToMongoDB({ sourcing_requests: nextList });
+          });
+      } else if (syncAllToMongoDB) {
+        syncAllToMongoDB({ sourcing_requests: nextList });
+      }
     }
 
     if (setSelectedMatchingId) {

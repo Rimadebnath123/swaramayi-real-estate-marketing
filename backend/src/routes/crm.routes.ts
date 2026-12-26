@@ -4,7 +4,8 @@ import {
   submitTransferRequest, handleTransferApproval, smartSearch,
   getMongoDBSync, syncMongoDB, purgeRecycledItem, purgeAllRecycledItems, getNextSequenceCode, cachePropertyLocations,
   upsertSingleInvoice, deleteSingleInvoice, upsertSingleCostSheet, upsertSingleSiteVisit,
-  upsertSingleFollowup, upsertSingleMatchingRequest, upsertSingleLead
+  upsertSingleFollowup, upsertSingleMatchingRequest, upsertSingleLead,
+  atomicSourcingHandoff, deleteSingleSourcingRequest
 } from '../controllers/crm.controller.js';
 import { verifyToken, requireRole } from '../middleware/auth.js';
 
@@ -30,6 +31,8 @@ router.put('/cost-sheets/:costSheetId', verifyToken, upsertSingleCostSheet);
 router.put('/site-visits/:id', verifyToken, upsertSingleSiteVisit);
 router.put('/followups/:id', verifyToken, upsertSingleFollowup);
 router.put('/matching-requests/:id', verifyToken, upsertSingleMatchingRequest);
+router.post('/sourcing-handoff', verifyToken, atomicSourcingHandoff);
+router.delete('/sourcing-requests/:id', verifyToken, deleteSingleSourcingRequest);
 router.put('/leads/:id', verifyToken, upsertSingleLead);
 router.post('/next-id', getNextSequenceCode);
 router.post('/cache-locations', cachePropertyLocations);

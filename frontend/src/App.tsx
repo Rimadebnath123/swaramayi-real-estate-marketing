@@ -1999,9 +1999,11 @@ export default function App() {
   }, []);
 
   const activeSyncCountRef = React.useRef<number>(0);
+  const lastWriteSyncAtRef = React.useRef<number>(0);
 
   const syncAllToMongoDB = React.useCallback(async (overrideData?: any) => {
     activeSyncCountRef.current += 1;
+    lastWriteSyncAtRef.current = Date.now();
     try {
       // SAFEGUARD: Only sync when explicit updates are provided by a user action
       if (!overrideData || typeof overrideData !== 'object' || Object.keys(overrideData).length === 0) {
@@ -2089,6 +2091,7 @@ export default function App() {
       console.warn('MongoDB Live Sync Warning:', err);
       return { ok: false, error: err?.message || 'Network error while syncing to MongoDB Atlas' };
     } finally {
+      lastWriteSyncAtRef.current = Date.now();
       activeSyncCountRef.current = Math.max(0, activeSyncCountRef.current - 1);
     }
   }, []);
@@ -2502,6 +2505,9 @@ export default function App() {
 
     const safePullLatestFromMongoDB = async (forceRefresh: boolean = false) => {
       if (isPulling) return;
+      if (!forceRefresh && (activeSyncCountRef.current > 0 || (Date.now() - lastWriteSyncAtRef.current) < 6000)) {
+        return;
+      }
       isPulling = true;
       try {
         lastPullAt = Date.now();

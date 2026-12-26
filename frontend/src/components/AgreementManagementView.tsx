@@ -3,6 +3,7 @@ import { ShieldCheck, Building, UserCheck, AlertTriangle, Printer, MapPin, X } f
 import { PaginationControls, getPaginationSlice } from './PaginationControls';
 import { previewNextCode, reserveNextCodeFromBackend } from '../utils/sequenceService';
 import { getLocalTodayDateStr } from './LeadManagementView';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../utils/dateFormat';
 
 interface AgreementManagementViewProps {
   currentRole?: string;
@@ -141,7 +142,7 @@ export const AgreementManagementView: React.FC<AgreementManagementViewProps> = (
           property_details: `${pva.projectTitle || 'Site Visit'}`,
           signed_status: 'EXECUTED_SIGNED',
           signature_hash: `OTP VERIFIED #${pva.otpHashRef?.slice(-6) || '849201'} DIGITAL SIG`,
-          signed_at: `${pva.visitDate} ${pva.otpVerifiedAt || '10:20 AM'}`,
+          signed_at: `${formatDateDDMMYYYY(pva.visitDate, pva.visitDate || '')} ${pva.otpVerifiedAt || '10:20 AM'}`,
           pvaData: pva
         });
       }
@@ -703,8 +704,8 @@ export function PvaVerificationModalContent({
         developerRepName: devRepName,
         developerRepMobile: devRepMobile,
         status: 'VISIT_VERIFIED',
-        createdAt: new Date().toLocaleString(),
-        updatedAt: new Date().toLocaleString(),
+        createdAt: formatDateTimeDDMMYYYY(new Date()),
+        updatedAt: formatDateTimeDDMMYYYY(new Date()),
         auditLogs: [
           { time: new Date().toLocaleTimeString(), user: safePlan.assignedExecutive || 'Field Exec', action: 'GEOFENCE_VERIFIED', details: `Geofence audit passed (${geofenceRadiusMeters}m radius).` },
           { time: new Date().toLocaleTimeString(), user: safePlan.customerName || 'Customer', action: 'OTP_VERIFIED', details: 'Customer verified 6-digit OTP.' },
@@ -950,10 +951,10 @@ export function PvaVerificationModalContent({
           <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '8px', padding: '12px', fontSize: '0.8rem', color: isLight ? '#0f172a' : '#cbd5e1', lineHeight: '1.5' }}>
             <p><strong>CUSTOMER ACKNOWLEDGEMENT & INTRODUCTION TERMS:</strong></p>
             <p style={{ marginTop: '6px' }}>
-              I, <strong>{safePlan.customerName}</strong> (Mobile: <strong>{safePlan.mobile}</strong>), confirm that I am visiting <strong>{safeStop.propertyTitle}</strong> today ({new Date().toLocaleDateString()}), introduced exclusively through <strong>SWARAMAYI REAL ESTATE MARKETING</strong>.
+              I, <strong>{safePlan.customerName}</strong> (Mobile: <strong>{safePlan.mobile}</strong>), confirm that I am visiting <strong>{safeStop.propertyTitle}</strong> today ({formatDateDDMMYYYY(new Date())}), introduced exclusively through <strong>SWARAMAYI REAL ESTATE MARKETING</strong>.
             </p>
             <p style={{ marginTop: '6px' }}>
-              I acknowledge that the assigned representative <strong>{safePlan.assignedExecutive}</strong> is accompanying me. Any future inquiry, negotiation, booking, or purchase relating to this project within the applicable protection period of <strong>{protectionPeriodMonths} Months</strong> (ending <strong>{new Date(Date.now() + protectionPeriodMonths * 30 * 24 * 3600 * 1000).toLocaleDateString()}</strong>) shall be processed according to the introduction and brokerage terms agreed with Swaramayi Real Estate Marketing.
+              I acknowledge that the assigned representative <strong>{safePlan.assignedExecutive}</strong> is accompanying me. Any future inquiry, negotiation, booking, or purchase relating to this project within the applicable protection period of <strong>{protectionPeriodMonths} Months</strong> (ending <strong>{formatDateDDMMYYYY(new Date(Date.now() + protectionPeriodMonths * 30 * 24 * 3600 * 1000))}</strong>) shall be processed according to the introduction and brokerage terms agreed with Swaramayi Real Estate Marketing.
             </p>
           </div>
 
@@ -1174,7 +1175,7 @@ function PvaDocumentModalContent({ isLight = false, pva, onClose }: any) {
           <div>
             <span style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: '800', letterSpacing: '0.5px' }}>ASSIGNED SALES EXECUTIVE:</span>
             <h4 style={{ color: '#0f172a', fontWeight: '900', fontSize: '0.9rem', marginTop: '2px', marginBottom: '1px' }}>{pva.salesPersonName}</h4>
-            <span style={{ color: '#16a34a', fontSize: '0.82rem', fontWeight: '800' }}>Visit Date: {pva.visitDate} at {pva.arrivalTime}</span>
+            <span style={{ color: '#16a34a', fontSize: '0.82rem', fontWeight: '800' }}>Visit Date: {formatDateDDMMYYYY(pva.visitDate, pva.visitDate || '')} at {pva.arrivalTime}</span>
           </div>
 
           <div>
@@ -1483,7 +1484,7 @@ export const AgreementModals: React.FC<AgreementModalsProps> = ({
                 protection_period: `${newDevAgreementForm.protection_period} Protection Active`,
                 signed_status: 'EXECUTED_SIGNED',
                 signature_hash: `CORPORATE-DEV-STAMP-#${Math.floor(100000 + Math.random() * 900000)}`,
-                signed_at: new Date().toLocaleString()
+                signed_at: formatDateTimeDDMMYYYY(new Date())
               };
 
               const updatedAgreements = [newAgreement, ...(agreements || [])];
@@ -1605,7 +1606,7 @@ export const AgreementModals: React.FC<AgreementModalsProps> = ({
           return rawAgreementCode;
         })();
         const salesExec = selectedAgreement.sales_executive || selectedAgreement.assigned_employee_name || 'Avishek Das (Super Admin)';
-        const dateVal = selectedAgreement.signed_at || selectedAgreement.created_at || new Date().toLocaleString();
+        const dateVal = selectedAgreement.signed_at || selectedAgreement.created_at || formatDateTimeDDMMYYYY(new Date());
         const sigHash = selectedAgreement.signature_hash || `SHA256:verified_otp_${Math.floor(100000 + Math.random() * 900000)}`;
 
         const topBadge = isDev ? 'OFFICIAL DEVELOPER CHANNEL PARTNER MOU' : 'OFFICIAL BROKER INTRODUCTION RECORD';

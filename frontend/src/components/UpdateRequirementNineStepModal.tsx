@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { X, Save, Edit } from 'lucide-react';
 import { LocationAutocompleteInput } from './LocationAutocompleteInput';
+import { DateInputDDMMYYYY } from './DateInputDDMMYYYY';
 import { geocodeAddress } from '../utils/googleMapsLoader';
 
 export const PROPERTY_CATEGORY_OPTIONS = [
@@ -241,7 +242,13 @@ export const UpdateRequirementNineStepModal: React.FC<UpdateRequirementNineStepM
       call_disposition: pick(cust.call_disposition, lead.call_disposition, lead.lead_status) || 'CONNECTED_INTERESTED',
       name: pick(cust.name, cust.full_name, lead.customer_name, lead.name, req.customerName, csSnap.customerName, info.custName) || 'Customer',
       mobile: pick(cust.mobile, cust.phone, lead.mobile, req.mobile, csSnap.mobile, info.mobile, info.custMobile) || '',
-      secondary_phone: pick(cust.secondary_phone, cust.alternate_mobile, lead.secondary_phone, lead.alternate_mobile) || '',
+      secondary_phone: pick(
+        cust.secondary_phone, cust.alternate_mobile,
+        lead.secondary_phone, lead.alternate_mobile,
+        req.secondary_phone, req.alternate_mobile,
+        csSnap.secondary_phone, csSnap.alternate_mobile,
+        info.secondary_phone, info.alternate_mobile
+      ) || '',
       whatsapp: pick(cust.whatsapp, lead.whatsapp, req.whatsapp, cust.mobile, info.mobile) || '',
       email: pick(cust.email, lead.email, req.email, csSnap.email) || '',
       language: pick(cust.language, lead.language, req.language) || 'Bengali',
@@ -293,10 +300,16 @@ export const UpdateRequirementNineStepModal: React.FC<UpdateRequirementNineStepM
   }, [customerInfo, customers, leadsList, matchingRequestsQueue, individualCostSheets, salesExecOptions]);
 
   const [er, setEr] = useState<any>(initialRecord);
+  const lastCustomerKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    setEr(initialRecord);
-  }, [initialRecord]);
+    const info = customerInfo || {};
+    const nextKey = `${info.custCode || info.customerNumber || info.customerId || ''}|${info.mobile || info.custMobile || ''}|${info.visitId || ''}|${info.costSheetId || ''}|${info.matchId || ''}`;
+    if (lastCustomerKeyRef.current !== nextKey) {
+      lastCustomerKeyRef.current = nextKey;
+      setEr(initialRecord);
+    }
+  }, [customerInfo, initialRecord]);
 
   const cardBg = isLight ? '#f8fafc' : '#0f172a';
   const cardBorder = isLight ? '1px solid #cbd5e1' : '1px solid #334155';
@@ -558,6 +571,8 @@ export const UpdateRequirementNineStepModal: React.FC<UpdateRequirementNineStepM
       customerName: updatedCustFields.name,
       customerNumber: updatedCustFields.customer_number,
       mobile: updatedCustFields.mobile,
+      secondary_phone: updatedCustFields.secondary_phone,
+      alternate_mobile: updatedCustFields.secondary_phone,
       email: updatedCustFields.email,
       source: updatedCustFields.lead_source,
       investment_purpose: updatedCustFields.investment_purpose,
@@ -662,10 +677,14 @@ export const UpdateRequirementNineStepModal: React.FC<UpdateRequirementNineStepM
           ...cs,
           customerName: updatedCustFields.name,
           mobile: updatedCustFields.mobile,
+          secondary_phone: updatedCustFields.secondary_phone,
+          alternate_mobile: updatedCustFields.secondary_phone,
           customerSnapshot: {
             ...cs.customerSnapshot,
             customerName: updatedCustFields.name,
             mobile: updatedCustFields.mobile,
+            secondary_phone: updatedCustFields.secondary_phone,
+            alternate_mobile: updatedCustFields.secondary_phone,
             email: updatedCustFields.email,
             address: updatedCustFields.locality,
             budget: updatedCustFields.budget,
@@ -685,6 +704,8 @@ export const UpdateRequirementNineStepModal: React.FC<UpdateRequirementNineStepM
             customerName: updatedCustFields.name,
             mobile: updatedCustFields.mobile,
             custMobile: updatedCustFields.mobile,
+            secondary_phone: updatedCustFields.secondary_phone,
+            alternate_mobile: updatedCustFields.secondary_phone,
             assignedExecutive: updatedCustFields.assigned_employee_name
           };
         }
@@ -972,10 +993,9 @@ export const UpdateRequirementNineStepModal: React.FC<UpdateRequirementNineStepM
                 </div>
                 <div>
                   <label style={labelStyle}>Next Follow-Up Date</label>
-                  <input
-                    type="date"
+                  <DateInputDDMMYYYY
                     value={er.followup_date || ''}
-                    onChange={e => setEr({ ...er, followup_date: e.target.value })}
+                    onChange={val => setEr({ ...er, followup_date: val })}
                     style={inputStyle}
                   />
                 </div>

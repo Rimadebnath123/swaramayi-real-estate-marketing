@@ -4,6 +4,8 @@ import { getCustomerUsedPropertyCodes } from './MatchingManagementView';
 import { LocationAutocompleteInput } from './LocationAutocompleteInput';
 import { geocodeAddress, getGoogleMapsApiKey, loadGoogleMapsApi, computeMultiStopRoadRoute } from '../utils/googleMapsLoader';
 import { previewNextCode, reserveNextCodeFromBackend } from '../utils/sequenceService';
+import { DateInputDDMMYYYY } from './DateInputDDMMYYYY';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, parseFlexibleDate } from '../utils/dateFormat';
 
 interface VisitManagementViewProps {
   currentRole?: string;
@@ -32,6 +34,7 @@ interface VisitManagementViewProps {
   setShowIndividualStopModal: (val: any) => void;
   scheduledVisits: any[];
   properties: any[];
+  developers?: any[];
   projectVisitAgreements: any[];
   handleMarkVisitDoneAndNotifyDeveloper: (v: any, stopItem?: any, stopIndex?: number) => void;
   setShowPvaDocumentModal: (val: any) => void;
@@ -84,6 +87,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
   setActiveVisitSubTab,
   visitPlans = [],
   properties = [],
+  developers = [],
   setProperties,
   matchesSearchQuery,
   searchQuery,
@@ -900,10 +904,49 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     });
   }, [localFollowupList]);
 
+  const isVisitDoneRecord = React.useCallback((v: any) => {
+    if (!v) return false;
+    const st = String(v.status || '').toUpperCase().trim();
+    const vst = String(v.visit_status || '').toUpperCase().trim();
+    if (
+      st === 'RETURNED_TO_COST_SHEET' || st === 'SHIFTED_TO_MATCHING' || st === 'CANCELLED' || st === 'BOOKED' ||
+      vst === 'RETURNED_TO_COST_SHEET' || vst === 'SHIFTED_TO_MATCHING' || vst === 'CANCELLED' || vst === 'BOOKED' ||
+      v.bookingStatus === 'BOOKED'
+    ) {
+      return false;
+    }
+    return Boolean(
+      v.sent_to_visit_done === true ||
+      st === 'SENT_TO_VISIT_DONE' ||
+      vst === 'SENT_TO_VISIT_DONE'
+    );
+  }, []);
+
+  const isCustomerInVisitDone = React.useCallback((v: any) => {
+    if (!v) return false;
+    if (isVisitDoneRecord(v)) return true;
+
+    const vCustNo = String(v.customerNumber || v.customerId || '').trim().toLowerCase();
+    const vMob = String(v.mobile || v.customerMobile || '').replace(/\D/g, '').slice(-10);
+
+    const matchesDoneCustomer = (rec: any) => {
+      if (!rec || isVisitRecycled(rec) || isVisitActivelyInFollowup(rec)) return false;
+      if (!isVisitDoneRecord(rec)) return false;
+      const rCustNo = String(rec.customerNumber || rec.customerId || '').trim().toLowerCase();
+      const rMob = String(rec.mobile || rec.customerMobile || '').replace(/\D/g, '').slice(-10);
+      if (vCustNo && rCustNo && vCustNo === rCustNo) return true;
+      if (vMob.length >= 7 && rMob.length >= 7 && vMob === rMob) return true;
+      return false;
+    };
+
+    return (scheduledVisits || []).some(matchesDoneCustomer) || (visitPlans || []).some(matchesDoneCustomer);
+  }, [isVisitDoneRecord, isVisitRecycled, isVisitActivelyInFollowup, scheduledVisits, visitPlans]);
+
   const isVisitExcludedFromActiveQueue = React.useCallback((v: any) => {
     if (!v || isVisitRecycled(v)) return true;
     if (String(v.visitScheduleId || v.visitId || v.id || '').trim() === 'N/A (Cost Sheet)') return true;
     if (isVisitActivelyInFollowup(v)) return true;
+    if (isCustomerInVisitDone(v)) return true;
     if (v.status === 'SHIFTED_TO_MATCHING' || v.status === 'RETURNED_TO_COST_SHEET' || v.status === 'CANCELLED') return true;
 
     // STRICT 1-PLACE PIPELINE CHECK: Exclude visits that have already graduated to Booking
@@ -959,7 +1002,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     if (isCostSheetActiveInSharing) return true;
 
     return false;
-  }, [isVisitRecycled, isVisitActivelyInFollowup, bookings, matchingRequestsQueue, individualCostSheets]);
+  }, [isVisitRecycled, isVisitActivelyInFollowup, isCustomerInVisitDone, bookings, matchingRequestsQueue, individualCostSheets]);
 
   const resolveStopPropertyDetails = (stopLike: any, fallbackCtx?: any) => {
     const rawCode = String(stopLike?.propertyCode || fallbackCtx?.propertyCode || fallbackCtx?.propCode || '').trim();
@@ -1576,6 +1619,263 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     return list;
   }, [visitPlans, scheduledVisits, isVisitExcludedFromActiveQueue]);
 
+  const completedVisitDoneList = React.useMemo(() => {
+    const seenKeys = new Set<string>();
+    const results: any[] = [];
+
+    const isDoneEligible = (v: any) => {
+      if (!v || isVisitRecycled(v) || isVisitActivelyInFollowup(v)) return false;
+      if (String(v.visitScheduleId || v.visitId || v.id || '').trim() === 'N/A (Cost Sheet)') return false;
+      if (v.status === 'SHIFTED_TO_MATCHING' || v.status === 'RETURNED_TO_COST_SHEET' || v.status === 'CANCELLED') return false;
+      if (v.bookingStatus === 'BOOKED' || v.status === 'BOOKED' || v.visit_status === 'BOOKED') return false;
+      return isVisitDoneRecord(v);
+    };
+
+    [...(scheduledVisits || []), ...(visitPlans || [])].forEach((raw: any) => {
+      if (!isDoneEligible(raw)) return;
+      const vId = String(raw.visitId || raw.visitScheduleId || raw.visitPlanId || raw.id || '').trim();
+      const custNo = String(raw.customerNumber || raw.customerId || '').trim().toLowerCase();
+      const mob = String(raw.mobile || raw.customerMobile || '').replace(/\D/g, '').slice(-10);
+      const dedupeKey = vId ? `id:${vId.toLowerCase()}` : (custNo ? `cust:${custNo}` : (mob ? `mob:${mob}` : ''));
+      if (dedupeKey && seenKeys.has(dedupeKey)) return;
+      if (dedupeKey) seenKeys.add(dedupeKey);
+
+      const matchedPlan = (visitPlans || []).find((p: any) =>
+        (vId && (p.visitPlanId === vId || p.visitScheduleId === vId)) ||
+        (custNo && String(p.customerNumber || '').trim().toLowerCase() === custNo && p.visitDate === raw.visitDate)
+      );
+      const rawStops = Array.isArray(raw.stops) && raw.stops.length > 0 ? raw.stops : (matchedPlan?.stops || []);
+
+      results.push({
+        ...raw,
+        visitId: vId || raw.visitId,
+        stops: rawStops
+      });
+    });
+
+    return results;
+  }, [scheduledVisits, visitPlans, isVisitRecycled, isVisitActivelyInFollowup, isVisitDoneRecord]);
+
+  const matchesCustomerOrVisit = (rec: any, target: any) => {
+    if (!rec || !target) return false;
+    const tIds = [target.visitId, target.visitScheduleId, target.visitPlanId, target.id]
+      .filter(Boolean)
+      .map((x: any) => String(x).trim().toLowerCase());
+    const rIds = [rec.visitId, rec.visitScheduleId, rec.visitPlanId, rec.id]
+      .filter(Boolean)
+      .map((x: any) => String(x).trim().toLowerCase());
+    if (tIds.some((id: string) => rIds.includes(id))) return true;
+
+    const tCust = String(target.customerNumber || target.customerId || '').trim().toLowerCase();
+    const rCust = String(rec.customerNumber || rec.customerId || '').trim().toLowerCase();
+    if (tCust && rCust && tCust === rCust) return true;
+
+    const tMob = String(target.mobile || target.customerMobile || '').replace(/\D/g, '').slice(-10);
+    const rMob = String(rec.mobile || rec.customerMobile || '').replace(/\D/g, '').slice(-10);
+    if (tMob.length >= 7 && rMob.length >= 7 && tMob === rMob) return true;
+
+    return false;
+  };
+
+  const handleSendVisitToDone = (v: any) => {
+    const custName = v.customerName || 'Customer';
+    if (!window.confirm(`✅ Mark "${custName}" as Visit Done and move to Visit Done tab?`)) return;
+
+    const nowIso = new Date().toISOString();
+    const nextVisits = (scheduledVisits || []).map((sv: any) => {
+      if (!matchesCustomerOrVisit(sv, v)) return sv;
+      return {
+        ...sv,
+        sent_to_visit_done: true,
+        status: 'SENT_TO_VISIT_DONE',
+        visit_status: 'SENT_TO_VISIT_DONE',
+        visitDoneAt: nowIso
+      };
+    });
+    if (setScheduledVisits) setScheduledVisits(nextVisits);
+
+    if (setVisitPlans) {
+      setVisitPlans(prev => (prev || []).map((vp: any) => {
+        if (!matchesCustomerOrVisit(vp, v)) return vp;
+        return {
+          ...vp,
+          sent_to_visit_done: true,
+          status: 'SENT_TO_VISIT_DONE',
+          visit_status: 'SENT_TO_VISIT_DONE',
+          visitDoneAt: nowIso
+        };
+      }));
+    }
+
+    if (syncAllToMongoDB) {
+      syncAllToMongoDB({ site_visits: nextVisits });
+    }
+    alert(`✅ "${custName}" moved to Visit Done!`);
+  };
+
+  const handleRestoreVisitFromDone = (v: any) => {
+    const custName = v.customerName || 'Customer';
+    if (!window.confirm(`📅 Move "${custName}" back to Single Site Visit Scheduler?`)) return;
+
+    const nextVisits = (scheduledVisits || []).map((sv: any) => {
+      if (!matchesCustomerOrVisit(sv, v)) return sv;
+      return {
+        ...sv,
+        sent_to_visit_done: false,
+        status: sv.status === 'SENT_TO_VISIT_DONE' ? 'ASSIGNED' : sv.status,
+        visit_status: sv.visit_status === 'SENT_TO_VISIT_DONE' ? 'ASSIGNED' : sv.visit_status
+      };
+    });
+    if (setScheduledVisits) setScheduledVisits(nextVisits);
+
+    if (setVisitPlans) {
+      setVisitPlans(prev => (prev || []).map((vp: any) => {
+        if (!matchesCustomerOrVisit(vp, v)) return vp;
+        return {
+          ...vp,
+          sent_to_visit_done: false,
+          status: vp.status === 'SENT_TO_VISIT_DONE' ? 'ASSIGNED' : vp.status,
+          visit_status: vp.visit_status === 'SENT_TO_VISIT_DONE' ? 'ASSIGNED' : vp.visit_status
+        };
+      }));
+    }
+
+    if (syncAllToMongoDB) {
+      syncAllToMongoDB({ site_visits: nextVisits });
+    }
+    setActiveVisitSubTab('visit_scheduler');
+    alert(`📅 "${custName}" restored to Single Site Visit Scheduler!`);
+  };
+
+  const handleSendSalesPersonWhatsApp = (v: any, stopsList: any[]) => {
+    const execNameRaw = String(v.assignedExecutive || v.salesPersonName || v.sales_executive || '').trim();
+    const execNameClean = execNameRaw.replace(/\s*\([^)]*\)\s*/g, '').trim().toLowerCase();
+
+    const matchedUser = (users || []).find((u: any) => {
+      const full = String(u.full_name || u.name || '').trim().toLowerCase();
+      const uname = String(u.username || '').replace(/\s*\([^)]*\)\s*/g, '').trim().toLowerCase();
+      const uid = String(u.id || '').trim().toLowerCase();
+      return Boolean(
+        (execNameClean && full && (full === execNameClean || full.includes(execNameClean) || execNameClean.includes(full))) ||
+        (execNameClean && uname && (uname === execNameClean || uname.includes(execNameClean))) ||
+        (execNameRaw && uid && uid === execNameRaw.toLowerCase())
+      );
+    });
+
+    const matchedExec = (dynamicSalesExecutives || []).find((ex: any) => {
+      const exName = String(typeof ex === 'string' ? ex : (ex?.full_name || ex?.name || ex?.username || '')).replace(/\s*\([^)]*\)\s*/g, '').trim().toLowerCase();
+      return Boolean(execNameClean && exName && (exName === execNameClean || exName.includes(execNameClean) || execNameClean.includes(exName)));
+    });
+
+    const rawSalesPhone =
+      matchedUser?.personal_mobile ||
+      matchedUser?.personal_phone ||
+      matchedUser?.mobile ||
+      matchedUser?.phone ||
+      matchedUser?.whatsapp ||
+      matchedUser?.contact ||
+      (typeof matchedExec === 'object' ? (matchedExec?.personal_mobile || matchedExec?.mobile || matchedExec?.phone) : '') ||
+      v.salesPersonMobile ||
+      v.execMobile ||
+      '';
+
+    const salesDigits = String(rawSalesPhone).replace(/\D/g, '');
+    const waSalesPhone = salesDigits.length === 10
+      ? `91${salesDigits}`
+      : (salesDigits.length === 11 && salesDigits.startsWith('0') ? `91${salesDigits.slice(1)}` : salesDigits);
+
+    if (!waSalesPhone || waSalesPhone.length < 10) {
+      alert(`⚠️ Personal phone number not found in profile for "${execNameRaw || 'Assigned Sales Person'}".\n\nPlease update their phone number in Profile / Role & Management first.`);
+      return;
+    }
+
+    const custName = v.customerName || v.name || 'Customer';
+    const custPhone = v.mobile || v.customerMobile || v.phone || 'N/A';
+    const visitIdStr = v.visitId || v.visitScheduleId || v.visitPlanId || v.id || 'SRM-VS';
+
+    const activeStops = (Array.isArray(stopsList) && stopsList.length > 0)
+      ? stopsList
+      : [{
+          propertyCode: v.propertyCode || v.propCode || '',
+          propertyId: v.propertyId || '',
+          propertyTitle: v.propertyTitle || 'Property Site',
+          developer: v.developer || v.developerName || '',
+          developer_mobile: v.developer_mobile || v.developer_phone || v.developerMobile || '',
+          latitude: v.latitude || '',
+          longitude: v.longitude || ''
+        }];
+
+    const stopDetailsText = activeStops.map((st: any, idx: number) => {
+      const pCode = String(st?.propertyCode || v.propertyCode || '').trim();
+      const pId = String(st?.propertyId || v.propertyId || '').trim();
+      const pTitleRaw = String(st?.propertyTitle || v.propertyTitle || 'Property Site').split(/\s*\(\+/)[0].trim();
+
+      const matchedProp = (properties || []).find((p: any) =>
+        (pCode && (p.property_code === pCode || p.id === pCode)) ||
+        (pId && p.id === pId) ||
+        (pTitleRaw && p.title && p.title.toLowerCase().includes(pTitleRaw.toLowerCase()))
+      ) || null;
+
+      const devName =
+        st?.developer ||
+        st?.developerName ||
+        matchedProp?.developerName ||
+        matchedProp?.developer ||
+        matchedProp?.developer_name ||
+        v.developer ||
+        v.developerName ||
+        'Developer Partner';
+
+      const matchedDev = (developers || []).find((d: any) =>
+        (matchedProp?.developer_id && d.id && d.id === matchedProp.developer_id) ||
+        (devName && d.name && String(d.name).trim().toLowerCase() === String(devName).trim().toLowerCase()) ||
+        (devName && d.developer_name && String(d.developer_name).trim().toLowerCase() === String(devName).trim().toLowerCase())
+      ) || null;
+
+      const devPhone =
+        st?.developer_mobile ||
+        st?.developer_contact ||
+        st?.developerMobile ||
+        st?.developer_whatsapp ||
+        st?.developer_phone ||
+        matchedProp?.developer_mobile ||
+        matchedProp?.developer_contact ||
+        matchedProp?.developer_phone ||
+        matchedProp?.developerMobile ||
+        matchedProp?.developer_whatsapp ||
+        matchedProp?.developerPhone ||
+        matchedDev?.mobile ||
+        matchedDev?.phone ||
+        matchedDev?.whatsapp ||
+        matchedDev?.contact ||
+        matchedDev?.developer_mobile ||
+        matchedDev?.developer_phone ||
+        v.developer_mobile ||
+        v.developer_contact ||
+        v.developer_phone ||
+        'N/A';
+
+      const lat = st?.latitude || matchedProp?.latitude || matchedProp?.lat || v.latitude || 'N/A';
+      const lng = st?.longitude || matchedProp?.longitude || matchedProp?.lng || v.longitude || 'N/A';
+      const stopPrefix = activeStops.length > 1 ? `*Stop 0${idx + 1}:* ` : '';
+
+      return `${stopPrefix}🏢 *Project Name*: ${pTitleRaw}\n` +
+        `🏗️ *Developer Name*: ${devName}\n` +
+        `📞 *Developer Ph No*: ${devPhone}\n` +
+        `📍 *Project Coordinates (Lat, Long)*: ${lat}, ${lng}`;
+    }).join('\n\n');
+
+    const msg =
+      `🏢 *SWARAMAYI REAL ESTATE — SITE VISIT DISPATCH*\n\n` +
+      `🆔 *Visit ID*: ${visitIdStr}\n` +
+      `👤 *Customer Name*: ${custName}\n` +
+      `📱 *Customer Ph No*: ${custPhone}\n` +
+      `🗓️ *Visit Date & Time*: ${formatDateDDMMYYYY(v.visitDate, v.visitDate || '')} at ${v.visitTime || v.startTime || '10:00 AM'}\n\n` +
+      `${stopDetailsText}`;
+
+    window.open(`https://api.whatsapp.com/send?phone=${waSalesPhone}&text=${encodeURIComponent(msg)}`, '_blank');
+  };
+
   const getPvaMatch = (v: any) => {
     const cleanMob = (v?.mobile || '').replace(/\D/g, '').slice(-10);
     const cleanCustNo = (v?.customerNumber || '').toLowerCase().trim();
@@ -1744,6 +2044,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
         {[
           { id: 'visit_route_planner', label: `🗺️ Multi-Property Route Planner (${effectiveVisitPlans.length})`, accent: '#38bdf8', borderAccent: '#0284c7' },
           { id: 'visit_scheduler', label: `📅 Single Site Visit Scheduler (${unifiedVisits.length})` },
+          { id: 'visit_done', label: `✅ Visit Done (${completedVisitDoneList.length})`, accent: '#22c55e', borderAccent: '#16a34a' },
           { id: 'visit_otp_checkin', label: `🔐 OTP Verification & Check-In (${otpCheckinBadgeCount})` },
           { id: 'visit_feedback', label: `⭐ Structured 5-Star Feedback (${(visitFeedbacks || []).length})` },
           { id: 'advisor_ratings', label: `⭐ Advisor Ratings & Links (${(allRatingLogs || []).length})`, accent: '#f59e0b', borderAccent: '#f59e0b' },
@@ -1928,7 +2229,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
                           {/* 3. DATE & TIME */}
                           <td style={{ padding: '12px', color: '#cbd5e1' }}>
-                            <span style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800' }}>📅 {plan.visitDate}</span>
+                            <span style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800' }}>📅 {formatDateDDMMYYYY(plan.visitDate, plan.visitDate || '')}</span>
                             <br /><span style={{ color: '#fbbf24', fontWeight: '800' }}>⏰ {plan.startTime}</span>
                           </td>
 
@@ -2181,7 +2482,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                       const pId = plan.visitPlanId || plan.visitScheduleId;
                       return (
                         <option key={pId} value={pId}>
-                          {pId} — {plan.customerName} ({(plan.stops || []).length} Stops) [{plan.visitDate}]
+                          {pId} — {plan.customerName} ({(plan.stops || []).length} Stops) [{formatDateDDMMYYYY(plan.visitDate, plan.visitDate || '')}]
                         </option>
                       );
                     })}
@@ -2500,7 +2801,26 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
     {/* SUB-TAB 2: VISIT SCHEDULER */}
     {activeVisitSubTab === 'visit_scheduler' && (() => {
-      const filteredVisits = unifiedVisits.filter(v => matchesSearchQuery(v, searchQuery));
+      const parseTimeMinutes = (t?: string): number => {
+        if (!t) return 0;
+        const m = String(t).trim().match(/(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i);
+        if (!m) return 0;
+        let hrs = Number(m[1]);
+        const mins = Number(m[2]);
+        const ampm = m[3]?.toUpperCase();
+        if (ampm === 'PM' && hrs < 12) hrs += 12;
+        if (ampm === 'AM' && hrs === 12) hrs = 0;
+        return hrs * 60 + mins;
+      };
+
+      const filteredVisits = unifiedVisits
+        .filter(v => matchesSearchQuery(v, searchQuery))
+        .sort((a: any, b: any) => {
+          const da = parseFlexibleDate(a.visitDate)?.getTime() ?? 0;
+          const db = parseFlexibleDate(b.visitDate)?.getTime() ?? 0;
+          if (db !== da) return db - da;
+          return parseTimeMinutes(b.visitTime || b.startTime) - parseTimeMinutes(a.visitTime || a.startTime);
+        });
 
       return (
         <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -2799,7 +3119,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                         })()}
                       </td>
                       <td style={{ padding: '10px', color: '#cbd5e1' }}>
-                        <span style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800' }}>📅 {v.visitDate}</span>
+                        <span style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800' }}>📅 {formatDateDDMMYYYY(v.visitDate, v.visitDate || '')}</span>
                         <br /><span style={{ color: '#fbbf24', fontWeight: '800' }}>⏰ {v.visitTime}</span>
                         {(v.rescheduledCount > 0 || v.status === 'RESCHEDULED') && (
                           <div style={{ marginTop: '4px' }}>
@@ -3219,6 +3539,20 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           >
                             📌 Send to Followup
                           </button>
+                          <button
+                            onClick={() => handleSendVisitToDone(v)}
+                            style={{ background: 'linear-gradient(135deg, #22c55e 0%, #15803d 100%)', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '3px', whiteSpace: 'nowrap' }}
+                            title="Move customer to Visit Done tab (even if 1 of multiple stops is completed)"
+                          >
+                            ✅ Send to Visit Done
+                          </button>
+                          <button
+                            onClick={() => handleSendSalesPersonWhatsApp(v, stopsList)}
+                            style={{ background: 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)', color: '#ffffff', border: '1px solid #4ade80', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '900', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '3px', whiteSpace: 'nowrap' }}
+                            title="Send visit details via WhatsApp to Sales Person's personal phone number"
+                          >
+                            📲 Send Sales Person (WhatsApp)
+                          </button>
                           <button 
                             onClick={() => {
                               if (stopsList && stopsList.length > 1) {
@@ -3344,6 +3678,150 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
         )}
       </div>
     );
+    })()}
+
+    {/* SUB-TAB 2B: VISIT DONE REGISTER */}
+    {activeVisitSubTab === 'visit_done' && (() => {
+      const filteredDoneVisits = completedVisitDoneList
+        .filter((v: any) => matchesSearchQuery(v, searchQuery))
+        .sort((a: any, b: any) => {
+          const da = parseFlexibleDate(a.visitDate)?.getTime() ?? 0;
+          const db = parseFlexibleDate(b.visitDate)?.getTime() ?? 0;
+          return db - da;
+        });
+
+      return (
+        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <div>
+              <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>✅ Visit Done Register ({filteredDoneVisits.length} Customers)</h3>
+              <p style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', margin: '4px 0 0 0' }}>
+                Customers who completed their site visit (including 1+ stop of a multi-stop visit). Use "Back to Single Site Visit" to return them to the scheduler.
+              </p>
+            </div>
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                style={{ background: 'rgba(239, 68, 68, 0.14)', color: '#ef4444', border: '1px solid #ef4444', padding: '4px 10px', borderRadius: '20px', fontSize: '0.74rem', fontWeight: '800', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+              >
+                <X size={12} /> Clear Filter: "{searchQuery}"
+              </button>
+            )}
+          </div>
+
+          {filteredDoneVisits.length === 0 ? (
+            <div style={{ padding: '36px 20px', textAlign: 'center', background: isLight ? '#f8fafc' : '#0f172a', borderRadius: '12px', border: '1px dashed #22c55e' }}>
+              <h4 style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '900', fontSize: '1.05rem', margin: 0 }}>✅ No Completed Visits Yet</h4>
+              <p style={{ color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.82rem', marginTop: '6px' }}>
+                {searchQuery
+                  ? `No completed visit matches "${searchQuery}".`
+                  : 'Mark a stop done or click "✅ Send to Visit Done" in Single Site Visit Scheduler to move a customer here.'}
+              </p>
+            </div>
+          ) : (
+            <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
+                <thead>
+                  <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
+                    <th style={{ padding: '10px' }}>Visit ID & Cost Sheet</th>
+                    <th style={{ padding: '10px' }}>Customer & Contact</th>
+                    <th style={{ padding: '10px' }}>Visited Property / Stops</th>
+                    <th style={{ padding: '10px' }}>Visit Date & Time</th>
+                    <th style={{ padding: '10px' }}>Assigned Exec</th>
+                    <th style={{ padding: '10px' }}>Status</th>
+                    <th style={{ padding: '10px', textAlign: 'center' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredDoneVisits.map((v: any, idx: number) => {
+                    const stopsList = Array.isArray(v.stops) ? v.stops : [];
+                    const cleanPropTitle = String(v.propertyTitle || stopsList[0]?.propertyTitle || 'Property Site').split(/\s*\(\+/)[0].trim();
+
+                    return (
+                      <tr key={v.visitId || v.id || idx} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
+                        <td style={{ padding: '10px' }}>
+                          <strong style={{ color: '#22c55e', fontFamily: 'monospace', display: 'block' }}>{v.visitId || v.visitScheduleId || v.id || 'SRM-VS'}</strong>
+                          {v.costSheetId && (
+                            <span style={{ fontSize: '0.72rem', color: '#f59e0b', fontFamily: 'monospace' }}>{v.costSheetId}</span>
+                          )}
+                        </td>
+                        <td style={{ padding: '10px' }}>
+                          <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>{v.customerName || 'Customer'}</strong>
+                          <span style={{ fontSize: '0.74rem', color: '#38bdf8', fontFamily: 'monospace', display: 'block' }}>{v.customerNumber || 'N/A'}</span>
+                          <span style={{ fontSize: '0.74rem', color: '#22c55e', fontFamily: 'monospace' }}>{v.mobile || v.customerMobile || 'N/A'}</span>
+                        </td>
+                        <td style={{ padding: '10px' }}>
+                          {stopsList.length > 1 ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                              <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.8rem' }}>
+                                🏢 {stopsList.length} Stops Scheduled
+                              </strong>
+                              {stopsList.map((st: any, sIdx: number) => {
+                                const stDone = Boolean(st.visitDone || st.status === 'VISIT_COMPLETED' || st.status === 'VISIT_DONE');
+                                return (
+                                  <div key={sIdx} style={{ fontSize: '0.74rem', color: stDone ? '#16a34a' : (isLight ? '#475569' : '#94a3b8'), fontWeight: stDone ? '800' : '600' }}>
+                                    {stDone ? '✅' : '⏳'} Stop 0{sIdx + 1}: {String(st.propertyTitle || 'Property').split(/\s*\(\+/)[0].trim()}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div>
+                              <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>🏢 {cleanPropTitle}</strong>
+                              <span style={{ fontSize: '0.74rem', color: '#38bdf8', fontFamily: 'monospace' }}>{v.propertyCode || stopsList[0]?.propertyCode || ''}</span>
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ padding: '10px' }}>
+                          <div style={{ fontWeight: '700', color: isLight ? '#0f172a' : '#ffffff' }}>
+                            📅 {formatDateDDMMYYYY(v.visitDate, v.visitDate || 'N/A')}
+                          </div>
+                          <div style={{ fontSize: '0.74rem', color: isLight ? '#64748b' : '#94a3b8' }}>
+                            🕒 {v.visitTime || v.startTime || '10:00 AM'}
+                          </div>
+                        </td>
+                        <td style={{ padding: '10px', color: '#38bdf8', fontWeight: '700' }}>
+                          {v.assignedExecutive || 'Unassigned'}
+                        </td>
+                        <td style={{ padding: '10px' }}>
+                          <span style={{ background: 'rgba(34, 197, 94, 0.15)', color: '#22c55e', border: '1px solid #22c55e', padding: '3px 8px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: '900', whiteSpace: 'nowrap' }}>
+                            ✅ VISIT DONE
+                          </span>
+                        </td>
+                        <td style={{ padding: '10px', textAlign: 'center' }}>
+                          <div style={{ display: 'flex', gap: '6px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                            <button
+                              onClick={() => handleRestoreVisitFromDone(v)}
+                              style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: '1px solid #38bdf8', padding: '6px 10px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.74rem', whiteSpace: 'nowrap' }}
+                              title="Move customer back to Single Site Visit Scheduler"
+                            >
+                              📅 Back to Single Site Visit
+                            </button>
+                            <button
+                              onClick={() => {
+                                const confirmed = window.confirm(`↩️ Return ${v.customerName || 'customer'} to Cost Sheet Sharing?\n\nThis will remove the site visit from Visit Done and return the customer directly to Cost Sheet Sharing.`);
+                                if (!confirmed) return;
+                                if (handleReturnVisitToCostSheet) {
+                                  handleReturnVisitToCostSheet(v);
+                                }
+                              }}
+                              style={{ background: 'linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%)', color: '#ffffff', border: '1px solid #a78bfa', padding: '6px 10px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.74rem', whiteSpace: 'nowrap' }}
+                              title="Return customer directly from Visit Done to Cost Sheet Sharing"
+                            >
+                              ↩️ Return to Cost Sheet
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      );
     })()}
 
     {/* SUB-TAB 3: OTP & GEOFENCE CHECK-IN CONTROL CENTER */}
@@ -3537,7 +4015,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                       <tr key={idx} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
                         <td style={{ padding: '12px' }}>
                           <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900' }}>{v.visitId}</span>
-                          <br /><span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>📅 {v.visitDate} at {v.visitTime}</span>
+                          <br /><span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>📅 {formatDateDDMMYYYY(v.visitDate, v.visitDate || '')} at {v.visitTime}</span>
                         </td>
                         <td style={{ padding: '12px', maxWidth: '280px' }}>
                           <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.9rem' }}>{v.customerName}</strong>
@@ -4470,7 +4948,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           <td style={{ padding: '12px' }}>
                             <strong style={{ color: '#ef4444', fontFamily: 'monospace', display: 'block' }}>{item.id}</strong>
                             <span style={{ fontSize: '0.74rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                              📅 {item.followupDate} at {item.followupTime}
+                              📅 {formatDateDDMMYYYY(item.followupDate, item.followupDate || '')} at {item.followupTime}
                             </span>
                           </td>
 
@@ -4791,11 +5269,10 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
                   <div>
                     <label style={{ fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8', display: 'block', marginBottom: '4px' }}>Follow-up Date</label>
-                    <input
-                      type="date"
+                    <DateInputDDMMYYYY
                       value={newFollowupForm.followupDate}
-                      onChange={(e) => setNewFollowupForm({ ...newFollowupForm, followupDate: e.target.value })}
-                      style={{ width: '100%', background: isLight ? '#ffffff' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '8px', fontSize: '0.85rem' }}
+                      onChange={(val) => setNewFollowupForm({ ...newFollowupForm, followupDate: val })}
+                      style={{ width: '100%', background: isLight ? '#ffffff' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 28px 8px 12px', borderRadius: '8px', fontSize: '0.85rem' }}
                     />
                   </div>
 
@@ -5115,7 +5592,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
                 const newInvitePayload = {
                   id: nextInviteId,
-                  date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+                  date: formatDateDDMMYYYY(new Date()),
                   customerName: targetCustomer,
                   customerMobile: targetMobile,
                   advisorName: effectiveAdvisor,
@@ -5184,11 +5661,10 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
               <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '10px' }}>
                 <div>
                   <label style={{ fontSize: '0.75rem', fontWeight: '800', color: isLight ? '#475569' : '#cbd5e1', display: 'block', marginBottom: '4px' }}>New Visit Date</label>
-                  <input 
-                    type="date"
+                  <DateInputDDMMYYYY 
                     value={rescheduleForm.visitDate}
-                    onChange={e => setRescheduleForm(prev => ({ ...prev, visitDate: e.target.value }))}
-                    style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700' }}
+                    onChange={val => setRescheduleForm(prev => ({ ...prev, visitDate: val }))}
+                    style={{ width: '100%', padding: '8px 28px 8px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700' }}
                   />
                 </div>
                 <div>
@@ -5211,13 +5687,33 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                     onChange={e => setRescheduleForm(prev => ({ ...prev, assignedExecutive: e.target.value }))}
                     style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.85rem', fontWeight: '700' }}
                   >
-                    {assignedAdvisors.length === 0 ? (
-                      <option value="Unassigned">Unassigned (0 Staff Advisors)</option>
-                    ) : (
-                      assignedAdvisors.map(adv => (
-                        <option key={adv.id} value={adv.name}>{adv.name}</option>
-                      ))
-                    )}
+                    {(() => {
+                      const execNames: string[] = [];
+                      const addExec = (rawName: any) => {
+                        const clean = String(rawName || '').replace(/\s*\([^)]*\)\s*/g, '').trim();
+                        if (!clean || clean.toLowerCase() === 'unassigned') return;
+                        if (!execNames.some(n => n.toLowerCase() === clean.toLowerCase())) {
+                          execNames.push(clean);
+                        }
+                      };
+                      (users || []).forEach((u: any) => {
+                        if (u && u.is_active !== false) {
+                          addExec(u.full_name || u.name || u.username);
+                        }
+                      });
+                      (dynamicSalesExecutives || []).forEach((ex: any) => {
+                        addExec(typeof ex === 'string' ? ex : (ex?.full_name || ex?.name || ex?.username));
+                      });
+                      assignedAdvisors.forEach(adv => addExec(adv.name));
+                      if (rescheduleForm.assignedExecutive) addExec(rescheduleForm.assignedExecutive);
+
+                      if (execNames.length === 0) {
+                        return <option value="Unassigned">Unassigned (0 Staff Advisors)</option>;
+                      }
+                      return execNames.map(name => (
+                        <option key={name} value={name}>{name}</option>
+                      ));
+                    })()}
                   </select>
                 </div>
 
@@ -5351,11 +5847,10 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
               <div>
                 <label style={{ fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8', display: 'block', marginBottom: '4px' }}>📅 Follow-up Date *</label>
-                <input
-                  type="date"
+                <DateInputDDMMYYYY
                   value={sendFollowupForm.followupDate}
-                  onChange={(e) => setSendFollowupForm({ ...sendFollowupForm, followupDate: e.target.value })}
-                  style={{ width: '100%', background: isLight ? '#ffffff' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '8px', fontSize: '0.88rem', fontWeight: '700' }}
+                  onChange={(val) => setSendFollowupForm({ ...sendFollowupForm, followupDate: val })}
+                  style={{ width: '100%', background: isLight ? '#ffffff' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 28px 8px 12px', borderRadius: '8px', fontSize: '0.88rem', fontWeight: '700' }}
                 />
               </div>
 
@@ -5744,11 +6239,10 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
             <div>
               <label style={{ fontSize: '0.76rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8', display: 'block', marginBottom: '4px' }}>📅 Follow-up Date</label>
-              <input
-                type="date"
+              <DateInputDDMMYYYY
                 value={editVisitFollowupForm.followupDate}
-                onChange={(e) => setEditVisitFollowupForm({ ...editVisitFollowupForm, followupDate: e.target.value })}
-                style={{ width: '100%', background: isLight ? '#ffffff' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '8px', fontSize: '0.85rem' }}
+                onChange={(val) => setEditVisitFollowupForm({ ...editVisitFollowupForm, followupDate: val })}
+                style={{ width: '100%', background: isLight ? '#ffffff' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 28px 8px 12px', borderRadius: '8px', fontSize: '0.85rem' }}
               />
             </div>
 
@@ -8193,7 +8687,7 @@ function ScheduleVisitModalContent({
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <div><span style={{ color: isLight ? '#64748b' : '#94a3b8' }}>Customer:</span> <strong style={{ color: isLight ? '#0f172a' : '#ffffff', display: 'block' }}>{createdSuccess.customerName} ({createdSuccess.customerNumber})</strong></div>
               <div><span style={{ color: isLight ? '#64748b' : '#94a3b8' }}>Sales Person:</span> <strong style={{ color: '#fbbf24', display: 'block' }}>{createdSuccess.assignedExecutive}</strong></div>
-              <div><span style={{ color: isLight ? '#64748b' : '#94a3b8' }}>Visit Date & Time:</span> <strong style={{ color: '#4ade80', display: 'block' }}>{createdSuccess.visitDate} at {createdSuccess.startTime}</strong></div>
+              <div><span style={{ color: isLight ? '#64748b' : '#94a3b8' }}>Visit Date & Time:</span> <strong style={{ color: '#4ade80', display: 'block' }}>{formatDateDDMMYYYY(createdSuccess.visitDate, createdSuccess.visitDate || '')} at {createdSuccess.startTime}</strong></div>
               <div><span style={{ color: isLight ? '#64748b' : '#94a3b8' }}>Status:</span> <strong style={{ color: '#22c55e', display: 'block' }}>{createdSuccess.status}</strong></div>
             </div>
 
@@ -8257,7 +8751,7 @@ function ScheduleVisitModalContent({
                 const msg = `📱 *SWARAMAYI CRM — NEW VISIT SCHEDULE DISPATCH*\n\n` +
                   `*Visit Schedule ID*: ${createdSuccess.visitScheduleId}\n` +
                   `*Customer*: ${createdSuccess.customerName} (${createdSuccess.mobile})\n` +
-                  `*Date*: ${createdSuccess.visitDate} at ${createdSuccess.startTime}\n` +
+                  `*Date*: ${formatDateDDMMYYYY(createdSuccess.visitDate, createdSuccess.visitDate || '')} at ${createdSuccess.startTime}\n` +
                   `*Properties*: ${(createdSuccess.stops || []).length} Stops Assigned\n\n` +
                   `Please open your Mobile Cockpit in Visit Management to view the sequential route.`;
                 window.open(`https://api.whatsapp.com/send?phone=919849000014&text=${encodeURIComponent(msg)}`, '_blank');
@@ -8443,11 +8937,10 @@ function ScheduleVisitModalContent({
 
           <div>
             <label style={{ fontSize: '0.75rem', color: '#fbbf24', fontWeight: '900', display: 'block', marginBottom: '4px' }}>3. Visit Schedule Date *</label>
-            <input 
-              type="date" 
+            <DateInputDDMMYYYY 
               value={visitDate} 
-              onChange={(e) => setVisitDate(e.target.value)} 
-              style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: '#fbbf24', fontWeight: '800', padding: '8px 10px', borderRadius: '6px', fontSize: '0.82rem' }} 
+              onChange={setVisitDate} 
+              style={{ width: '100%', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: '#fbbf24', fontWeight: '800', padding: '8px 28px 8px 10px', borderRadius: '6px', fontSize: '0.82rem' }} 
               required
             />
           </div>
@@ -8585,7 +9078,7 @@ function VisitDetailModalContent({
                 {plan?.status || 'IN_PROGRESS'}
               </span>
               <span style={{ background: isLight ? '#e0f2fe' : 'rgba(56, 189, 248, 0.15)', color: isLight ? '#0369a1' : '#38bdf8', padding: '4px 10px', borderRadius: '6px', fontSize: '0.78rem', fontWeight: '800', border: isLight ? '1px solid #7dd3fc' : 'none' }}>
-                🗓️ {plan?.visitDate} ({plan?.startTime})
+                🗓️ {formatDateDDMMYYYY(plan?.visitDate, plan?.visitDate || '')} ({plan?.startTime})
               </span>
             </div>
             <h2 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '8px' }}>
@@ -9322,7 +9815,7 @@ export const useVisitManagement = (deps: UseVisitManagementDeps) => {
     const visitId = visitItem.visitId || visitItem.visitPlanId || visitItem.visitScheduleId || visitItem.id || '';
     const costSheetId = visitItem.costSheetId || (visitItem.stops && visitItem.stops[0]?.costSheetId) || '';
 
-    const timestamp = new Date().toLocaleString('en-IN');
+    const timestamp = formatDateTimeDDMMYYYY(new Date());
 
     // 1. Remove visit from scheduledVisits
     const nextVisitsAfterReturn = (scheduledVisits || []).filter((sv: any) => {
@@ -9439,7 +9932,7 @@ export const useVisitManagement = (deps: UseVisitManagementDeps) => {
   };
 
   const handleOpenFeedbackModal = (visitItem?: any) => {
-    const nowStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    const nowStr = formatDateTimeDDMMYYYY(new Date());
     if (visitItem) {
       const propTitle = visitItem.propertyTitle || visitItem.propertySnapshot?.propertyTitle || (visitItem.properties && visitItem.properties[0]?.propertyTitle) || 'Property Site Visit';
       const propCode = visitItem.propertyCode || visitItem.propertySnapshot?.propertyCode || (visitItem.properties && visitItem.properties[0]?.propertyCode) || '';
@@ -9544,7 +10037,7 @@ export const useVisitManagement = (deps: UseVisitManagementDeps) => {
       prefArea: salesFeedbackForm.prefArea || salesFeedbackForm.locality || 'Barasat, Kolkata',
       property_type: salesFeedbackForm.property_type || 'Flat / Apartment',
       configuration: salesFeedbackForm.configuration || '2BHK / 3BHK',
-      createdAt: salesFeedbackForm.feedback_date || new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
+      createdAt: salesFeedbackForm.feedback_date ? formatDateDDMMYYYY(salesFeedbackForm.feedback_date, salesFeedbackForm.feedback_date) : formatDateTimeDDMMYYYY(new Date())
     };
 
     setVisitFeedbacks(prev => {

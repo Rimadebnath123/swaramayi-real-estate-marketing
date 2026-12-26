@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import mongoose from 'mongoose';
 import { dbStore, loadData, saveData, logAudit, generateID } from '../db/database.js';
 import { AuthRequest } from '../middleware/auth.js';
+import { invalidateCrmSyncCache } from './crm.controller.js';
 import {
   LeadModel,
   CustomerModel,
@@ -327,6 +328,7 @@ export async function createLead(req: AuthRequest, res: Response) {
 
   logAudit(req.user?.id || null, 'CREATE_LEAD', 'LEAD', `Created Lead ${leadNumber} for ${customer_name}`, req.ip);
   dbStore.save();
+  invalidateCrmSyncCache();
 
   return res.status(201).json({
     status: 'SUCCESS',
@@ -451,6 +453,7 @@ export async function logCallDisposition(req: AuthRequest, res: Response) {
 
   logAudit(req.user?.id || null, 'CALL_DISPOSITION_LOGGED', 'LEAD', `Logged call disposition ${disposition} for Lead ${lead.lead_number}`, req.ip);
   dbStore.save();
+  invalidateCrmSyncCache();
 
   return res.json({
     status: 'SUCCESS',
@@ -782,6 +785,7 @@ export async function bulkUploadLeads(req: AuthRequest, res: Response) {
   } catch (err) {
     console.warn('Bulk import MongoDB sync notice:', err);
   }
+  invalidateCrmSyncCache();
 
   return res.status(201).json({
     status: 'SUCCESS',

@@ -7,6 +7,7 @@ import {
 import { getCustomerUsedPropertyCodes } from './MatchingManagementView';
 import { LocationAutocompleteInput } from './LocationAutocompleteInput';
 import { reserveNextCodeFromBackend } from '../utils/sequenceService';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../utils/dateFormat';
 
 export const exportSourcingCSVData = (
   sourcingRequests: any[],
@@ -200,7 +201,7 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
         return {
           ...r,
           status: updateForm.status,
-          notes: updateForm.notes ? `${r.notes}\n[${new Date().toLocaleDateString('en-GB')}]: ${updateForm.notes}` : r.notes,
+          notes: updateForm.notes ? `${r.notes}\n[${formatDateDDMMYYYY(new Date())}]: ${updateForm.notes}` : r.notes,
           matched_property_code: updateForm.matched_property_code || r.matched_property_code,
           updated_at: new Date().toISOString()
         };
@@ -466,7 +467,7 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
                           <span style={{ background: 'rgba(239, 68, 68, 0.2)', color: '#ef4444', border: '1px solid #ef4444', padding: '2px 6px', borderRadius: '4px', fontWeight: '900', fontSize: '0.68rem' }}>🔥 HOT</span>
                         )}
                         <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                          📅 {new Date(req.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
+                          📅 {formatDateDDMMYYYY(req.created_at, 'N/A')}
                         </span>
                       </div>
                     </div>
@@ -634,7 +635,7 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
                           </span>
                           <br />
                           <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px', display: 'block' }}>
-                            📅 {new Date(req.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                            📅 {formatDateDDMMYYYY(req.created_at, 'N/A')}
                           </span>
                         </td>
 
@@ -1267,7 +1268,7 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
                   <div><span style={labelStyle}>Priority & Lead Quality Score:</span> <strong style={{ ...valStyle, color: '#fbbf24' }}>{priority} • Score: {qualityScore}/100</strong></div>
                   <div><span style={labelStyle}>Current Sourcing Stage:</span> <strong style={{ ...valStyle, color: '#ef4444' }}>⚡ {req.status}</strong></div>
                   <div><span style={labelStyle}>Matched Property Code:</span> <strong style={{ ...valStyle, color: '#38bdf8', fontFamily: 'monospace' }}>{req.matched_property_code || 'None yet (Sourcing active)'}</strong></div>
-                  <div><span style={labelStyle}>Sourcing Created Date:</span> <strong style={valStyle}>📅 {new Date(req.created_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</strong></div>
+                  <div><span style={labelStyle}>Sourcing Created Date:</span> <strong style={valStyle}>📅 {formatDateTimeDDMMYYYY(req.created_at, 'N/A')}</strong></div>
                   <div><span style={labelStyle}>Executive Notes:</span> <strong style={valStyle}>{leadNotes}</strong></div>
                 </div>
               </div>

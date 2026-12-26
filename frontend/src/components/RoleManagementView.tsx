@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../utils/dateFormat';
 import {
   ShieldAlert, UserPlus, Building2, Users, CheckCircle2, ShieldCheck, Edit3, Trash2, Search,
   Lock, Shield, XCircle, RotateCw, Check, Briefcase, UserCheck, Activity, FileText, AlertTriangle,
@@ -1036,7 +1037,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = React.memo(
           const rawList = userLogs.length > 0 ? userLogs : json.data;
           const mapped = rawList.map((l: any, idx: number) => ({
             id: l.id || `AUD-${String(idx + 1).padStart(3, '0')}`,
-            timestamp: l.timestamp ? new Date(l.timestamp).toLocaleString() : 'Just Now',
+            timestamp: l.timestamp ? formatDateTimeDDMMYYYY(l.timestamp, String(l.timestamp)) : 'Just Now',
             action: l.action || 'SECURITY_AUDIT_INSPECTION',
             category: l.category || 'SECURITY',
             resource: l.resource || 'USER_PROFILE',
@@ -3121,7 +3122,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = React.memo(
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <span style={{ fontSize: '0.7rem', color: isLight ? '#94a3b8' : '#64748b' }}>
-                        {file.created_at ? new Date(file.created_at).toLocaleDateString() : 'Live on Website'}
+                        {file.created_at ? formatDateDDMMYYYY(file.created_at, 'Live on Website') : 'Live on Website'}
                       </span>
 
                       <div style={{ display: 'flex', gap: '6px' }}>

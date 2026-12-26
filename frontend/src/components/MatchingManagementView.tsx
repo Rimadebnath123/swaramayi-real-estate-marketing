@@ -4,6 +4,7 @@ import { computeTotalBaseWithOtherCharges } from './ProjectManagementView';
 import { reverseGeocodeCoords } from '../utils/googleMapsLoader';
 import { previewNextCode } from '../utils/sequenceService';
 import { PaginationControls, getPaginationSlice } from './PaginationControls';
+import { formatDateDDMMYYYY } from '../utils/dateFormat';
 
 // Module-level caches so switching tabs (unmount/remount) preserves computed match scores
 const globalMatchEvalCache: {
@@ -1125,7 +1126,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
               list.push({
                 id: reqId,
                 requestId: reqId,
-                date: c.created_at ? new Date(c.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '04 Sep 2026',
+                date: c.created_at ? formatDateDDMMYYYY(c.created_at, '04-09-2026') : '04-09-2026',
                 customerName: c.name || c.full_name || 'Customer',
                 customerNumber: custNum,
                 leadId: c.lead_number || (c.leadId && !c.leadId.includes('000184') ? c.leadId : `SRM-LEAD-2026-${numDigits || '000001'}`),
@@ -1183,7 +1184,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
               list.push({
                 id: reqId,
                 requestId: reqId,
-                date: cs.createdAt || cs.created_at ? new Date(cs.createdAt || cs.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '29 Sep 2026',
+                date: cs.createdAt || cs.created_at ? formatDateDDMMYYYY(cs.createdAt || cs.created_at, '29-09-2026') : '29-09-2026',
                 customerName: custName,
                 customerNumber: custNum,
                 leadId: cs.leadId || `SRM-LEAD-2026-${numDigits || '000001'}`,
@@ -1239,7 +1240,7 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
               list.push({
                 id: reqId,
                 requestId: reqId,
-                date: v.visitDate || v.date ? new Date(v.visitDate || v.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '29 Sep 2026',
+                date: v.visitDate || v.date ? formatDateDDMMYYYY(v.visitDate || v.date, '29-09-2026') : '29-09-2026',
                 customerName: custName,
                 customerNumber: custNum,
                 leadId: v.leadId || `SRM-LEAD-2026-${numDigits || '000001'}`,
@@ -4865,7 +4866,7 @@ export const useMatchingManagement = (deps: UseMatchingManagementDeps) => {
       return {
         id: reqId,
         requestId: reqId,
-        date: foundCust.created_at ? new Date(foundCust.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '04 Sep 2026',
+        date: foundCust.created_at ? formatDateDDMMYYYY(foundCust.created_at, '04-09-2026') : '04-09-2026',
         customerName: foundCust.name || foundCust.full_name || 'Customer',
         customerNumber: custNum,
         leadId: foundCust.lead_number || `SRM-LEAD-2026-0012${numDigits.slice(-2)}`,
@@ -4959,7 +4960,7 @@ export const useMatchingManagement = (deps: UseMatchingManagementDeps) => {
       return {
         id: reqId,
         requestId: reqId,
-        date: selectedCust.created_at ? new Date(selectedCust.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '04 Sep 2026',
+        date: selectedCust.created_at ? formatDateDDMMYYYY(selectedCust.created_at, '04-09-2026') : '04-09-2026',
         customerName: selectedCust.name || selectedCust.full_name || 'Customer',
         customerNumber: custNum,
         leadId: selectedCust.lead_number || `SRM-LEAD-2026-0012${numDigits.slice(-2)}`,
@@ -5041,7 +5042,7 @@ export const useMatchingManagement = (deps: UseMatchingManagementDeps) => {
         ...(isFromVisit ? { shiftedVisitId: targetVisitIdRaw } : {}),
         handoffNote: handoffNote,
         notes: noteEntry,
-        date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+        date: formatDateDDMMYYYY(new Date())
       });
     }
     setMatchingRequestsQueue(nextMatchingAfterShift);
@@ -5179,7 +5180,7 @@ export const useMatchingManagement = (deps: UseMatchingManagementDeps) => {
   const exportMatchingCSV = () => {
     const rows = (matchingRequestsQueue || []).map((r: any) => ({
       'Matching ID': r.requestId || r.matchingId || r.id || '',
-      'Date': r.requestDate ? new Date(r.requestDate).toLocaleDateString('en-IN') : (r.createdAt || r.date || ''),
+      'Date': r.requestDate ? formatDateDDMMYYYY(r.requestDate, String(r.requestDate)) : formatDateDDMMYYYY(r.createdAt || r.date, r.createdAt || r.date || ''),
       'Customer Name': r.customerName || r.name || '',
       'Contact Mobile': r.mobile || r.phone || '',
       'Customer Tracking ID': r.customerNumber || r.customerId || '',

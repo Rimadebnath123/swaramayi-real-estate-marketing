@@ -3,6 +3,8 @@ import { Plus, UserPlus, Trash2, Search, FileText, Printer, Download, X, Edit, S
 import { LocationAutocompleteInput } from './LocationAutocompleteInput';
 import { geocodeAddress } from '../utils/googleMapsLoader';
 import { previewNextCode, reserveNextCodeFromBackend } from '../utils/sequenceService';
+import { DateInputDDMMYYYY } from './DateInputDDMMYYYY';
+import { formatDateDDMMYYYY } from '../utils/dateFormat';
 
 interface CustomerManagementViewProps {
   currentRole?: string;
@@ -2739,7 +2741,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                               if (rawDate) {
                                 const parsed = new Date(rawDate);
                                 formattedDate = !isNaN(parsed.getTime())
-                                  ? parsed.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+                                  ? formatDateDDMMYYYY(parsed)
                                   : String(rawDate).split(',')[0].trim();
                               }
                               return formattedDate ? (
@@ -2953,7 +2955,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                               if (rawDate) {
                                 const parsed = new Date(rawDate);
                                 formattedDate = !isNaN(parsed.getTime())
-                                  ? parsed.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+                                  ? formatDateDDMMYYYY(parsed)
                                   : String(rawDate).split(',')[0].trim();
                               }
                               return formattedDate ? (
@@ -3548,7 +3550,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                 </div>
                 <div style={{ textAlign: 'right' }}>
                   <span style={{ color: '#0284c7', fontWeight: '900' }}>✓ DIGITALLY AUTHENTICATED</span>
-                  <p style={{ margin: '2px 0 0 0' }}>Date: {new Date().toLocaleDateString('en-GB')}</p>
+                  <p style={{ margin: '2px 0 0 0' }}>Date: {formatDateDDMMYYYY(new Date())}</p>
                 </div>
               </div>
 
@@ -3894,12 +3896,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                       </div>
                       <div>
                         <label style={labelStyle}>Next Follow-Up Date</label>
-                        <input
-                          type="date"
-                          value={er.followup_date || ''}
-                          onChange={e => setEditingCustomerRecord({ ...er, followup_date: e.target.value })}
-                          style={inputStyle}
-                        />
+                        <DateInputDDMMYYYY value={er.followup_date || ''} onChange={val => setEditingCustomerRecord({ ...er, followup_date: val })} style={inputStyle} />
                       </div>
                     </div>
                   </div>

@@ -1,5 +1,7 @@
 import React, { useState, useMemo, useDeferredValue, useTransition, useEffect } from 'react';
 import * as XLSX from 'xlsx';
+import { DateInputDDMMYYYY } from './DateInputDDMMYYYY';
+import { formatDateDDMMYYYY } from '../utils/dateFormat';
 import {
   BarChart2, Calendar, TrendingUp, Building, Users, Compass, FileCheck,
   Filter, Printer, Search, CheckCircle2, ArrowUpRight, Sparkles,
@@ -577,11 +579,10 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
             <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
               📅 From Date (Start Date)
             </label>
-            <input
-              type="date"
+            <DateInputDDMMYYYY
               value={customStartDate}
-              onChange={(e) => {
-                setCustomStartDate(e.target.value);
+              onChange={(val) => {
+                setCustomStartDate(val);
                 setDateFilterPreset('CUSTOM');
               }}
               style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '700' }}
@@ -592,11 +593,10 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
             <label style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>
               📅 To Date (End Date)
             </label>
-            <input
-              type="date"
+            <DateInputDDMMYYYY
               value={customEndDate}
-              onChange={(e) => {
-                setCustomEndDate(e.target.value);
+              onChange={(val) => {
+                setCustomEndDate(val);
                 setDateFilterPreset('CUSTOM');
               }}
               style={{ width: '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '700' }}
@@ -942,7 +942,7 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
                       {v.projectVisitAgreementId || `PVA-2026-00${idx + 1}`}
                     </span>
                     <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                      📅 {v.visitDate}
+                      📅 {formatDateDDMMYYYY(v.visitDate, v.visitDate || '')}
                     </span>
                   </div>
 
@@ -989,7 +989,7 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
                     <tr key={idx} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
                       <td style={{ padding: '10px' }}>
                         <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontWeight: '900' }}>{v.projectVisitAgreementId || `PVA-2026-00${idx + 1}`}</span>
-                        <br /><span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>📅 {v.visitDate}</span>
+                        <br /><span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>📅 {formatDateDDMMYYYY(v.visitDate, v.visitDate || '')}</span>
                       </td>
                       <td style={{ padding: '10px' }}>
                         <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.88rem' }}>{v.customerName}</strong>

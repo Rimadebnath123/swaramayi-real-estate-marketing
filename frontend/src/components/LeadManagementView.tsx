@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { GitMerge, Calendar, Sparkles, UserPlus, Search, X, ArrowDown } from 'lucide-react';
 import { reserveNextCodeFromBackend } from '../utils/sequenceService';
+import { DateInputDDMMYYYY } from './DateInputDDMMYYYY';
+import { formatDateDDMMYYYY } from '../utils/dateFormat';
 
 const cleanExecutiveName = (val?: string): string => {
   if (!val) return 'Avishek Das (Super Admin)';
@@ -875,7 +877,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                               <div style={{ color: isOverdue ? '#ef4444' : isToday ? '#fbbf24' : '#94a3b8', fontWeight: isOverdue || isToday ? '900' : '500' }}>
                                 {isOverdue && '🚨 OVERDUE: '}
                                 {isToday && '🔥 TODAY: '}
-                                {new Date(lead.next_followup).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })} • {new Date(lead.next_followup).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
+                                {formatDateDDMMYYYY(lead.next_followup)} • {new Date(lead.next_followup).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
                               </div>
                             ) : (
                               <span style={{ color: isLight ? '#64748b' : '#94a3b8' }}>No follow-up set</span>
@@ -1372,11 +1374,10 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', marginBottom: '4px' }}>Next Follow-Up Date</label>
-                  <input
-                    type="date"
+                  <DateInputDDMMYYYY
                     value={callLogModal.nextFollowupDate}
-                    onChange={e => setCallLogModal({ ...callLogModal, nextFollowupDate: e.target.value })}
-                    style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                    onChange={val => setCallLogModal({ ...callLogModal, nextFollowupDate: val })}
+                    style={{ width: '100%', padding: '8px 28px 8px 10px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.82rem', boxSizing: 'border-box' }}
                   />
                 </div>
                 <div>
@@ -1967,7 +1968,7 @@ export const useLeadManagement = (deps: UseLeadManagementDeps) => {
       setCustomers(updatedCusts);
       await syncAllToMongoDB({ customers: updatedCusts, leads: [draftLeadObj] });
     } else {
-      await syncAllToMongoDB({ leads: [draftLeadObj] });
+      await syncAllToMongoDB({ upsert_lead: draftLeadObj });
     }
 
     const savedLocationLabel = getLeadLocationLabel(draftLeadObj);
@@ -2492,15 +2493,14 @@ export const LeadIntakeModals: React.FC<LeadIntakeModalsProps> = ({
 
                     <div>
                       <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '800', marginBottom: '4px' }}>Lead Date *</label>
-                      <input
-                        type="date"
+                      <DateInputDDMMYYYY
                         required
                         value={newCustomerForm.lead_date || newLeadForm.lead_date || new Date().toISOString().split('T')[0]}
-                        onChange={e => {
-                          setNewCustomerForm({ ...newCustomerForm, lead_date: e.target.value });
-                          setNewLeadForm({ ...newLeadForm, lead_date: e.target.value });
+                        onChange={val => {
+                          setNewCustomerForm({ ...newCustomerForm, lead_date: val });
+                          setNewLeadForm({ ...newLeadForm, lead_date: val });
                         }}
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.86rem' }}
+                        style={{ width: '100%', padding: '9px 28px 9px 12px', borderRadius: '8px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.86rem' }}
                       />
                     </div>
 
@@ -2697,11 +2697,10 @@ export const LeadIntakeModals: React.FC<LeadIntakeModalsProps> = ({
                       <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '12px' }}>
                         <div>
                           <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8', marginBottom: '4px' }}>📅 Next Follow-Up Date *</label>
-                          <input
-                            type="date"
+                          <DateInputDDMMYYYY
                             value={followupDate}
-                            onChange={e => setFollowupDate(e.target.value)}
-                            style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.84rem' }}
+                            onChange={setFollowupDate}
+                            style={{ width: '100%', padding: '8px 28px 8px 12px', borderRadius: '6px', border: isLight ? '1px solid #cbd5e1' : '1px solid #475569', background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', fontSize: '0.84rem' }}
                           />
                         </div>
 

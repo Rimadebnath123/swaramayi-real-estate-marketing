@@ -448,6 +448,17 @@ let isAtlasBackgroundSyncing = false;
 let lastLiveOverlayRefreshMs = 0;
 const LIVE_OVERLAY_TTL_MS = 10000; // Serve warm RAM cache for 10s between live Atlas overlay refreshes
 
+export function invalidateCrmSyncCache() {
+  lastLiveOverlayRefreshMs = 0;
+  lastAtlasBackgroundSync = 0;
+}
+
+export function markCrmSyncCacheFresh() {
+  const now = Date.now();
+  lastLiveOverlayRefreshMs = now;
+  lastAtlasBackgroundSync = now;
+}
+
 export async function getMongoDBSync(req: AuthRequest, res: Response) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
@@ -770,10 +781,56 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
           .catch(() => {});
       }
 
+      markCrmSyncCacheFresh();
+
       return res.json({
         status: 'SUCCESS',
         message: 'Property saved to MongoDB Atlas',
         property: cleanProp,
+        synced_at: new Date().toISOString()
+      });
+    }
+
+    // FAST SINGLE-LEAD UPSERT PATH: Avoids full-array diff/bulkWrite when creating/updating one lead
+    if (payload.upsert_lead && typeof payload.upsert_lead === 'object') {
+      const rawLead = payload.upsert_lead;
+      const cleanLead: any = {
+        ...rawLead,
+        updated_at: rawLead.updated_at || new Date().toISOString()
+      };
+      const targetId = String(cleanLead.id || '').trim().toLowerCase();
+      const targetNum = String(cleanLead.lead_number || '').trim().toLowerCase();
+
+      if (!Array.isArray(dbStore.data.leads)) {
+        dbStore.data.leads = [];
+      }
+      const existingIdx = dbStore.data.leads.findIndex((l: any) => {
+        const lId = String(l?.id || '').trim().toLowerCase();
+        const lNum = String(l?.lead_number || '').trim().toLowerCase();
+        return (targetId && lId === targetId) || (targetNum && lNum === targetNum);
+      });
+      if (existingIdx >= 0) {
+        dbStore.data.leads[existingIdx] = { ...dbStore.data.leads[existingIdx], ...cleanLead };
+      } else {
+        dbStore.data.leads.unshift(cleanLead);
+      }
+      dbStore.save();
+
+      if (mongoose.connection.readyState === 1) {
+        const filterOr: any[] = [];
+        if (cleanLead.id) filterOr.push({ id: cleanLead.id });
+        if (cleanLead.lead_number) filterOr.push({ lead_number: cleanLead.lead_number });
+        const filter = filterOr.length > 0 ? { $or: filterOr } : { id: cleanLead.id };
+        const { _id, ...setFields } = cleanLead;
+        await LeadModel.updateOne(filter, { $set: setFields }, { upsert: true });
+      }
+
+      markCrmSyncCacheFresh();
+
+      return res.json({
+        status: 'SUCCESS',
+        message: 'Lead saved to MongoDB Atlas',
+        lead: cleanLead,
         synced_at: new Date().toISOString()
       });
     }
@@ -1837,7 +1894,7 @@ async function upsertSingleCrmRecord(
       currentList.unshift(saved);
     }
     (dbStore.data as any)[opts.storeKey] = currentList;
-    lastLiveOverlayRefreshMs = Date.now();
+    markCrmSyncCacheFresh();
     setImmediate(() => { try { dbStore.save(); } catch {} });
 
     return res.json({ status: 'SUCCESS', message: `${opts.label} saved.`, data: saved });
@@ -1865,7 +1922,7 @@ export async function deleteSingleInvoice(req: AuthRequest, res: Response) {
         String(i?.invoice_number || '').toLowerCase() !== k && String(i?.id || '').toLowerCase() !== k
       );
     }
-    lastLiveOverlayRefreshMs = Date.now();
+    markCrmSyncCacheFresh();
     setImmediate(() => { try { dbStore.save(); } catch {} });
     return res.json({ status: 'SUCCESS', message: 'Invoice deleted.' });
   } catch (err: any) {

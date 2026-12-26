@@ -3,6 +3,8 @@ import { Share2, Plus, Trash2, Printer, Search, Eye, Clock, Calendar, CheckCircl
 import { getCustomerUsedPropertyCodes } from './MatchingManagementView';
 import { computeTotalBaseWithOtherCharges } from './ProjectManagementView';
 import { previewNextCode } from '../utils/sequenceService';
+import { DateInputDDMMYYYY } from './DateInputDDMMYYYY';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../utils/dateFormat';
 
 interface CostSheetSharingViewProps {
   currentRole?: string;
@@ -58,7 +60,7 @@ const formatDisplayDateTime = (raw: any): string => {
   }
   const d = new Date(raw);
   if (!isNaN(d.getTime())) {
-    return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+    return formatDateTimeDDMMYYYY(d);
   }
   return String(raw);
 };
@@ -733,7 +735,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
           bhk: d.bhk || '2BHK'
         },
         status: 'GENERATED',
-        createdAt: new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
+        createdAt: formatDateDDMMYYYY(new Date()),
         createdBy: 'Avishek Das (Super Admin)',
         version: d.version || 'V01',
         versionNumber: 1,
@@ -2687,7 +2689,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                     {/* Schedule block */}
                     <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '6px', padding: '6px 10px', fontSize: '0.78rem' }}>
                       <span style={{ color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                        <Calendar size={13} color="#fbbf24" /> {fol.followupDate}
+                        <Calendar size={13} color="#fbbf24" /> {formatDateDDMMYYYY(fol.followupDate, fol.followupDate || '')}
                       </span>
                       <span>•</span>
                       <span style={{ color: isLight ? '#64748b' : '#94a3b8', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
@@ -2790,7 +2792,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                           }
                           const phone = cleanMob.length === 10 ? '91' + cleanMob : cleanMob;
                           const csSummary = csEntries.map((d: any, i: number) => `${i + 1}. ${d.costSheetId} - ${d.propertyTitle}${d.totalEstimatedCostStr ? ` (${d.totalEstimatedCostStr})` : ''}`).join('\n');
-                          const msg = `Hello ${fol.customerName || 'Customer'},\n\nGreetings from Swaramayi Real Estate! 🏡\n\nFollowing up regarding your Cost Sheet(s):\n${csSummary}\n\nScheduled Followup Time: ${fol.followupDate} at ${fol.followupTime}.\nNotes: ${fol.remarks}\n\nPlease let us know if you need any adjustments or wish to proceed!`;
+                          const msg = `Hello ${fol.customerName || 'Customer'},\n\nGreetings from Swaramayi Real Estate! 🏡\n\nFollowing up regarding your Cost Sheet(s):\n${csSummary}\n\nScheduled Followup Time: ${formatDateDDMMYYYY(fol.followupDate, fol.followupDate || '')} at ${fol.followupTime}.\nNotes: ${fol.remarks}\n\nPlease let us know if you need any adjustments or wish to proceed!`;
                           window.open(`https://api.whatsapp.com/send?phone=${phone}&text=${encodeURIComponent(msg)}`, '_blank');
                         }}
                         style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: '6px 8px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.72rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '3px' }}
@@ -2880,7 +2882,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                           )}
                           <br />
                           <span style={{ fontSize: '0.75rem', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
-                            <Calendar size={12} color="#fbbf24" /> {fol.followupDate}
+                            <Calendar size={12} color="#fbbf24" /> {formatDateDDMMYYYY(fol.followupDate, fol.followupDate || '')}
                           </span>
                           <br />
                           <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
@@ -2979,7 +2981,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                                 }
                                 const phone = cleanMob.length === 10 ? '91' + cleanMob : cleanMob;
                                 const csSummary = csEntries.map((d: any, i: number) => `${i + 1}. ${d.costSheetId} - ${d.propertyTitle}${d.totalEstimatedCostStr ? ` (${d.totalEstimatedCostStr})` : ''}`).join('\n');
-                                const msg = `Hello ${fol.customerName || 'Customer'},\n\nGreetings from Swaramayi Real Estate! 🏡\n\nFollowing up regarding your Cost Sheet(s):\n${csSummary}\n\nScheduled Followup Time: ${fol.followupDate} at ${fol.followupTime}.\nNotes: ${fol.remarks}\n\nPlease let us know if you need any adjustments or wish to proceed!`;
+                                const msg = `Hello ${fol.customerName || 'Customer'},\n\nGreetings from Swaramayi Real Estate! 🏡\n\nFollowing up regarding your Cost Sheet(s):\n${csSummary}\n\nScheduled Followup Time: ${formatDateDDMMYYYY(fol.followupDate, fol.followupDate || '')} at ${fol.followupTime}.\nNotes: ${fol.remarks}\n\nPlease let us know if you need any adjustments or wish to proceed!`;
                                 window.open(`https://api.whatsapp.com/send?phone=${phone}&text=${encodeURIComponent(msg)}`, '_blank');
                               }}
                               style={{ background: '#22c55e', color: '#ffffff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontWeight: '800', fontSize: '0.72rem' }}
@@ -3099,11 +3101,10 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                   <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8', marginBottom: '6px' }}>
                     📅 Follow-up Date
                   </label>
-                  <input 
-                    type="date"
+                  <DateInputDDMMYYYY 
                     value={sendFollowupForm.followupDate}
-                    onChange={(e) => setSendFollowupForm({ ...sendFollowupForm, followupDate: e.target.value })}
-                    style={{ width: '100%', boxSizing: 'border-box', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '8px', fontSize: '0.85rem', fontWeight: '700' }}
+                    onChange={(val) => setSendFollowupForm({ ...sendFollowupForm, followupDate: val })}
+                    style={{ width: '100%', boxSizing: 'border-box', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 28px 8px 12px', borderRadius: '8px', fontSize: '0.85rem', fontWeight: '700' }}
                   />
                 </div>
                 <div>
@@ -3324,11 +3325,10 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                   <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8', marginBottom: '6px' }}>
                     📅 Follow-up Date
                   </label>
-                  <input 
-                    type="date"
+                  <DateInputDDMMYYYY 
                     value={editFollowupForm.followupDate}
-                    onChange={(e) => setEditFollowupForm({ ...editFollowupForm, followupDate: e.target.value })}
-                    style={{ width: '100%', boxSizing: 'border-box', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '8px', fontSize: '0.85rem', fontWeight: '700' }}
+                    onChange={(val) => setEditFollowupForm({ ...editFollowupForm, followupDate: val })}
+                    style={{ width: '100%', boxSizing: 'border-box', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 28px 8px 12px', borderRadius: '8px', fontSize: '0.85rem', fontWeight: '700' }}
                   />
                 </div>
                 <div>
@@ -4142,7 +4142,7 @@ export const useCostSheetManagement = (deps: UseCostSheetManagementDeps) => {
 
       matchSnapshot: {
         matchId: matchId,
-        matchDate: matchingReq?.date || new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+        matchDate: matchingReq?.date ? formatDateDDMMYYYY(matchingReq.date, matchingReq.date) : formatDateDDMMYYYY(new Date()),
         matchScore: resolvedMatchScore,
         matchRank: resolvedMatchScore >= 90 ? 'Top Recommended Match' : (resolvedMatchScore >= 75 ? 'High Compatibility Match' : 'Qualified Match'),
         radiusKm: radiusVal,
@@ -4209,9 +4209,9 @@ export const useCostSheetManagement = (deps: UseCostSheetManagementDeps) => {
       },
 
       createdBy: matchingReq?.assignedExecutive || getSelectedCust()?.assigned_salesperson || getSelectedCust()?.assigned_to || ((getUsers() || [])[0]?.full_name ? `${(getUsers() || [])[0].full_name} (${(getUsers() || [])[0].role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'})` : 'Avishek Das (Super Admin)'),
-      createdAt: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+      createdAt: formatDateTimeDDMMYYYY(new Date()),
       updatedBy: matchingReq?.assignedExecutive || getSelectedCust()?.assigned_salesperson || getSelectedCust()?.assigned_to || ((getUsers() || [])[0]?.full_name ? `${(getUsers() || [])[0].full_name} (${(getUsers() || [])[0].role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'})` : 'Avishek Das (Super Admin)'),
-      updatedAt: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+      updatedAt: formatDateTimeDDMMYYYY(new Date()),
 
       auditLogs: [
         {
@@ -4391,7 +4391,7 @@ export const useCostSheetManagement = (deps: UseCostSheetManagementDeps) => {
         budget: matchingReq?.budget || `${askingPrice} (Total: ${totalEst})`,
         costSheetId: effectiveCostSheet.costSheetId,
         status: 'COST_SHEET_CREATED',
-        date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+        date: formatDateDDMMYYYY(new Date())
       });
     }
     setMatchingRequestsQueue(updatedMatchingAfterSingleCs);
@@ -4578,7 +4578,7 @@ export const useCostSheetManagement = (deps: UseCostSheetManagementDeps) => {
         budget: matchingReq?.budget || '₹25,00,000 - ₹38,00,000',
         costSheetId: createdSheets[0]?.costSheetId,
         status: 'COST_SHEET_CREATED',
-        date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+        date: formatDateDDMMYYYY(new Date())
       });
     }
     setMatchingRequestsQueue(updatedMatchingAfterBulkCs);
@@ -4730,7 +4730,7 @@ export const useCostSheetManagement = (deps: UseCostSheetManagementDeps) => {
         totalEstimatedCostStr: formatIndianRupees(liveCalc.grandTotal)
       },
       updatedBy: 'Team Lead',
-      updatedAt: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+      updatedAt: formatDateTimeDDMMYYYY(new Date()),
       auditLogs: [
         {
           timestamp: new Date().toISOString(),
@@ -4987,7 +4987,7 @@ export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
         const formatCostSheetDateTime = (raw: any): string => {
           if (!raw) {
             const now = new Date();
-            return now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+            return formatDateTimeDDMMYYYY(now);
           }
           if (typeof raw === 'string') {
             // If already formatted human-readable string without ISO T/Z
@@ -4996,13 +4996,13 @@ export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
             }
             const d = new Date(raw);
             if (!isNaN(d.getTime())) {
-              return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+              return formatDateTimeDDMMYYYY(d);
             }
             return raw;
           }
           const d = new Date(raw);
           if (!isNaN(d.getTime())) {
-            return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+            return formatDateTimeDDMMYYYY(d);
           }
           return String(raw);
         };
@@ -5091,19 +5091,26 @@ export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
             ];
 
         return (
-          <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.88)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', justifyContent: 'center', zIndex: 2200, padding: windowWidth <= 640 ? '8px' : '16px', overflowY: 'auto' }}>
-                        <style>{`
+          <div className="printable-costsheet-modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.88)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', justifyContent: 'center', zIndex: 2200, padding: windowWidth <= 640 ? '8px' : '16px', overflowY: 'auto' }}>
+            <style>{`
               @media print {
                 @page {
                   size: A4 portrait;
-                  margin: 3mm 4mm 3mm 4mm;
+                  margin: 5mm 6mm 5mm 6mm !important;
                 }
-                html, body {
+                :root:has(.printable-contract-card),
+                html, body,
+                html:has(.printable-contract-card),
+                body:has(.printable-contract-card),
+                #root:has(.printable-contract-card) {
+                  color-scheme: light !important;
                   background: #ffffff !important;
+                  background-color: #ffffff !important;
                   color: #0f172a !important;
-                  height: auto !important;
+                  height: 100vh !important;
+                  max-height: 100vh !important;
                   width: 100% !important;
-                  overflow: visible !important;
+                  overflow: hidden !important;
                   margin: 0 !important;
                   padding: 0 !important;
                   -webkit-print-color-adjust: exact !important;
@@ -5112,47 +5119,152 @@ export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
                 body * {
                   visibility: hidden !important;
                 }
-                .printable-contract-card,
-                .printable-contract-card * {
-                  visibility: visible !important;
-                }
-                .printable-contract-card {
+                .printable-costsheet-modal-overlay {
                   position: absolute !important;
                   left: 0 !important;
                   top: 0 !important;
+                  right: 0 !important;
+                  bottom: auto !important;
+                  display: block !important;
                   width: 100% !important;
                   max-width: 100% !important;
                   height: auto !important;
-                  padding: 8px 12px !important;
+                  max-height: none !important;
+                  overflow: visible !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  border: none !important;
+                  border-radius: 0 !important;
+                  box-shadow: none !important;
+                  background: #ffffff !important;
+                  backdrop-filter: none !important;
+                }
+                .printable-costsheet-modal-wrapper,
+                .printable-costsheet-modal-body-wrapper {
+                  position: static !important;
+                  inset: auto !important;
+                  display: block !important;
+                  width: 100% !important;
+                  max-width: 100% !important;
+                  height: auto !important;
+                  max-height: none !important;
+                  overflow: visible !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  border: none !important;
+                  border-radius: 0 !important;
+                  box-shadow: none !important;
+                  background: #ffffff !important;
+                  backdrop-filter: none !important;
+                }
+                .printable-contract-card,
+                .printable-contract-card * {
+                  visibility: visible !important;
+                  -webkit-print-color-adjust: exact !important;
+                  print-color-adjust: exact !important;
+                }
+                .printable-contract-card {
+                  position: static !important;
+                  width: 100% !important;
+                  max-width: 100% !important;
+                  height: auto !important;
+                  padding: 6px 8px !important;
                   margin: 0 !important;
                   border: none !important;
                   box-shadow: none !important;
                   background: #ffffff !important;
                   color: #0f172a !important;
                   border-radius: 0 !important;
-                  gap: 6px !important;
+                  gap: 7px !important;
                   box-sizing: border-box !important;
-                  font-size: 1.25rem !important;
+                  overflow: hidden !important;
+                  font-size: 0.73rem !important;
+                  line-height: 1.22 !important;
+                  page-break-inside: avoid !important;
+                  break-inside: avoid !important;
+                  page-break-after: avoid !important;
+                  page-break-before: avoid !important;
                 }
                 .printable-contract-card h2 {
-                  font-size: 1.9rem !important;
+                  font-size: 1.19rem !important;
+                  line-height: 1.15 !important;
+                  margin: 0 0 2px 0 !important;
+                }
+                .printable-contract-card .cs-p-subtitle,
+                .printable-contract-card .cs-p-address {
+                  font-size: 0.75rem !important;
+                }
+                .printable-contract-card .cs-p-id-label {
+                  font-size: 0.73rem !important;
+                }
+                .printable-contract-card .cs-p-id-code {
+                  font-size: 1.03rem !important;
+                }
+                .printable-contract-card .cs-p-badge {
+                  font-size: 0.76rem !important;
+                }
+                .printable-contract-card .cs-p-meta-strip {
+                  font-size: 0.81rem !important;
+                }
+                .printable-contract-card .cs-p-sec-heading {
+                  font-size: 0.83rem !important;
+                }
+                .printable-contract-card .cs-p-sec-rows {
+                  font-size: 0.89rem !important;
+                }
+                .printable-contract-card .cs-p-match-label {
+                  font-size: 0.73rem !important;
+                }
+                .printable-contract-card .cs-p-match-score {
+                  font-size: 0.91rem !important;
+                }
+                .printable-contract-card .cs-p-match-badge {
+                  font-size: 0.75rem !important;
                 }
                 .printable-contract-card h3 {
-                  font-size: 1.5rem !important;
+                  font-size: 0.87rem !important;
+                  line-height: 1.15 !important;
+                  margin: 0 !important;
+                }
+                .printable-contract-card .cs-p-total-amount {
+                  font-size: 1.26rem !important;
                 }
                 .printable-contract-card h4 {
-                  font-size: 1.3rem !important;
+                  font-size: 0.79rem !important;
+                  line-height: 1.15 !important;
+                  margin: 0 !important;
                 }
-                .printable-contract-card div, 
-                .printable-contract-card span, 
-                .printable-contract-card strong, 
                 .printable-contract-card p {
-                  font-size: 1.25rem !important;
+                  font-size: 0.70rem !important;
+                  line-height: 1.28 !important;
+                  margin: 0 !important;
                 }
-                .printable-contract-card table td, 
+                .printable-contract-card .cs-p-footer {
+                  font-size: 0.73rem !important;
+                }
+                .printable-contract-card .costsheet-print-2col {
+                  display: grid !important;
+                  grid-template-columns: 1fr 1fr !important;
+                  gap: 10px !important;
+                }
+                .printable-contract-card .costsheet-print-header {
+                  flex-wrap: nowrap !important;
+                  padding-bottom: 6px !important;
+                }
+                .printable-contract-card .costsheet-print-logo {
+                  height: 48px !important;
+                  width: auto !important;
+                }
+                .printable-contract-card table {
+                  width: 100% !important;
+                  min-width: 0 !important;
+                  font-size: 0.84rem !important;
+                }
+                .printable-contract-card table td,
                 .printable-contract-card table th {
-                  padding: 4px 10px !important;
-                  font-size: 1.15rem !important;
+                  padding: 3.5px 10px !important;
+                  font-size: 0.84rem !important;
+                  line-height: 1.18 !important;
                 }
                 .no-print {
                   display: none !important;
@@ -5270,34 +5382,42 @@ export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
                 <div className="printable-contract-card" style={{ background: '#ffffff', color: '#0f172a', borderRadius: '12px', padding: windowWidth <= 640 ? '12px 10px' : '16px 20px', display: 'flex', flexDirection: 'column', gap: '8px', boxShadow: '0 10px 30px rgba(0,0,0,0.3)', boxSizing: 'border-box', maxWidth: '100%', overflow: 'hidden' }}>
                   
                   {/* BRAND HEADER */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid #0284c7', paddingBottom: '8px', gap: '10px', flexWrap: windowWidth <= 640 ? 'wrap' : 'nowrap' }}>
-                    <div style={{ flex: '1 1 200px', minWidth: 0 }}>
-                      <h2 style={{ fontSize: windowWidth <= 640 ? '1.15rem' : '1.5rem', fontWeight: '900', color: '#0284c7', margin: '0 0 2px 0', letterSpacing: '-0.3px', textTransform: 'uppercase' }}>
-                        SWARAMAYI REAL ESTATE MARKETING
-                      </h2>
-                      <div style={{ fontSize: '0.74rem', fontWeight: '800', color: '#64748b', letterSpacing: '0.4px', textTransform: 'uppercase', marginBottom: '2px' }}>
-                        ENTERPRISE REAL ESTATE SOLUTION • OFFICIAL PROPERTY COST SHEET
-                      </div>
-                      <div style={{ fontSize: '0.74rem', color: '#475569', fontWeight: '600', lineHeight: '1.35' }}>
-                        4, Samarkunja Apartment, Sarada Sarani, Udayrajpur,
-                        <br />
-                        Madhyamgram, Kolkata - 700129 • Phone: +91 89021 30791
+                  <div className="costsheet-print-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid #0284c7', paddingBottom: '8px', gap: '10px', flexWrap: windowWidth <= 640 ? 'wrap' : 'nowrap' }}>
+                    <div style={{ flex: '1 1 200px', minWidth: 0, display: 'flex', alignItems: 'center', gap: windowWidth <= 640 ? '8px' : '12px' }}>
+                      <img
+                        src="/swaramayi-logo.png"
+                        alt="Swaramayi Real Estate"
+                        className="costsheet-print-logo"
+                        style={{ height: windowWidth <= 640 ? '44px' : '56px', width: 'auto', objectFit: 'contain', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '3px 6px', background: '#ffffff', flexShrink: 0 }}
+                      />
+                      <div style={{ minWidth: 0 }}>
+                        <h2 style={{ fontSize: windowWidth <= 640 ? '1.05rem' : '1.42rem', fontWeight: '900', color: '#0284c7', margin: '0 0 2px 0', letterSpacing: '-0.3px', textTransform: 'uppercase' }}>
+                          SWARAMAYI REAL ESTATE MARKETING
+                        </h2>
+                        <div className="cs-p-subtitle" style={{ fontSize: '0.74rem', fontWeight: '800', color: '#64748b', letterSpacing: '0.4px', textTransform: 'uppercase', marginBottom: '2px' }}>
+                          ENTERPRISE REAL ESTATE SOLUTION • OFFICIAL PROPERTY COST SHEET
+                        </div>
+                        <div className="cs-p-address" style={{ fontSize: '0.74rem', color: '#475569', fontWeight: '600', lineHeight: '1.35' }}>
+                          4, Samarkunja Apartment, Sarada Sarani, Udayrajpur,
+                          <br />
+                          Madhyamgram, Kolkata - 700129 • Phone: +91 89021 30791
+                        </div>
                       </div>
                     </div>
 
                     {/* COST SHEET ID HIGHLIGHT CARD */}
                     <div style={{ background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '8px', padding: '8px 12px', textAlign: windowWidth <= 640 ? 'left' : 'right', flexShrink: 0, width: windowWidth <= 640 ? '100%' : 'auto', minWidth: windowWidth <= 640 ? 0 : '195px', boxSizing: 'border-box' }}>
-                      <div style={{ fontSize: '0.72rem', fontWeight: '800', color: '#64748b', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
+                      <div className="cs-p-id-label" style={{ fontSize: '0.72rem', fontWeight: '800', color: '#64748b', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
                         COST SHEET ID
                       </div>
-                      <div style={{ fontSize: '1.02rem', fontWeight: '900', color: '#0284c7', fontFamily: 'monospace', margin: '1px 0' }}>
+                      <div className="cs-p-id-code" style={{ fontSize: '1.02rem', fontWeight: '900', color: '#0284c7', fontFamily: 'monospace', margin: '1px 0' }}>
                         {costSheetCode}
                       </div>
                       <div style={{ display: 'flex', gap: '4px', justifyContent: windowWidth <= 640 ? 'flex-start' : 'flex-end', marginTop: '3px' }}>
-                        <span style={{ background: 'rgba(2, 132, 199, 0.12)', color: '#0284c7', border: '1px solid #38bdf8', padding: '2px 7px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: '900' }}>
+                        <span className="cs-p-badge" style={{ background: 'rgba(2, 132, 199, 0.12)', color: '#0284c7', border: '1px solid #38bdf8', padding: '2px 7px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: '900' }}>
                           VERSION: {versionTag}
                         </span>
-                        <span style={{ background: 'rgba(34, 197, 94, 0.12)', color: '#16a34a', border: '1px solid #4ade80', padding: '2px 7px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: '900' }}>
+                        <span className="cs-p-badge" style={{ background: 'rgba(34, 197, 94, 0.12)', color: '#16a34a', border: '1px solid #4ade80', padding: '2px 7px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: '900' }}>
                           {statusTag}
                         </span>
                       </div>
@@ -5305,7 +5425,7 @@ export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
                   </div>
 
                   {/* DATE & METADATA BANNER STRIP */}
-                  <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '6px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: windowWidth <= 640 ? '0.72rem' : '0.80rem' }}>
+                  <div className="cs-p-meta-strip" style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '6px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: windowWidth <= 640 ? '0.72rem' : '0.80rem' }}>
                     <div>
                       <span style={{ color: '#64748b', fontWeight: '700' }}>Date & Time: </span>
                       <strong style={{ color: '#0f172a', fontFamily: 'monospace' }}>{timestampIso}</strong>
@@ -5325,16 +5445,16 @@ export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
                   </div>
 
                   {/* 2-COLUMN GRID: CUSTOMER & PROPERTY SPECIFICATIONS */}
-                  <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '10px' }}>
+                  <div className="costsheet-print-2col" style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? '1fr' : '1fr 1fr', gap: '10px' }}>
                     
                     {/* CUSTOMER INFORMATION CARD */}
                     <div style={{ background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '8px', padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', borderBottom: '1px solid #e2e8f0', paddingBottom: '4px', color: '#0284c7', fontWeight: '900', fontSize: '0.82rem' }}>
+                      <div className="cs-p-sec-heading" style={{ display: 'flex', alignItems: 'center', gap: '5px', borderBottom: '1px solid #e2e8f0', paddingBottom: '4px', color: '#0284c7', fontWeight: '900', fontSize: '0.82rem' }}>
                         <span>👤</span>
                         <span>CUSTOMER INFORMATION</span>
                       </div>
 
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '0.78rem' }}>
+                      <div className="cs-p-sec-rows" style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '0.78rem' }}>
                         <div>
                           <span style={{ color: '#64748b', fontWeight: '600' }}>Customer Name: </span>
                           <strong style={{ color: '#0f172a' }}>{custName}</strong>
@@ -5364,12 +5484,12 @@ export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
 
                     {/* PROPERTY & UNIT SPECIFICATIONS CARD */}
                     <div style={{ background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '8px', padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', borderBottom: '1px solid #e2e8f0', paddingBottom: '4px', color: '#0284c7', fontWeight: '900', fontSize: '0.82rem' }}>
+                      <div className="cs-p-sec-heading" style={{ display: 'flex', alignItems: 'center', gap: '5px', borderBottom: '1px solid #e2e8f0', paddingBottom: '4px', color: '#0284c7', fontWeight: '900', fontSize: '0.82rem' }}>
                         <span>🏢</span>
                         <span>PROPERTY & UNIT SPECIFICATIONS</span>
                       </div>
 
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '0.78rem' }}>
+                      <div className="cs-p-sec-rows" style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '0.78rem' }}>
                         <div>
                           <span style={{ color: '#64748b', fontWeight: '600' }}>Property Category Type: </span>
                           <strong style={{ color: '#0f172a' }}>{propCategory}</strong>
@@ -5410,10 +5530,10 @@ export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
                   {/* MATCHING COMPATIBILITY SCORE BANNER */}
                   <div style={{ background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '8px', padding: '6px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                     <div>
-                      <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: '800', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
+                      <div className="cs-p-match-label" style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: '800', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
                         MATCHING COMPATIBILITY SCORE
                       </div>
-                      <div style={{ fontSize: '0.90rem', fontWeight: '900', color: '#16a34a', display: 'flex', alignItems: 'center', gap: '4px', marginTop: '1px' }}>
+                      <div className="cs-p-match-score" style={{ fontSize: '0.90rem', fontWeight: '900', color: '#16a34a', display: 'flex', alignItems: 'center', gap: '4px', marginTop: '1px' }}>
                         <span>🔥</span>
                         <span>{matchScore}% COMPATIBILITY MATCH</span>
                       </div>
@@ -5421,7 +5541,7 @@ export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
 
                     <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                       {dynamicMatchFactors.map((factor, fIdx) => (
-                        <span key={fIdx} style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', borderRadius: '4px', padding: '2px 7px', fontSize: '0.74rem', fontWeight: '800' }}>
+                        <span className="cs-p-match-badge" key={fIdx} style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', borderRadius: '4px', padding: '2px 7px', fontSize: '0.74rem', fontWeight: '800' }}>
                           {factor.startsWith('✓') ? factor : `✓ ${factor}`}
                         </span>
                       ))}
@@ -5549,7 +5669,7 @@ export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
                           </h3>
                         </div>
                         <div>
-                          <span style={{ fontSize: '1.25rem', fontWeight: '900', fontFamily: 'monospace' }}>
+                          <span className="cs-p-total-amount" style={{ fontSize: '1.25rem', fontWeight: '900', fontFamily: 'monospace' }}>
                             {totalEstStr}
                           </span>
                         </div>
@@ -5570,7 +5690,7 @@ export const CostSheetModals: React.FC<CostSheetModalsProps> = ({
                   </div>
 
                   {/* FOOTER SYSTEM AUDIT TRAIL LINE */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #e2e8f0', paddingTop: '6px', fontSize: '0.72rem', color: '#64748b', flexWrap: 'wrap', gap: '6px' }}>
+                  <div className="cs-p-footer" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #e2e8f0', paddingTop: '6px', fontSize: '0.72rem', color: '#64748b', flexWrap: 'wrap', gap: '6px' }}>
                     <div>
                       Generated by Swaramayi Real Estate CRM OS • SHA256 Verified
                     </div>

@@ -32,6 +32,7 @@ try {
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { setCounterSnapshot, previewNextCode, reserveNextCodeFromBackend } from './utils/sequenceService';
 import { getProperPropertyLocation } from './utils/googleMapsLoader';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from './utils/dateFormat';
 import { 
   LayoutDashboard, UserCog, Building, Users, CreditCard, User, FileCheck,
   Building2, ShieldAlert, Sparkles, MapPin, Search, Plus, ShieldCheck, 
@@ -195,8 +196,8 @@ const HeaderExportCsvMenu: React.FC<{
   }, [open]);
 
   return (
-    <div ref={menuRef} style={{ position: 'relative' }}>
-      <div style={{ display: 'flex', alignItems: 'center' }}>
+    <div ref={menuRef} style={{ position: 'relative', flex: isMobile ? '1 1 auto' : 'none', minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', width: '100%' }}>
         <button
           onClick={() => { setOpen(false); onExport(); }}
           title={`Export CSV for ${moduleLabel} Management`}
@@ -260,7 +261,8 @@ const HeaderExportCsvMenu: React.FC<{
           flexDirection: 'column',
           gap: '2px',
           zIndex: 99999,
-          minWidth: '240px'
+          minWidth: '220px',
+          maxWidth: 'calc(100vw - 24px)'
         }}>
           <div style={{ padding: '6px 10px', fontSize: '0.72rem', fontWeight: '900', color: isLight ? '#64748b' : '#94a3b8', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b', marginBottom: '2px' }}>
             SELECT MODULE TO EXPORT CSV
@@ -1253,6 +1255,8 @@ export default function App() {
 
   // System Call Alerts & Follow-Up Notifications Store (100% Live & Dynamic)
   const [showNotificationDrawer, setShowNotificationDrawer] = useState<boolean>(false);
+  const callAlertsWrapperRef = useRef<HTMLDivElement | null>(null);
+  const [alignAlertLeft, setAlignAlertLeft] = useState<boolean>(true);
   const [alertFilterTab, setAlertFilterTab] = useState<'ALL' | 'OVERDUE' | 'TODAY' | 'FOLLOWUP' | 'LEAD' | 'VISIT'>('ALL');
   const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>(() => {
     try {
@@ -1268,6 +1272,19 @@ export default function App() {
     const timer = window.setInterval(() => setAlertClockTick(Date.now()), 60000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!showNotificationDrawer || !callAlertsWrapperRef.current) return;
+    const updateAlignment = () => {
+      if (!callAlertsWrapperRef.current) return;
+      const rect = callAlertsWrapperRef.current.getBoundingClientRect();
+      const contentLeft = isMobile ? 0 : 280;
+      setAlignAlertLeft(rect.right - contentLeft < 430);
+    };
+    updateAlignment();
+    window.addEventListener('resize', updateAlignment);
+    return () => window.removeEventListener('resize', updateAlignment);
+  }, [showNotificationDrawer, windowWidth, isMobile]);
 
   const persistDismissedAlert = React.useCallback((idsToAdd: string[]) => {
     setDismissedAlertIds(prev => {
@@ -1336,8 +1353,8 @@ export default function App() {
     const isToday = isValidIso && dateStr === todayStr;
 
     const displayDate = isValidIso
-      ? new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })
-      : dateStr;
+      ? formatDateDDMMYYYY(dateStr, dateStr)
+      : formatDateDDMMYYYY(dateStr, dateStr);
 
     const sortTs = isValidIso
       ? new Date(`${dateStr}T${pad(sortHour)}:${pad(sortMin)}:00`).getTime()
@@ -1451,7 +1468,12 @@ export default function App() {
       });
       const movedOutOfLeadVault =
         rawLeadStatus === 'MATCHING_DONE' ||
-        (rawLeadStatus === 'MATCHING_PENDING' && Boolean(l.matching_id) && Boolean((lCn && customerNumberSet.has(lCn)) || (lMob10.length >= 7 && customerMobileSet.has(lMob10))));
+        rawLeadStatus === 'COST_SHEET_CREATED' ||
+        rawLeadStatus === 'VISIT_PLANNED' ||
+        rawLeadStatus === 'VISIT_COMPLETED' ||
+        rawLeadStatus === 'BOOKING_PROCESS' ||
+        (rawLeadStatus === 'MATCHING_PENDING' && Boolean(l.matching_id || (lCn && customerNumberSet.has(lCn)) || (lMob10.length >= 7 && customerMobileSet.has(lMob10))));
+      if (movedOutOfLeadVault) return;
 
       const isNoResp = matchesLeadInboxTab(l, 'no_response', todayStr);
       let targetLeadTab = 'all';
@@ -1990,6 +2012,12 @@ export default function App() {
       const apiUrl = getBackendApiUrl('/api/v1/crm/sync');
       const payload: any = {};
 
+      if (overrideData.upsert_property && typeof overrideData.upsert_property === 'object') {
+        payload.upsert_property = sanitizePropertyRecords([overrideData.upsert_property])[0];
+      }
+      if (overrideData.upsert_lead && typeof overrideData.upsert_lead === 'object') {
+        payload.upsert_lead = overrideData.upsert_lead;
+      }
       if (Array.isArray(overrideData.properties)) payload.properties = sanitizePropertyRecords(overrideData.properties);
       if (Array.isArray(overrideData.developers)) payload.developers = overrideData.developers;
       if (Array.isArray(overrideData.verified_dev_projects)) payload.verified_dev_projects = overrideData.verified_dev_projects;
@@ -2171,16 +2199,16 @@ export default function App() {
   useEffect(() => {
     if (!isLoggedIn) return;
 
-    const loadFromMongoDB = async () => {
+    const loadFromMongoDB = async (forceRefresh: boolean = false) => {
       try {
         let res: Response | null = null;
-        if (prefetchedSyncPromiseRef.current) {
+        if (!forceRefresh && prefetchedSyncPromiseRef.current) {
           const prefetched = prefetchedSyncPromiseRef.current;
           prefetchedSyncPromiseRef.current = null;
           res = await prefetched;
         }
         if (!res || !res.ok) {
-          const apiUrl = getBackendApiUrl(`/api/v1/crm/sync?_t=${Date.now()}`);
+          const apiUrl = getBackendApiUrl(`/api/v1/crm/sync?${forceRefresh ? 'force=true&' : ''}_t=${Date.now()}`);
           res = await fetch(apiUrl, {
             credentials: 'include',
             cache: 'no-store',
@@ -2472,12 +2500,12 @@ export default function App() {
     let lastBuildCheckAt = Date.now();
     let isPulling = false;
 
-    const safePullLatestFromMongoDB = async () => {
+    const safePullLatestFromMongoDB = async (forceRefresh: boolean = false) => {
       if (isPulling) return;
       isPulling = true;
       try {
         lastPullAt = Date.now();
-        await loadFromMongoDB();
+        await loadFromMongoDB(forceRefresh);
       } finally {
         isPulling = false;
       }
@@ -2528,13 +2556,19 @@ export default function App() {
       }
     }, 60_000);
 
+    const handleForceSyncEvent = () => {
+      safePullLatestFromMongoDB(true);
+    };
+
     window.addEventListener('focus', handleTabReturn);
     document.addEventListener('visibilitychange', handleTabReturn);
+    window.addEventListener('srm-force-sync', handleForceSyncEvent);
 
     return () => {
       window.clearInterval(pollInterval);
       window.removeEventListener('focus', handleTabReturn);
       document.removeEventListener('visibilitychange', handleTabReturn);
+      window.removeEventListener('srm-force-sync', handleForceSyncEvent);
     };
   }, [isLoggedIn]);
 
@@ -3177,6 +3211,10 @@ export default function App() {
         if (b === 'SENT_TO_FOLLOWUP') return 50;
         return 48;
       }
+      if (r.category === 'Sourcing') {
+        if (b === 'SENT_TO_MATCHING' || b === 'COMPLETED' || b === 'CANCELLED') return 6;
+        return 46;
+      }
       if (r.category === 'Match') {
         if (
           r.pageLocation !== 'Matching Management → AI Matching Engine' ||
@@ -3211,7 +3249,7 @@ export default function App() {
     const bestByCustomer = new Map<string, { item: (typeof results)[number]; rank: number }>();
 
     results.forEach((r) => {
-      if (r.category === 'Property' || r.category === 'Project' || r.category === 'Sourcing') {
+      if (r.category === 'Property' || r.category === 'Project') {
         nonCustomerResults.push(r);
         return;
       }
@@ -3259,19 +3297,79 @@ export default function App() {
 
       if (!lookupKey) return;
       const matches = computeUniversalSearchMatches(lookupKey).filter(
-        r => r.category !== 'Property' && r.category !== 'Project' && r.category !== 'Sourcing'
+        r => r.category !== 'Property' && r.category !== 'Project'
       );
+
+      // For a Lead alert: if the customer is already active in a live downstream stage (Booking/Billing/Agreement/Follow-up/Visit/Cost Sheet/Sourcing/Match),
+      // point directly to that active stage; otherwise point to their exact Lead Management tab.
+      if (notif.sourceType === 'LEAD') {
+        const activeDownstream = matches[0] && ['Booking', 'Billing', 'Agreement', 'Follow-up', 'Visit', 'Cost Sheet', 'Sourcing', 'Match'].includes(matches[0].category)
+          ? matches[0]
+          : null;
+        if (activeDownstream) {
+          map.set(notif.id, activeDownstream);
+          return;
+        }
+        if (!notif.movedOutOfLeadVault) {
+          const leadKey = String(notif.leadNumber || notif.leadId || '').trim().toLowerCase();
+          const leadMob = mobDigits.length >= 10 ? mobDigits.slice(-10) : mobDigits;
+          const matchedLead = (leadsList || []).find((l: any) => {
+            if (!l) return false;
+            const lCode = String(l.lead_number || l.lead_id || l.id || '').trim().toLowerCase();
+            const lMobDigits = String(l.mobile || l.phone || '').replace(/\D/g, '');
+            const lMob = lMobDigits.length >= 10 ? lMobDigits.slice(-10) : lMobDigits;
+            return (leadKey && lCode && lCode === leadKey) || (leadMob.length >= 7 && lMob && lMob === leadMob);
+          });
+          if (matchedLead) {
+            const id = String(matchedLead.lead_number || matchedLead.lead_id || matchedLead.id || '');
+            const status = String(matchedLead.call_disposition || matchedLead.lead_status || matchedLead.status || 'ACTIVE');
+            const targetTab = notif.targetLeadTab || 'all';
+            const tabLabel = targetTab === 'no_response' ? 'No Response'
+              : targetTab === 'call_back_later' ? 'Call Back Later'
+              : targetTab === 'pending_call' ? 'Pending Call'
+              : targetTab === 'overdue_followups' ? 'Overdue Follow-ups'
+              : targetTab === 'today_followups' ? "Today's Follow-ups"
+              : 'All Leads';
+            map.set(notif.id, {
+              id,
+              category: 'Lead',
+              pageLocation: `Lead Management → ${tabLabel}`,
+              icon: '🎯',
+              title: String(matchedLead.customer_name || matchedLead.name || notif.customer_name || id),
+              subtitle: `${id} • 📞 ${matchedLead.mobile || matchedLead.phone || notif.mobile || 'N/A'}`,
+              badge: status,
+              badgeColor: status.toUpperCase().includes('HOT') ? '#ef4444' : '#f59e0b',
+              action: () => {
+                setActiveTab('lead_management');
+                setActiveLeadSubTab('lead_ingestion');
+                setLeadViewMode('inbox');
+                setLeadSourceFilter('ALL');
+                setLeadPriorityFilter('ALL');
+                setLeadStatusFilter('ALL');
+                setLeadInboxTab(targetTab as any);
+                setSearchQuery(id || String(matchedLead.mobile || matchedLead.phone || notif.customer_name || ''));
+                setIsSearchFocused(false);
+              }
+            });
+            return;
+          }
+        }
+      }
 
       // For an explicit Follow-up or Site Visit alert, prefer that exact document when present
       if (notif.sourceType === 'FOLLOWUP' && notif.followupId) {
-        const exactFol = computeUniversalSearchMatches(String(notif.followupId)).find(r => r.category === 'Follow-up');
+        const folIdLower = String(notif.followupId).trim().toLowerCase();
+        const folCandidates = computeUniversalSearchMatches(String(notif.followupId)).filter(r => r.category === 'Follow-up');
+        const exactFol = folCandidates.find(r => String(r.id).trim().toLowerCase() === folIdLower) || folCandidates[0];
         if (exactFol && (!matches[0] || !['Booking', 'Billing', 'Agreement'].includes(matches[0].category))) {
           map.set(notif.id, exactFol);
           return;
         }
       }
       if (notif.sourceType === 'VISIT' && notif.site_visit_code) {
-        const exactVisit = computeUniversalSearchMatches(String(notif.site_visit_code)).find(r => r.category === 'Visit');
+        const visitIdLower = String(notif.site_visit_code).trim().toLowerCase();
+        const visitCandidates = computeUniversalSearchMatches(String(notif.site_visit_code)).filter(r => r.category === 'Visit');
+        const exactVisit = visitCandidates.find(r => String(r.id).trim().toLowerCase() === visitIdLower) || visitCandidates[0];
         if (exactVisit && (!matches[0] || !['Booking', 'Billing', 'Agreement', 'Follow-up'].includes(matches[0].category))) {
           map.set(notif.id, exactVisit);
           return;
@@ -3283,7 +3381,7 @@ export default function App() {
       }
     });
     return map;
-  }, [uniqueNotifications, computeUniversalSearchMatches]);
+  }, [uniqueNotifications, computeUniversalSearchMatches, leadsList]);
 
   const filteredUniversalResults = useMemo(() => {
     if (searchCategoryFilter === 'ALL') return universalSearchResults;
@@ -3762,7 +3860,7 @@ export default function App() {
       : (devPhoneDigits.length === 11 && devPhoneDigits.startsWith('0') ? `91${devPhoneDigits.slice(1)}` : devPhoneDigits);
     const devPhone = cleanDevPhone || String(rawDevPhone || '');
     const visitIdStr = v.visitId || v.id || v.visitPlanId || 'SRM-VS-2026-000001';
-    const nowStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) + ' at ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    const nowStr = formatDateTimeDDMMYYYY(new Date());
     const stopNumLabel = stopItem ? ` (Stop 0${stopItem.stopNum || stopItem.stopNo || ((stopIndex ?? 0) + 1)})` : '';
 
     // Formulate official Developer WhatsApp confirmation message
@@ -4227,7 +4325,7 @@ export default function App() {
   }
 
   return (
-    <div style={{ display: 'flex', minHeight: '100vh', background: isLight ? '#f8fafc' : '#0b0f19', color: isLight ? '#0f172a' : '#f1f5f9', transition: 'background 0.3s ease, color 0.3s ease' }}>
+    <div style={{ display: 'flex', minHeight: '100vh', width: '100%', maxWidth: '100vw', overflowX: 'clip', background: isLight ? '#f8fafc' : '#0b0f19', color: isLight ? '#0f172a' : '#f1f5f9', transition: 'background 0.3s ease, color 0.3s ease' }}>
       
       {/* SIDEBAR NAVIGATION */}
       {/* MOBILE BACKDROP OVERLAY */}
@@ -4254,16 +4352,41 @@ export default function App() {
         transition: 'left 0.3s ease',
         boxShadow: isMobile && isMobileSidebarOpen ? '4px 0 24px rgba(0,0,0,0.3)' : 'none'
       }}>
-        <div style={{ padding: '16px 20px', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <img 
-            src="/swaramayi-logo.png" 
-            alt="Swaramayi Real Estate Logo" 
-            style={{ height: '48px', objectFit: 'contain', background: '#ffffff', padding: '4px 8px', borderRadius: '10px', boxShadow: '0 2px 10px rgba(0,0,0,0.3)', flexShrink: 0 }} 
-          />
-          <div>
-            <h1 style={{ fontSize: '1.05rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0, lineHeight: '1.2' }}>SWARAMAYI CRM</h1>
-            <p style={{ fontSize: '0.68rem', color: isLight ? '#0284c7' : '#38bdf8', fontWeight: '800', margin: 0 }}>REAL ESTATE MARKETING</p>
+        <div style={{ padding: '16px 20px', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+            <img 
+              src="/swaramayi-logo.png" 
+              alt="Swaramayi Real Estate Logo" 
+              style={{ height: '48px', objectFit: 'contain', background: '#ffffff', padding: '4px 8px', borderRadius: '10px', boxShadow: '0 2px 10px rgba(0,0,0,0.3)', flexShrink: 0 }} 
+            />
+            <div style={{ minWidth: 0 }}>
+              <h1 style={{ fontSize: '1.05rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0, lineHeight: '1.2' }}>SWARAMAYI CRM</h1>
+              <p style={{ fontSize: '0.68rem', color: isLight ? '#0284c7' : '#38bdf8', fontWeight: '800', margin: 0 }}>REAL ESTATE MARKETING</p>
+            </div>
           </div>
+          {isMobile && (
+            <button
+              type="button"
+              onClick={() => setIsMobileSidebarOpen(false)}
+              title="Close Menu"
+              aria-label="Close Menu"
+              style={{
+                background: isLight ? '#f1f5f9' : '#1e293b',
+                color: isLight ? '#0f172a' : '#ffffff',
+                border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                borderRadius: '8px',
+                width: '34px',
+                height: '34px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0
+              }}
+            >
+              <X size={18} />
+            </button>
+          )}
         </div>
 
 
@@ -4383,10 +4506,10 @@ export default function App() {
       )}
 
       {/* MAIN CONTENT AREA */}
-      <main style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+      <main style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, width: '100%', maxWidth: '100%', overflowX: 'clip' }}>
         
         {/* TOP CONTROL HEADER */}
-        <header style={{ position: 'sticky', top: 0, zIndex: 900, background: isLight ? '#ffffff' : '#0f172a', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: isMobile ? '8px 12px' : '12px 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: isMobile ? '8px' : '12px', flexWrap: 'wrap' }}>
+        <header style={{ position: 'sticky', top: 0, zIndex: 900, width: '100%', maxWidth: '100%', boxSizing: 'border-box', background: isLight ? '#ffffff' : '#0f172a', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: isMobile ? '8px 12px' : '12px 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: isMobile ? '8px' : '12px', flexWrap: 'wrap' }}>
           {isMobile && (
             <button 
               onClick={() => setIsMobileSidebarOpen(!isMobileSidebarOpen)}
@@ -4396,7 +4519,7 @@ export default function App() {
               <Menu size={20} />
             </button>
           )}
-          <div style={{ position: 'relative', flex: isMobile ? '1' : '0 0 480px', minWidth: isMobile ? '0' : '480px' }}>
+          <div style={{ position: 'relative', flex: isMobile ? '1 1 0%' : '1 1 320px', minWidth: 0, maxWidth: isMobile ? '100%' : '520px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', background: isLight ? '#f1f5f9' : '#1e293b', border: isSearchFocused ? '2px solid #38bdf8' : '1px solid #0284c7', padding: '6px 12px', borderRadius: '8px', transition: 'all 0.2s ease' }}>
               <Search size={16} color="#38bdf8" />
               <input
@@ -4462,7 +4585,7 @@ export default function App() {
                   style={{ position: 'fixed', inset: 0, zIndex: 99990 }} 
                   onClick={() => setIsSearchFocused(false)} 
                 />
-                <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, marginTop: '8px', background: isLight ? '#ffffff' : '#0f172a', border: '1px solid #0284c7', borderRadius: '12px', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.5), 0 8px 10px -6px rgba(0,0,0,0.5)', zIndex: 99999, overflow: 'hidden', display: 'flex', flexDirection: 'column', maxHeight: '520px' }}>
+                <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, marginTop: '8px', background: isLight ? '#ffffff' : '#0f172a', border: '1px solid #0284c7', borderRadius: '12px', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.5), 0 8px 10px -6px rgba(0,0,0,0.5)', zIndex: 99999, overflow: 'hidden', display: 'flex', flexDirection: 'column', maxHeight: 'min(520px, calc(100vh - 120px))' }}>
                   
                   {/* SEARCH HEADER & CATEGORY FILTERS */}
                   <div style={{ padding: '10px 14px', background: isLight ? '#f8fafc' : '#1e293b', borderBottom: isLight ? '1px solid #e2e8f0' : '1px solid #334155', display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -4580,10 +4703,10 @@ export default function App() {
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: isMobile ? '8px' : '10px', width: isMobile ? '100%' : 'auto', justifyContent: isMobile ? 'space-between' : 'flex-end', flexWrap: 'nowrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: isMobile ? '6px' : '8px', width: isMobile ? '100%' : 'auto', maxWidth: '100%', minWidth: 0, justifyContent: isMobile ? 'space-between' : 'flex-end', flexWrap: 'wrap' }}>
 
             {/* 🔔 LIVE DYNAMIC FOLLOW-UP CALL ALERTS NOTIFICATION BELL */}
-            <div style={{ position: 'relative', flex: isMobile ? 1 : 'none', display: 'flex' }}>
+            <div ref={callAlertsWrapperRef} style={{ position: 'relative', flex: isMobile ? '1 1 auto' : 'none', minWidth: 0, display: 'flex' }}>
               <button
                 type="button"
                 onClick={() => setShowNotificationDrawer(!showNotificationDrawer)}
@@ -4617,7 +4740,7 @@ export default function App() {
 
               {/* DROPDOWN MENU */}
               {showNotificationDrawer && (
-                <div style={{ position: 'absolute', left: isMobile ? 0 : 'auto', right: 0, top: '42px', width: isMobile ? '310px' : '420px', background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #0284c7', borderRadius: '12px', boxShadow: '0 10px 30px rgba(0,0,0,0.4)', zIndex: 1000, padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ position: 'absolute', left: alignAlertLeft ? 0 : 'auto', right: alignAlertLeft ? 'auto' : 0, top: '42px', width: isMobile ? 'min(340px, calc(100vw - 24px))' : 'min(420px, calc(100vw - 320px))', maxHeight: 'calc(100vh - 140px)', background: isLight ? '#ffffff' : '#1e293b', border: '2px solid #0284c7', borderRadius: '12px', boxShadow: '0 10px 30px rgba(0,0,0,0.4)', zIndex: 1000, padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '8px', gap: '8px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <PhoneCall size={16} color="#38bdf8" />
@@ -4679,7 +4802,7 @@ export default function App() {
                     </div>
                   )}
 
-                  <div style={{ maxHeight: '340px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ flex: '1 1 auto', minHeight: 0, maxHeight: '340px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     {filteredAlerts.length === 0 ? (
                       <div style={{ textAlign: 'center', padding: '20px', color: isLight ? '#64748b' : '#94a3b8', fontSize: '0.8rem' }}>
                         🎉 No active call alerts in this view!
@@ -4688,6 +4811,7 @@ export default function App() {
                       filteredAlerts.map(notif => {
                         const liveMatch = alertLiveMatchMap.get(notif.id);
                         const displayStoredLocation = liveMatch?.pageLocation || notif.storageLocation;
+                        const recordId = notif.leadNumber || notif.followupId || notif.site_visit_code || liveMatch?.id || notif.customer_number || '';
                         return (
                         <div key={notif.id} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: notif.isOverdue ? '1px solid #ef4444' : '1px solid #0284c7', borderRadius: '8px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
@@ -4700,7 +4824,7 @@ export default function App() {
                               </strong>
                             </div>
                             <span style={{ fontSize: '0.66rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', whiteSpace: 'nowrap', flexShrink: 0 }}>
-                              📅 {notif.displayDate || notif.scheduled_date}{notif.displayTime ? ` • ${notif.displayTime}` : ''}
+                              📅 {notif.displayDate || formatDateDDMMYYYY(notif.scheduled_date, notif.scheduled_date || '')}{notif.displayTime ? ` • ${notif.displayTime}` : ''}
                             </span>
                           </div>
                           <div style={{ fontSize: '0.78rem', color: isLight ? '#0f172a' : '#ffffff', fontWeight: '700' }}>
@@ -4713,7 +4837,7 @@ export default function App() {
                           )}
                           {displayStoredLocation && (
                             <div style={{ fontSize: '0.67rem', color: isLight ? '#0369a1' : '#7dd3fc', fontWeight: '700', background: isLight ? '#e0f2fe' : 'rgba(2, 132, 199, 0.14)', border: isLight ? '1px solid #bae6fd' : '1px solid rgba(56, 189, 248, 0.25)', borderRadius: '4px', padding: '3px 6px' }}>
-                              📂 Stored in: {displayStoredLocation}
+                              📂 Stored in: {displayStoredLocation}{recordId ? ` (${recordId})` : ''}
                             </div>
                           )}
                           <div style={{ display: 'flex', gap: '6px', marginTop: '3px' }}>
@@ -5321,6 +5445,7 @@ export default function App() {
               setShowIndividualStopModal={setShowIndividualStopModal}
               scheduledVisits={scheduledVisits}
               properties={properties}
+              developers={developers}
               projectVisitAgreements={projectVisitAgreements}
               handleMarkVisitDoneAndNotifyDeveloper={handleMarkVisitDoneAndNotifyDeveloper}
               setShowPvaDocumentModal={setShowPvaDocumentModal}

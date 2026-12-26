@@ -5,6 +5,8 @@ import { PaginationControls, getPaginationSlice } from './PaginationControls';
 import { SearchablePropertySelect } from './SearchablePropertySelect';
 import { SearchableCustomerSelect } from './SearchableCustomerSelect';
 import { getProperPropertyLocation } from '../utils/googleMapsLoader';
+import { DateInputDDMMYYYY } from './DateInputDDMMYYYY';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../utils/dateFormat';
 
 const parseSafeMoney = (val: any, fallback = 0): number => {
   if (val === undefined || val === null || val === '') return fallback;
@@ -772,20 +774,18 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', background: isLight ? '#ffffff' : '#1e293b', padding: '10px 14px', borderRadius: '8px', border: '1px solid #38bdf8', flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <label style={{ fontSize: '0.75rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8' }}>From Date:</label>
-              <input 
-                type="date" 
+              <DateInputDDMMYYYY 
                 value={startDateFilter} 
-                onChange={(e) => setStartDateFilter(e.target.value)} 
-                style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '4px 8px', borderRadius: '4px', fontSize: '0.78rem' }} 
+                onChange={setStartDateFilter} 
+                style={{ width: '145px', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '4px 28px 4px 8px', borderRadius: '4px', fontSize: '0.78rem' }} 
               />
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <label style={{ fontSize: '0.75rem', fontWeight: '800', color: isLight ? '#64748b' : '#94a3b8' }}>To Date:</label>
-              <input 
-                type="date" 
+              <DateInputDDMMYYYY 
                 value={endDateFilter} 
-                onChange={(e) => setEndDateFilter(e.target.value)} 
-                style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '4px 8px', borderRadius: '4px', fontSize: '0.78rem' }} 
+                onChange={setEndDateFilter} 
+                style={{ width: '145px', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '4px 28px 4px 8px', borderRadius: '4px', fontSize: '0.78rem' }} 
               />
             </div>
           </div>
@@ -899,7 +899,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                         🏛️ {i.branch_name || 'Head Office (Kolkata)'}
                       </div>
                       <div style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '2px' }}>
-                        📅 {i.created_date || '2026-08-25'}
+                        📅 {formatDateDDMMYYYY(i.created_date || '2026-08-25', '25-08-2026')}
                       </div>
                     </td>
 
@@ -1977,11 +1977,10 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
 
                 <div>
                   <label style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800', display: 'block', marginBottom: '4px' }}>Invoice Date *</label>
-                  <input 
-                    type="date" 
+                  <DateInputDDMMYYYY 
                     value={editInvoiceForm.created_date || ''} 
-                    onChange={(e) => setEditInvoiceForm({ ...editInvoiceForm, created_date: e.target.value })}
-                    style={{ width: '100%', background: isLight ? '#ffffff' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 10px', borderRadius: '6px', fontSize: '0.85rem' }}
+                    onChange={(val) => setEditInvoiceForm({ ...editInvoiceForm, created_date: val })}
+                    style={{ width: '100%', background: isLight ? '#ffffff' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 28px 8px 10px', borderRadius: '6px', fontSize: '0.85rem' }}
                     required
                   />
                 </div>
@@ -4215,7 +4214,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
                 </div>
 
                 <div style={{ fontSize: '0.74rem', color: activeT.headerAddress || '#334155', fontWeight: '700' }}>
-                  📅 Date: <strong style={{ color: activeT.headerTitle || '#0f172a' }}>{showPrintInvoiceModal.invoice.created_date || '2026-08-29'}</strong>
+                  📅 Date: <strong style={{ color: activeT.headerTitle || '#0f172a' }}>{formatDateDDMMYYYY(showPrintInvoiceModal.invoice.created_date || '2026-08-29', '29-08-2026')}</strong>
                 </div>
               </div>
 
@@ -4718,8 +4717,8 @@ export const PublicInvoiceCheckoutView: React.FC<PublicInvoiceCheckoutViewProps>
     ? payCalc.totalPayable
     : (invoiceData?.payment_submitted_amount || displayPayableAmount);
   const receiptDateStr = invoiceData?.payment_submitted_at
-    ? new Date(invoiceData.payment_submitted_at).toLocaleString('en-IN')
-    : new Date().toLocaleDateString('en-IN');
+    ? formatDateTimeDDMMYYYY(invoiceData.payment_submitted_at, formatDateDDMMYYYY(new Date()))
+    : formatDateDDMMYYYY(new Date());
 
   return (
     <div id="printable-payment-receipt" style={{ minHeight: '100vh', width: '100vw', background: '#0f172a', color: '#ffffff', fontFamily: 'system-ui, -apple-system, sans-serif', display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '32px 16px', boxSizing: 'border-box' }}>
@@ -4797,7 +4796,7 @@ export const PublicInvoiceCheckoutView: React.FC<PublicInvoiceCheckoutViewProps>
                   <div><span style={{ color: '#64748b' }}>Name: </span><strong style={{ color: '#0f172a' }}>{invoiceData?.customer_name || invoiceData?.developer_name || 'Customer'}</strong></div>
                   {invoiceData?.payer_name && <div><span style={{ color: '#64748b' }}>Payer Name: </span><strong>{invoiceData.payer_name}</strong></div>}
                   <div><span style={{ color: '#64748b' }}>Branch: </span><strong>{resolvedBank.branch_name || 'Head Office (Kolkata)'}</strong></div>
-                  <div><span style={{ color: '#64748b' }}>Invoice Date: </span><strong>{invoiceData?.created_date || '-'}</strong></div>
+                  <div><span style={{ color: '#64748b' }}>Invoice Date: </span><strong>{formatDateDDMMYYYY(invoiceData?.created_date, '-')}</strong></div>
                 </div>
               </div>
 

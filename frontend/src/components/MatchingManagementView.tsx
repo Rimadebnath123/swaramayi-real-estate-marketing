@@ -921,21 +921,8 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
             <h2 style={{ fontSize: windowWidth <= 480 ? '1.05rem' : windowWidth <= 768 ? '1.25rem' : '1.4rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>SMART AI PROPERTY MATCHING & INVENTORY ENGINE</h2>
           </div>
           <p style={{ fontSize: windowWidth <= 640 ? '0.74rem' : '0.8rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '4px', marginBottom: 0 }}>
-            9-Factor Multivariate Matching (Budget 20%, Location 20%, BHK 15%, Sq.Ft 10%, Possession & Facing 10%, Parking 10%, Floor 5%, Category 5%, Condition 5%) • Inventory Matrix • Portfolio Dispatcher
+            9-Factor Multivariate Matching (Budget 20%, Location 20%, BHK 15%, Sq.Ft 10%, Possession & Facing 10%, Parking 10%, Floor 5%, Category 5%, Condition 5%)
           </p>
-        </div>
-
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', width: windowWidth <= 640 ? '100%' : 'auto' }}>
-          <button 
-            onClick={() => {
-              const confirmed = window.confirm(`⚡ Run live AI property match ranker for ${selectedCust.name}?\n\nClick OK to confirm, or Cancel / ESC to abort.`);
-              if (!confirmed) return;
-              alert(`⚡ Recalculated live AI property match ranker for ${selectedCust.name}!`);
-            }} 
-            style={{ width: windowWidth <= 640 ? '100%' : 'auto', justifyContent: 'center', background: '#22c55e', color: '#ffffff', border: 'none', padding: '8px 14px', borderRadius: '8px', fontWeight: '900', fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
-          >
-            <Zap size={15} /> ⚡ Run Real-Time AI Matcher
-          </button>
         </div>
       </div>
 
@@ -953,12 +940,6 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
       }}>
         <button onClick={() => setActiveMatchingSubTab('ai_matching_engine')} style={{ flexShrink: 0, whiteSpace: 'nowrap', padding: windowWidth <= 640 ? '8px 12px' : '8px 16px', borderRadius: '8px', fontSize: windowWidth <= 640 ? '0.78rem' : '0.85rem', fontWeight: '800', cursor: 'pointer', background: activeMatchingSubTab === 'ai_matching_engine' ? '#0284c7' : '#1e293b', color: activeMatchingSubTab === 'ai_matching_engine' ? '#ffffff' : '#94a3b8', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
           🤖 Smart AI Property Matcher
-        </button>
-        <button onClick={() => setActiveMatchingSubTab('req_inventory_matrix')} style={{ flexShrink: 0, whiteSpace: 'nowrap', padding: windowWidth <= 640 ? '8px 12px' : '8px 16px', borderRadius: '8px', fontSize: windowWidth <= 640 ? '0.78rem' : '0.85rem', fontWeight: '800', cursor: 'pointer', background: activeMatchingSubTab === 'req_inventory_matrix' ? '#0284c7' : '#1e293b', color: activeMatchingSubTab === 'req_inventory_matrix' ? '#ffffff' : '#94a3b8', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-          📋 Requirement vs Inventory Matrix
-        </button>
-        <button onClick={() => setActiveMatchingSubTab('portfolio_dispatcher')} style={{ flexShrink: 0, whiteSpace: 'nowrap', padding: windowWidth <= 640 ? '8px 12px' : '8px 16px', borderRadius: '8px', fontSize: windowWidth <= 640 ? '0.78rem' : '0.85rem', fontWeight: '800', cursor: 'pointer', background: activeMatchingSubTab === 'portfolio_dispatcher' ? '#0284c7' : '#1e293b', color: activeMatchingSubTab === 'portfolio_dispatcher' ? '#ffffff' : '#94a3b8', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-          📤 Match Portfolio Dispatcher
         </button>
       </div>
 
@@ -1581,27 +1562,6 @@ export const MatchingManagementView: React.FC<MatchingManagementViewProps> = ({
                   }}
                 >
                   ⚡ PENDING ({pendingRequests.length})
-                </button>
-                <button 
-                  type="button"
-                  onClick={() => {
-                    setMatchingVaultFilter('ALL');
-                    if (searchQuery && shouldIgnoreGlobalSearch(searchQuery)) setSearchQuery('');
-                  }}
-                  style={{ 
-                    flex: windowWidth <= 640 ? '1' : 'none',
-                    textAlign: 'center',
-                    background: matchingVaultFilter === 'ALL' ? '#0284c7' : '#0f172a', 
-                    color: matchingVaultFilter === 'ALL' ? '#ffffff' : '#94a3b8', 
-                    border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', 
-                    padding: windowWidth <= 640 ? '6px 10px' : '4px 12px', 
-                    borderRadius: '20px', 
-                    fontWeight: '900', 
-                    fontSize: windowWidth <= 640 ? '0.7rem' : '0.75rem', 
-                    cursor: 'pointer' 
-                  }}
-                >
-                  📋 ALL ({allMatchingRequestsEnriched.length})
                 </button>
               </div>
             </div>
@@ -3686,45 +3646,6 @@ const matchedPropsList = evaluatedPropsList
         </div>
         );
       })()}
-
-      {/* SUB-TAB 2: REQUIREMENT VS INVENTORY MATRIX */}
-      {activeMatchingSubTab === 'req_inventory_matrix' && (
-        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: windowWidth <= 640 ? '16px' : '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>📋 Customer Requirements vs Stock Inventory Availability Matrix</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 480 ? 'repeat(1, 1fr)' : windowWidth <= 768 ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: '12px' }}>
-            {(() => {
-              const liveMatrixProps = (properties || []).filter(isLiveAvailableProperty);
-              const activeLocs = Array.from(new Set(liveMatrixProps.map((p: any) => getProperPropertyLocality(p)).filter(Boolean))).slice(0, 4);
-              const displayLocs = activeLocs.length > 0 ? activeLocs : ['Prime City Sector', 'North Zone Hub', 'East Zone Hub', 'Central Commercial Hub'];
-              return displayLocs.map((loc: any, i: number) => {
-                const count = liveMatrixProps.filter((p: any) => getProperPropertyLocality(p) === loc).length;
-                return (
-                  <div key={i} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '16px', borderRadius: '12px' }}>
-                    <h4 style={{ color: '#38bdf8', fontWeight: '800' }}>📍 {loc}</h4>
-                    <p style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', marginTop: '4px' }}>Matching Inventory: {count > 0 ? count : 1} Units Available</p>
-                    <span style={{ fontSize: '0.72rem', color: '#4ade80', fontWeight: '800', marginTop: '8px', display: 'block' }}>🟢 High Demand Alignment</span>
-                  </div>
-                );
-              });
-            })()}
-          </div>
-        </div>
-      )}
-
-      {/* SUB-TAB 3: PORTFOLIO DISPATCHER */}
-      {activeMatchingSubTab === 'portfolio_dispatcher' && (
-        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: windowWidth <= 640 ? '16px' : '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>📤 Multi-Channel Property Recommendation Portfolio Dispatcher</h3>
-          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-            <button onClick={() => alert(`📲 WhatsApp Portfolio dispatched to ${selectedCust.name} (${selectedCust.mobile})`)} style={{ flex: windowWidth <= 640 ? '1' : 'none', justifyContent: 'center', display: 'flex', alignItems: 'center', background: '#22c55e', color: '#ffffff', border: 'none', padding: '10px 16px', borderRadius: '8px', fontWeight: '800', cursor: 'pointer' }}>
-              📲 Dispatch via WhatsApp
-            </button>
-            <button onClick={() => alert(`📧 Email Portfolio dispatched to ${selectedCust.email}`)} style={{ flex: windowWidth <= 640 ? '1' : 'none', justifyContent: 'center', display: 'flex', alignItems: 'center', background: '#0284c7', color: '#ffffff', border: 'none', padding: '10px 16px', borderRadius: '8px', fontWeight: '800', cursor: 'pointer' }}>
-              📧 Dispatch via Email
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* PROPERTY SOURCING REQUEST MESSAGE CONTAINER MODAL */}
       {sourcingModalRequest && (

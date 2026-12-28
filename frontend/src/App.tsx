@@ -1623,7 +1623,7 @@ export default function App() {
       }, new Map<string, any>()).values()
     );
 
-    return deduped.sort((a, b) => {
+    return deduped.sort((a: any, b: any) => {
       if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
       return (a.sortTs || 0) - (b.sortTs || 0);
     });
@@ -2580,6 +2580,25 @@ export default function App() {
 
   // Note: All writes to MongoDB Atlas are dispatched explicitly on user actions (Create/Update/Delete)
 
+  // Shared helper to identify Visit Done records (matches VisitManagementView.tsx)
+  const isVisitDoneRecord = (v: any): boolean => {
+    if (!v) return false;
+    const st = String(v.status || '').toUpperCase().trim();
+    const vst = String(v.visit_status || '').toUpperCase().trim();
+    if (
+      st === 'RETURNED_TO_COST_SHEET' || st === 'SHIFTED_TO_MATCHING' || st === 'CANCELLED' || st === 'BOOKED' ||
+      vst === 'RETURNED_TO_COST_SHEET' || vst === 'SHIFTED_TO_MATCHING' || vst === 'CANCELLED' || vst === 'BOOKED' ||
+      v.bookingStatus === 'BOOKED'
+    ) {
+      return false;
+    }
+    return Boolean(
+      v.sent_to_visit_done === true ||
+      st === 'SENT_TO_VISIT_DONE' ||
+      vst === 'SENT_TO_VISIT_DONE'
+    );
+  };
+
   // DYNAMIC UNIVERSAL SEARCH ENGINE MATCHES ACROSS ALL CRM DATA VAULTS
   // Shared by both Universal Search dropdown and Call Alerts "View Records" so both always agree 100%
   const computeUniversalSearchMatches = React.useCallback((rawQuery: string) => {
@@ -2966,13 +2985,16 @@ export default function App() {
       const status = (v.status || 'SCHEDULED').toString();
       const stUp = status.toUpperCase();
 
+      const isDone = isVisitDoneRecord(v);
       const visitPageLocation = stUp === 'SENT_TO_FOLLOWUP' || stUp === 'FOLLOWUP'
         ? 'Visit Management → Need to Followup'
         : stUp === 'NOT_INTERESTED'
           ? 'Lead Management → Not Interested'
-          : (stUp === 'COMPLETED' || stUp === 'VISIT_DONE' || stUp === 'OTP_VERIFIED' || v.otpVerified)
-            ? 'Visit Management → OTP Verification & Check-In'
-            : 'Visit Management → Scheduled Site Visits';
+          : isDone
+            ? 'Visit Management → Visit Done'
+            : (stUp === 'OTP_VERIFIED' || v.otpVerified)
+              ? 'Visit Management → OTP Verification & Check-In'
+              : 'Visit Management → Scheduled Site Visits';
 
       if (matchesQuery(id, cust, mobile, pCode, prop, date, status, v.costSheetId, v.customerNumber, v.customerId, v.notes, v.remarks)) {
         results.push({
@@ -2998,7 +3020,11 @@ export default function App() {
               setActiveTab('visit_management');
               setActiveVisitSubTab('need_to_followup');
               setSearchQuery(mobile || cust || id);
-            } else if (stUp === 'COMPLETED' || stUp === 'VISIT_DONE' || stUp === 'OTP_VERIFIED' || v.otpVerified) {
+            } else if (isDone) {
+              setActiveTab('visit_management');
+              setActiveVisitSubTab('visit_done');
+              setSearchQuery(id || mobile || cust);
+            } else if (stUp === 'OTP_VERIFIED' || v.otpVerified) {
               setActiveTab('visit_management');
               setActiveVisitSubTab('visit_otp_checkin');
               setSearchQuery(id || mobile || cust);
@@ -4559,9 +4585,22 @@ export default function App() {
                   } else if (q.startsWith('FOL-')) {
                     setActiveTab('visit_management');
                     setActiveVisitSubTab('need_to_followup');
-                  } else if (q.startsWith('SRM-VS-') || q.startsWith('VIS-')) {
+                  } else if (q.startsWith('VD-') || q.startsWith('VISIT-DONE')) {
                     setActiveTab('visit_management');
-                    setActiveVisitSubTab('visit_scheduler');
+                    setActiveVisitSubTab('visit_done');
+                  } else if (q.startsWith('SRM-VS-') || q.startsWith('VIS-')) {
+                    const isDone = [...(scheduledVisits || []), ...(visitPlans || [])].some((v: any) => {
+                      if (!isVisitDoneRecord(v)) return false;
+                      const csAsVs = typeof v?.costSheetId === 'string' && v.costSheetId.toUpperCase().startsWith('COST-SHEET-')
+                        ? v.costSheetId.toUpperCase().replace('COST-SHEET-', 'SRM-VS-')
+                        : '';
+                      const ids = [v?.visitId, v?.visitPlanId, v?.visitScheduleId, v?.id, csAsVs]
+                        .filter(Boolean)
+                        .map((x: any) => String(x).trim().toUpperCase());
+                      return ids.some((vid) => vid.includes(q));
+                    });
+                    setActiveTab('visit_management');
+                    setActiveVisitSubTab(isDone ? 'visit_done' : 'visit_scheduler');
                   } else if (q.startsWith('SRM-AGR-') || q.startsWith('AGR-')) {
                     setActiveTab('agreement_management');
                   } else if (q.startsWith('SRM-INV-') || q.startsWith('INV-')) {
@@ -5359,6 +5398,9 @@ export default function App() {
               maskPhone={maskPhone}
               setActiveTab={setActiveTab}
               setSelectedMatchingId={setSelectedMatchingId}
+              matchingRequestsQueue={matchingRequestsQueue}
+              setMatchingRequestsQueue={setMatchingRequestsQueue}
+              setActiveMatchingSubTab={setActiveMatchingSubTab}
               individualCostSheets={individualCostSheets}
               costSheetShares={costSheetShares}
               scheduledVisits={scheduledVisits}

@@ -43,6 +43,9 @@ interface PropertySourcingRequestsViewProps {
   maskPhone: (phone: string) => string;
   setActiveTab: (tab: string) => void;
   setSelectedMatchingId?: (id: string) => void;
+  matchingRequestsQueue?: any[];
+  setMatchingRequestsQueue?: React.Dispatch<React.SetStateAction<any[]>>;
+  setActiveMatchingSubTab?: (tab: string) => void;
   individualCostSheets?: any[];
   costSheetShares?: any[];
   scheduledVisits?: any[];
@@ -68,6 +71,9 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
   maskPhone,
   setActiveTab,
   setSelectedMatchingId,
+  matchingRequestsQueue = [],
+  setMatchingRequestsQueue,
+  setActiveMatchingSubTab,
   individualCostSheets = [],
   costSheetShares = [],
   scheduledVisits = [],
@@ -224,8 +230,9 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
     const targetMob = (req.mobile || '').toString().replace(/\D/g, '').slice(-10);
     const targetReqId = (req.id || req.sourcing_id || '').toString().trim().toLowerCase();
 
+    let updatedSourcingList = sourcingRequests || [];
     if (setSourcingRequests) {
-      const nextList = (sourcingRequests || []).filter((r: any) => {
+      updatedSourcingList = (sourcingRequests || []).filter((r: any) => {
         const rId = (r.id || r.sourcing_id || '').toString().trim().toLowerCase();
         const rCustNo = (r.customer_number || r.customer_id || r.customerNumber || '').toString().trim().toLowerCase();
         const rMob = (r.mobile || '').toString().replace(/\D/g, '').slice(-10);
@@ -235,26 +242,95 @@ export const PropertySourcingRequestsView: React.FC<PropertySourcingRequestsView
         if (targetMob && rMob && targetMob.length >= 7 && targetMob === rMob) return false;
         return true;
       });
-      setSourcingRequests(nextList);
+      setSourcingRequests(updatedSourcingList);
       const delKey = req.id || req.sourcing_id || '';
       if (delKey) {
         const delUrl = (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'))
           ? `http://${window.location.hostname}:5000/api/v1/crm/sourcing-requests/${encodeURIComponent(delKey)}`
           : `/api/v1/crm/sourcing-requests/${encodeURIComponent(delKey)}`;
-        fetch(delUrl, { method: 'DELETE', credentials: 'include' })
-          .then(r => {
-            if (!r.ok && syncAllToMongoDB) syncAllToMongoDB({ sourcing_requests: nextList });
-          })
-          .catch(() => {
-            if (syncAllToMongoDB) syncAllToMongoDB({ sourcing_requests: nextList });
-          });
-      } else if (syncAllToMongoDB) {
-        syncAllToMongoDB({ sourcing_requests: nextList });
+        fetch(delUrl, { method: 'DELETE', credentials: 'include' }).catch(() => {});
       }
+    }
+
+    // Restore / upsert customer into matchingRequestsQueue as PENDING
+    const linkedCust = (customers || []).find((c: any) => {
+      const cNo = String(c?.customer_number || c?.customer_id || c?.id || '').trim().toLowerCase();
+      const cMob = String(c?.mobile || c?.phone || '').replace(/\D/g, '').slice(-10);
+      return (targetCustNo && cNo && cNo === targetCustNo) || (targetMob.length >= 7 && cMob.length >= 7 && cMob === targetMob);
+    });
+
+    const leadDet = req.lead_details || {};
+    const restoredMatchReq = {
+      id: originalMatchingId,
+      requestId: originalMatchingId,
+      date: formatDateDDMMYYYY(new Date().toISOString(), '28-12-2026'),
+      customerName: req.customer_name || req.customerName || linkedCust?.name || linkedCust?.full_name || 'Customer',
+      customerNumber: req.customer_number || req.customer_id || linkedCust?.customer_number || '',
+      leadId: leadDet.lead_id || linkedCust?.lead_number || '',
+      requirementId: leadDet.requirement_id || linkedCust?.requirement_id || originalMatchingId.replace('SRM-MAT-', 'SRM-REQ-'),
+      mobile: req.mobile || linkedCust?.mobile || linkedCust?.phone || '',
+      email: req.email || linkedCust?.email || '',
+      purpose: req.investment_purpose || leadDet.investment_purpose || linkedCust?.investment_purpose || 'Self / End Use',
+      propertyType: req.property_type || leadDet.property_type || linkedCust?.property_type || 'Flat / Apartment',
+      configuration: req.configuration || req.bhk || leadDet.configuration || linkedCust?.configuration || '2BHK',
+      budget: req.budget || linkedCust?.budget || '',
+      budget_min: req.budget_min ?? leadDet.budget_min ?? linkedCust?.budget_min ?? 2500000,
+      budget_max: req.budget_max ?? leadDet.budget_max ?? linkedCust?.budget_max ?? 5000000,
+      preferredArea: req.preferred_locality || req.preferredArea || req.locality || linkedCust?.preferredArea || linkedCust?.preferred_location || '',
+      secondaryAreas: req.secondary_areas || linkedCust?.secondary_areas || '',
+      radiusKm: req.radius_km ?? leadDet.radius_km ?? linkedCust?.radius_km ?? 2,
+      possessionStatus: req.possession_status || leadDet.possession_status || linkedCust?.possession_status || 'Ready to Move',
+      facing: req.facing || leadDet.facing || linkedCust?.facing || 'Open / Any Facing',
+      assignedExecutive: req.assigned_executive || req.assignedExecutive || linkedCust?.assigned_salesperson || 'Avishek Das',
+      priority: req.priority || linkedCust?.priority || 'HOT',
+      status: 'PENDING',
+      costSheetId: undefined,
+      handoffNote: 'Shifted back from Property Sourcing Requests',
+      notes: `Shifted back from Property Sourcing Requests (${req.id || req.sourcing_id || ''})`
+    };
+
+    const existingQueue = matchingRequestsQueue || [];
+    let matchedExisting = false;
+    const updatedQueue = existingQueue.map((item: any) => {
+      const iId = String(item?.requestId || item?.id || '').trim().toLowerCase();
+      const iCust = String(item?.customerNumber || item?.customerId || '').trim().toLowerCase();
+      const iMob = String(item?.mobile || '').replace(/\D/g, '').slice(-10);
+      const isMatch =
+        (originalMatchingId && iId === originalMatchingId.toLowerCase()) ||
+        (targetCustNo && iCust === targetCustNo) ||
+        (targetMob.length >= 7 && iMob === targetMob);
+      if (isMatch) {
+        matchedExisting = true;
+        return {
+          ...item,
+          ...restoredMatchReq,
+          requestId: item.requestId || restoredMatchReq.requestId,
+          id: item.id || restoredMatchReq.id,
+          status: 'PENDING',
+          costSheetId: undefined,
+          handoffNote: 'Shifted back from Property Sourcing Requests'
+        };
+      }
+      return item;
+    });
+    const finalQueue = matchedExisting ? updatedQueue : [restoredMatchReq, ...updatedQueue];
+
+    if (setMatchingRequestsQueue) {
+      setMatchingRequestsQueue(finalQueue);
+    }
+
+    if (syncAllToMongoDB) {
+      syncAllToMongoDB({
+        sourcing_requests: updatedSourcingList,
+        matching_requests: finalQueue
+      });
     }
 
     if (setSelectedMatchingId) {
       setSelectedMatchingId(originalMatchingId);
+    }
+    if (setActiveMatchingSubTab) {
+      setActiveMatchingSubTab('ai_matching_engine');
     }
 
     setActiveTab('matching_management');

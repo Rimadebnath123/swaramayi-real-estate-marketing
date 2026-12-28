@@ -2071,17 +2071,6 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
         <h2 style={{ fontSize: windowWidth <= 480 ? '1.05rem' : windowWidth <= 640 ? '1.15rem' : '1.25rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>CUSTOMER MANAGEMENT</h2>
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', width: windowWidth <= 640 ? '100%' : 'auto' }}>
-          <button onClick={() => setShowCreateShareModal(true)} style={{ width: windowWidth <= 480 ? '100%' : 'auto', justifyContent: 'center', background: 'linear-gradient(135deg, #38bdf8 0%, #0284c7 100%)', color: '#0f172a', border: 'none', padding: '8px 14px', borderRadius: '8px', fontWeight: '900', fontSize: windowWidth <= 640 ? '0.78rem' : '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', boxShadow: '0 4px 12px rgba(56, 189, 248, 0.3)' }}>
-            <Plus size={15} color="#0f172a" /> + Create Details against Customer ID
-          </button>
-          <button onClick={handleOpenAddCustomerModal} style={{ width: windowWidth <= 480 ? '100%' : 'auto', justifyContent: 'center', background: '#0284c7', color: '#ffffff', border: 'none', padding: '8px 14px', borderRadius: '8px', fontWeight: '800', fontSize: windowWidth <= 640 ? '0.78rem' : '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <UserPlus size={15} /> + Add Customer Master
-          </button>
-          {isStrictSuperAdmin && (
-            <button onClick={handleDeleteAllCurrentInside} style={{ width: windowWidth <= 480 ? '100%' : 'auto', justifyContent: 'center', background: '#ef4444', color: '#ffffff', border: 'none', padding: '8px 14px', borderRadius: '8px', fontWeight: '900', fontSize: windowWidth <= 640 ? '0.78rem' : '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Trash2 size={15} color="#ffffff" /> 🗑️ Delete All Current Inside
-            </button>
-          )}
           <button 
             onClick={() => {
               if (setCustomers) {
@@ -2130,9 +2119,6 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
         </button>
         <button onClick={() => setActiveCustomerSubTab('customer_360_profile')} style={{ flexShrink: 0, whiteSpace: 'nowrap', padding: windowWidth <= 640 ? '6px 12px' : '8px 14px', borderRadius: '8px', fontSize: windowWidth <= 640 ? '0.78rem' : '0.82rem', fontWeight: '800', cursor: 'pointer', background: activeCustomerSubTab === 'customer_360_profile' ? '#0284c7' : '#1e293b', color: activeCustomerSubTab === 'customer_360_profile' ? '#ffffff' : '#94a3b8', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
           🔍 Customer 360° Profile
-        </button>
-        <button onClick={() => setActiveCustomerSubTab('anti_leakage_engine')} style={{ flexShrink: 0, whiteSpace: 'nowrap', padding: windowWidth <= 640 ? '6px 12px' : '8px 14px', borderRadius: '8px', fontSize: windowWidth <= 640 ? '0.78rem' : '0.82rem', fontWeight: '800', cursor: 'pointer', background: activeCustomerSubTab === 'anti_leakage_engine' ? '#ef4444' : '#1e293b', color: activeCustomerSubTab === 'anti_leakage_engine' ? '#ffffff' : '#94a3b8', border: '1px solid #ef4444' }}>
-          🚨 Anti-Leakage Detection
         </button>
       </div>
 

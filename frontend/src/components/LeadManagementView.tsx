@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { GitMerge, Calendar, Sparkles, UserPlus, Search, X, ArrowDown } from 'lucide-react';
+import { GitMerge, Calendar, Sparkles, UserPlus, Search, X, ArrowDown, ArrowLeft } from 'lucide-react';
 import { reserveNextCodeFromBackend } from '../utils/sequenceService';
 import { DateInputDDMMYYYY } from './DateInputDDMMYYYY';
 import { formatDateDDMMYYYY } from '../utils/dateFormat';
@@ -16,6 +16,36 @@ export const getLocalTodayDateStr = (): string => {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+};
+
+export const LEAD_SOURCE_CHANNELS = [
+  'Facebook',
+  'Google Ads',
+  'Website',
+  '99acres',
+  'MagicBricks',
+  'Housing.com',
+  'Direct Intake / Inbound Call',
+  'Referral',
+  'Walk-in Visitor',
+  'Others'
+] as const;
+
+export type LeadSourceChannel = typeof LEAD_SOURCE_CHANNELS[number];
+
+export const normalizeLeadSourceChannel = (rawSource?: string): LeadSourceChannel => {
+  const s = String(rawSource || '').trim().toLowerCase();
+  if (!s) return 'Others';
+  if (s.includes('facebook') || s.includes('meta') || s.includes('instagram') || s === 'fb') return 'Facebook';
+  if (s.includes('google') || s.includes('adwords') || s.includes('gads')) return 'Google Ads';
+  if (s.includes('website') || s === 'web' || s.includes('web portal') || s.includes('swaramayi.com')) return 'Website';
+  if (s.includes('99acres') || s.includes('99acrs') || s.includes('99 acres')) return '99acres';
+  if (s.includes('magicbricks') || s.includes('magic bricks')) return 'MagicBricks';
+  if (s.includes('housing')) return 'Housing.com';
+  if (s.includes('direct intake') || s.includes('inbound call') || s.includes('inbound') || s === 'direct') return 'Direct Intake / Inbound Call';
+  if (s.includes('referral') || s.includes('partner') || s.includes('developer')) return 'Referral';
+  if (s.includes('walk-in') || s.includes('walk in') || s.includes('walkin') || s.includes('visitor')) return 'Walk-in Visitor';
+  return 'Others';
 };
 
 export const normalizeLeadDispCode = (raw?: any): string => {
@@ -252,21 +282,39 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
     });
   }, [uniqueLeadsList, customers]);
 
+  const dynamicLeadSources = React.useMemo(() => {
+    const set = new Set<string>(LEAD_SOURCE_CHANNELS);
+    (leadsList || []).forEach((l: any) => {
+      const raw = String(l?.source || l?.lead_source || '').trim();
+      if (raw) {
+        const normalized = normalizeLeadSourceChannel(raw);
+        set.add(normalized === 'Others' ? raw : normalized);
+      }
+    });
+    return Array.from(set);
+  }, [leadsList]);
+
+  const dynamicSourceCounts = React.useMemo(() => {
+    const baseList = (leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList)
+      .filter((l: any) => matchesLeadInboxTab(l, leadInboxTab, getLocalTodayDateStr()));
+    const counts: Record<string, number> = { ALL: baseList.length };
+    dynamicLeadSources.forEach((src) => {
+      counts[src] = 0;
+    });
+    baseList.forEach((l: any) => {
+      const raw = String(l?.source || l?.lead_source || '').trim();
+      const normalized = normalizeLeadSourceChannel(raw);
+      const key = normalized === 'Others' && raw && counts[raw] !== undefined ? raw : normalized;
+      counts[key] = (counts[key] || 0) + 1;
+    });
+    return counts;
+  }, [leadInboxTab, uniqueLeadsList, activeVaultLeadsList, dynamicLeadSources]);
+
   // DYNAMIC LEAD SOURCE PERFORMANCE & CONVERSION ANALYTICS (LIVE FROM LEADS, CUSTOMERS, VISITS & BOOKINGS)
   const leadSourceAnalytics = React.useMemo(() => {
-    const CHANNELS = ['Facebook', 'Google Ads', 'Website', '99acres', 'Referral', 'Others'] as const;
-    type Channel = typeof CHANNELS[number];
-
-    const normalizeSourceChannel = (rawSource?: string): Channel => {
-      const s = String(rawSource || '').trim().toLowerCase();
-      if (!s) return 'Others';
-      if (s.includes('facebook') || s.includes('meta') || s.includes('instagram') || s === 'fb') return 'Facebook';
-      if (s.includes('google') || s.includes('adwords') || s.includes('gads')) return 'Google Ads';
-      if (s.includes('website') || s === 'web' || s.includes('web portal') || s.includes('swaramayi.com')) return 'Website';
-      if (s.includes('99acres') || s.includes('99acrs') || s.includes('99 acres')) return '99acres';
-      if (s.includes('referral') || s.includes('partner') || s.includes('developer')) return 'Referral';
-      return 'Others';
-    };
+    const CHANNELS = LEAD_SOURCE_CHANNELS;
+    type Channel = LeadSourceChannel;
+    const normalizeSourceChannel = normalizeLeadSourceChannel;
 
     const normalizePhone10 = (val: any): string => {
       const digits = String(val || '').replace(/\D/g, '');
@@ -275,14 +323,10 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
 
     const normalizeId = (val: any): string => String(val || '').trim().toLowerCase();
 
-    const stats: Record<Channel, { src: Channel; total: number; interested: number; visits: number; bookings: number; subSources: Set<string> }> = {
-      'Facebook': { src: 'Facebook', total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() },
-      'Google Ads': { src: 'Google Ads', total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() },
-      'Website': { src: 'Website', total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() },
-      '99acres': { src: '99acres', total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() },
-      'Referral': { src: 'Referral', total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() },
-      'Others': { src: 'Others', total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() }
-    };
+    const stats = CHANNELS.reduce((acc, ch) => {
+      acc[ch] = { src: ch, total: 0, interested: 0, visits: 0, bookings: 0, subSources: new Set() };
+      return acc;
+    }, {} as Record<Channel, { src: Channel; total: number; interested: number; visits: number; bookings: number; subSources: Set<string> }>);
 
     // Build lookup maps to resolve any customer/visit/booking back to its Lead Source channel
     const sourceByCustNum = new Map<string, Channel>();
@@ -686,13 +730,10 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: windowWidth <= 640 ? '1' : 'initial' }}>
                 <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', whiteSpace: 'nowrap' }}>Source:</span>
                 <select value={leadSourceFilter} onChange={(e) => setLeadSourceFilter(e.target.value)} style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '6px', padding: windowWidth <= 640 ? '4px 6px' : '6px 10px', fontSize: windowWidth <= 640 ? '0.72rem' : '0.78rem', fontWeight: '700', width: windowWidth <= 640 ? '100%' : 'auto' }}>
-                  <option value="ALL" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>All Sources</option>
-                  <option value="Facebook" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>Facebook Ads</option>
-                  <option value="Google Ads" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>Google Ads</option>
-                  <option value="Website" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>Website</option>
-                  <option value="Walk-in" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>Walk-in</option>
-                  <option value="Referral" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>Referral</option>
-                  <option value="Developer" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>Developer Reference</option>
+                  <option value="ALL" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>All Sources ({dynamicSourceCounts.ALL || 0})</option>
+                  {dynamicLeadSources.map((src) => (
+                    <option key={src} value={src} style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>{src} ({dynamicSourceCounts[src] || 0})</option>
+                  ))}
                 </select>
               </div>
 
@@ -712,7 +753,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
           <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: windowWidth <= 640 ? '12px' : '16px', padding: windowWidth <= 640 ? '12px' : '20px', display: 'flex', flexDirection: 'column', gap: windowWidth <= 640 ? '10px' : '14px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', flexDirection: windowWidth <= 640 ? 'column' : 'row', gap: windowWidth <= 640 ? '4px' : '0' }}>
               <h3 style={{ fontSize: windowWidth <= 640 ? '0.9rem' : '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>
-                📋 Central Lead Master Vault ({(leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList).filter(l => matchesLeadInboxTab(l, leadInboxTab, localTodayStr)).filter(l => leadSourceFilter === 'ALL' || l.source === leadSourceFilter).filter(l => leadPriorityFilter === 'ALL' || (leadPriorityFilter === 'HOT' ? (l.priority === 'HOT' || Number(l.lead_score || l.score || 0) >= 80) : l.priority === leadPriorityFilter)).filter(l => matchesSearchQuery(l, searchQuery)).length} Leads)
+                📋 Central Lead Master Vault ({(leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList).filter(l => matchesLeadInboxTab(l, leadInboxTab, localTodayStr)).filter(l => leadSourceFilter === 'ALL' || normalizeLeadSourceChannel(l.source || l.lead_source) === leadSourceFilter || String(l.source || l.lead_source || '').trim() === leadSourceFilter).filter(l => leadPriorityFilter === 'ALL' || (leadPriorityFilter === 'HOT' ? (l.priority === 'HOT' || Number(l.lead_score || l.score || 0) >= 80) : l.priority === leadPriorityFilter)).filter(l => matchesSearchQuery(l, searchQuery)).length} Leads)
               </h3>
 
               <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8' }}>
@@ -739,7 +780,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                 <tbody>
                   {(leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList)
                     .filter(l => matchesLeadInboxTab(l, leadInboxTab, localTodayStr))
-                    .filter(l => leadSourceFilter === 'ALL' || l.source === leadSourceFilter)
+                    .filter(l => leadSourceFilter === 'ALL' || normalizeLeadSourceChannel(l.source || l.lead_source) === leadSourceFilter || String(l.source || l.lead_source || '').trim() === leadSourceFilter)
                     .filter(l => leadPriorityFilter === 'ALL' || (leadPriorityFilter === 'HOT' ? (l.priority === 'HOT' || Number(l.lead_score || l.score || 0) >= 80) : l.priority === leadPriorityFilter))
                     .filter(l => matchesSearchQuery(l, searchQuery))
                     .map((lead) => {
@@ -1108,7 +1149,29 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
       {leadViewMode === 'analytics' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: windowWidth <= 640 ? '12px' : '20px' }}>
           <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: windowWidth <= 640 ? '12px' : '16px', padding: windowWidth <= 640 ? '12px' : '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <h3 style={{ fontSize: windowWidth <= 640 ? '0.95rem' : '1.1rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff' }}>📊 LEAD SOURCE PERFORMANCE & CONVERSION ANALYTICS</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <h3 style={{ fontSize: windowWidth <= 640 ? '0.95rem' : '1.1rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>📊 LEAD SOURCE PERFORMANCE & CONVERSION ANALYTICS</h3>
+              <button
+                type="button"
+                onClick={() => setLeadViewMode('inbox')}
+                style={{
+                  background: isLight ? '#f1f5f9' : '#0f172a',
+                  color: isLight ? '#0f172a' : '#38bdf8',
+                  border: isLight ? '1px solid #cbd5e1' : '1px solid #0284c7',
+                  padding: '6px 12px',
+                  borderRadius: '8px',
+                  fontSize: '0.78rem',
+                  fontWeight: '800',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+                title="Back to Central Inbox"
+              >
+                <ArrowLeft size={15} /> Back
+              </button>
+            </div>
             <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: windowWidth <= 640 ? '0.75rem' : '0.82rem' }}>
                 <thead>

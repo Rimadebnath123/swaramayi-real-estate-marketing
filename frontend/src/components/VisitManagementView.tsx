@@ -2813,13 +2813,37 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
         return hrs * 60 + mins;
       };
 
+      const now = new Date();
+      const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+      const toYMD = (raw?: string): string => {
+        const d = parseFlexibleDate(raw);
+        if (!d) return '';
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      };
+
+      const getDateBucket = (dateStr: string): number => {
+        if (!dateStr) return 3;            // 4th: No Date
+        if (dateStr === todayStr) return 0; // 1st: Today
+        if (dateStr < todayStr) return 1;   // 2nd: Overdue
+        return 2;                           // 3rd: Upcoming
+      };
+
       const filteredVisits = unifiedVisits
         .filter(v => matchesSearchQuery(v, searchQuery))
         .sort((a: any, b: any) => {
-          const da = parseFlexibleDate(a.visitDate)?.getTime() ?? 0;
-          const db = parseFlexibleDate(b.visitDate)?.getTime() ?? 0;
-          if (db !== da) return db - da;
-          return parseTimeMinutes(b.visitTime || b.startTime) - parseTimeMinutes(a.visitTime || a.startTime);
+          const dateA = toYMD(a.visitDate);
+          const dateB = toYMD(b.visitDate);
+          const bucketA = getDateBucket(dateA);
+          const bucketB = getDateBucket(dateB);
+          if (bucketA !== bucketB) return bucketA - bucketB;
+
+          if (dateA !== dateB) {
+            // Overdue: most recently missed first; Upcoming: soonest first
+            return bucketA === 1 ? dateB.localeCompare(dateA) : dateA.localeCompare(dateB);
+          }
+
+          return parseTimeMinutes(a.visitTime || a.startTime) - parseTimeMinutes(b.visitTime || b.startTime);
         });
 
       return (

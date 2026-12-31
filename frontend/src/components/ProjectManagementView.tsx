@@ -2663,11 +2663,104 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
   const [editDevForm, setEditDevForm] = React.useState<{ id: string; name: string; mobile: string; email: string }>({ id: '', name: '', mobile: '', email: '' });
 
   const [selectedPropertyIds, setSelectedPropertyIds] = React.useState<string[]>([]);
+  const [propLocationFilter, setPropLocationFilter] = React.useState<string>('');
+  const [isPropLocationOpen, setIsPropLocationOpen] = React.useState<boolean>(false);
+  const propLocationRef = React.useRef<HTMLDivElement | null>(null);
+  const [propTypeFilter, setPropTypeFilter] = React.useState<string>('ALL');
+  const [propBhkFilter, setPropBhkFilter] = React.useState<string>('');
+  const [isPropBhkOpen, setIsPropBhkOpen] = React.useState<boolean>(false);
+  const propBhkRef = React.useRef<HTMLDivElement | null>(null);
+  const [propBudgetFilter, setPropBudgetFilter] = React.useState<string>('');
+  const [isPropBudgetOpen, setIsPropBudgetOpen] = React.useState<boolean>(false);
+  const propBudgetRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (propLocationRef.current && !propLocationRef.current.contains(e.target as Node)) {
+        setIsPropLocationOpen(false);
+      }
+      if (propBhkRef.current && !propBhkRef.current.contains(e.target as Node)) {
+        setIsPropBhkOpen(false);
+      }
+      if (propBudgetRef.current && !propBudgetRef.current.contains(e.target as Node)) {
+        setIsPropBudgetOpen(false);
+      }
+    };
+    if (isPropLocationOpen || isPropBhkOpen || isPropBudgetOpen) {
+      document.addEventListener('mousedown', handleOutside);
+    }
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [isPropLocationOpen, isPropBhkOpen, isPropBudgetOpen]);
+
+  const uniquePropertyLocations = React.useMemo(() => {
+    const set = new Set<string>();
+    (properties || []).forEach((p: any) => {
+      const loc = String(p?.locality || '').trim();
+      if (loc && loc.toUpperCase() !== 'N/A') set.add(loc);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [properties]);
 
   const filteredPropertyList = React.useMemo(() => {
     const isAvailProp = (p: any) =>
       p.status === 'LIVE' || p.status === 'AVAILABLE' || p.status === 'READY_TO_MOVE' || p.status === 'ACTIVE' || !p.status;
-    const baseProps = propertyStatusFilter === 'AVAILABLE' ? properties.filter(isAvailProp) : properties;
+    let baseProps = propertyStatusFilter === 'AVAILABLE' ? properties.filter(isAvailProp) : properties;
+
+    if (propLocationFilter.trim()) {
+      const locTarget = propLocationFilter.trim().toLowerCase();
+      baseProps = baseProps.filter((p: any) =>
+        String(p?.locality || '').toLowerCase().includes(locTarget) ||
+        String(p?.full_address || '').toLowerCase().includes(locTarget) ||
+        String(p?.city || '').toLowerCase().includes(locTarget)
+      );
+    }
+
+    if (propTypeFilter !== 'ALL') {
+      const typeTarget = propTypeFilter.toLowerCase();
+      baseProps = baseProps.filter((p: any) => {
+        const pt = String(p?.property_type || '').toLowerCase();
+        if (typeTarget === 'apartment') return pt.includes('apartment') || pt.includes('flat');
+        if (typeTarget === 'villa') return pt.includes('villa');
+        return pt.includes(typeTarget);
+      });
+    }
+
+    if (propBhkFilter.trim()) {
+      const bhkRaw = propBhkFilter.trim().toUpperCase();
+      baseProps = baseProps.filter((p: any) => {
+        const cfg = String(p?.configuration || p?.bhk || p?.config || '').trim().toUpperCase();
+        if (bhkRaw === '5+' || bhkRaw === '5+ BHK') {
+          const m = cfg.match(/(\d+)/);
+          return m ? Number(m[1]) >= 5 : false;
+        }
+        const digitOnly = bhkRaw.match(/^(\d+)\s*(?:BHK)?$/);
+        if (digitOnly) {
+          const n = digitOnly[1];
+          return cfg.includes(`${n}BHK`) || cfg.includes(`${n} BHK`) || cfg === n;
+        }
+        return cfg.includes(bhkRaw) || cfg.replace(/\s+/g, '').includes(bhkRaw.replace(/\s+/g, ''));
+      });
+    }
+
+    if (propBudgetFilter.trim()) {
+      const cleaned = propBudgetFilter.toLowerCase().replace(/up\s*to|₹|,/g, '').trim();
+      const numMatch = cleaned.match(/(\d+(?:\.\d+)?)/);
+      if (numMatch) {
+        let maxBudget = parseFloat(numMatch[1]);
+        if (cleaned.includes('cr')) maxBudget *= 10000000;
+        else if (cleaned.includes('l')) maxBudget *= 100000;
+        if (maxBudget > 0) {
+          baseProps = baseProps.filter((p: any) => {
+            const rawPrice = p?.final_price ?? p?.total_price ?? p?.base_price ?? p?.price ?? 0;
+            const priceNum = typeof rawPrice === 'number'
+              ? rawPrice
+              : Number(String(rawPrice).replace(/[^0-9.]/g, '')) || 0;
+            return priceNum > 0 && priceNum <= maxBudget;
+          });
+        }
+      }
+    }
+
     if (!searchQuery || !searchQuery.trim()) return baseProps;
     const qRaw = searchQuery.trim().toLowerCase();
     const qClean = qRaw.replace(/[\s\-_]/g, '');
@@ -2726,7 +2819,7 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
       .map((p, idx) => ({ p, idx, rank: getMatchRank(p) }))
       .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
       .map(x => x.p);
-  }, [properties, propertyStatusFilter, searchQuery, matchesSearchQuery]);
+  }, [properties, propertyStatusFilter, propLocationFilter, propTypeFilter, propBhkFilter, propBudgetFilter, searchQuery, matchesSearchQuery]);
 
   // 📄 MASTER PROPERTY INVENTORY PAGINATION STATE (25, 50, 75, 100)
   const [propertyPageSize, setPropertyPageSize] = React.useState<number>(25);
@@ -7821,6 +7914,222 @@ export const ProjectManagementView: React.FC<ProjectManagementViewProps> = ({
                   </button>
                 </div>
               )}
+              <div ref={propLocationRef} style={{ position: 'relative', width: windowWidth <= 640 ? '100%' : '210px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: isLight ? '#f8fafc' : '#0f172a', border: isPropLocationOpen ? '1px solid #38bdf8' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'), borderRadius: '8px', padding: '6px 10px', width: '100%' }}>
+                  <MapPin size={14} color="#38bdf8" style={{ flexShrink: 0 }} />
+                  <input
+                    type="text"
+                    value={propLocationFilter}
+                    onFocus={() => setIsPropLocationOpen(true)}
+                    onChange={(e) => { setPropLocationFilter(e.target.value); setPropertyCurrentPage(1); setIsPropLocationOpen(true); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); setIsPropLocationOpen(false); e.currentTarget.blur(); } }}
+                    placeholder="Search Location / Area..."
+                    style={{ background: 'transparent', border: 'none', color: isLight ? '#0f172a' : '#ffffff', outline: 'none', fontSize: '0.78rem', width: '100%', fontWeight: '700' }}
+                    title="Search by Location / Area"
+                  />
+                  {propLocationFilter && (
+                    <span title="Clear Location" style={{ display: 'inline-flex', cursor: 'pointer' }} onClick={() => { setPropLocationFilter(''); setPropertyCurrentPage(1); setIsPropLocationOpen(false); }}>
+                      <X size={13} color="#94a3b8" />
+                    </span>
+                  )}
+                </div>
+
+                {isPropLocationOpen && (
+                  <div style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 4px)',
+                    left: 0,
+                    width: windowWidth <= 640 ? '100%' : '260px',
+                    maxHeight: '240px',
+                    overflowY: 'auto',
+                    background: isLight ? '#ffffff' : '#0f172a',
+                    border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                    borderRadius: '8px',
+                    boxShadow: '0 10px 25px rgba(0,0,0,0.35)',
+                    zIndex: 1000,
+                    padding: '4px'
+                  }}>
+                    <div
+                      onClick={() => { setPropLocationFilter(''); setPropertyCurrentPage(1); setIsPropLocationOpen(false); }}
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: '6px',
+                        fontSize: '0.78rem',
+                        fontWeight: '800',
+                        color: '#38bdf8',
+                        cursor: 'pointer',
+                        background: !propLocationFilter ? (isLight ? '#f1f5f9' : '#1e293b') : 'transparent'
+                      }}
+                    >
+                      📍 All Locations ({uniquePropertyLocations.length})
+                    </div>
+                    {uniquePropertyLocations
+                      .filter((loc) => !propLocationFilter.trim() || loc.toLowerCase().includes(propLocationFilter.trim().toLowerCase()))
+                      .map((loc) => (
+                        <div
+                          key={loc}
+                          onClick={() => { setPropLocationFilter(loc); setPropertyCurrentPage(1); setIsPropLocationOpen(false); }}
+                          style={{
+                            padding: '6px 10px',
+                            borderRadius: '6px',
+                            fontSize: '0.76rem',
+                            fontWeight: '700',
+                            color: isLight ? '#0f172a' : '#e2e8f0',
+                            cursor: 'pointer',
+                            background: propLocationFilter === loc ? (isLight ? '#e0f2fe' : '#1e293b') : 'transparent'
+                          }}
+                          onMouseEnter={(e) => { e.currentTarget.style.background = isLight ? '#f1f5f9' : '#1e293b'; }}
+                          onMouseLeave={(e) => { e.currentTarget.style.background = propLocationFilter === loc ? (isLight ? '#e0f2fe' : '#1e293b') : 'transparent'; }}
+                        >
+                          {loc}
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+
+              <select
+                value={propTypeFilter}
+                onChange={(e) => { setPropTypeFilter(e.target.value); setPropertyCurrentPage(1); }}
+                style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '8px', padding: '6px 10px', fontSize: '0.78rem', fontWeight: '700', cursor: 'pointer' }}
+                title="Filter by Property Type"
+              >
+                <option value="ALL">🏠 All Property Types</option>
+                <option value="apartment">Apartment / Flat</option>
+                <option value="semi complex">Semi Complex</option>
+                <option value="villa">Gated Villa / Villa</option>
+                <option value="independent house">Independent House</option>
+                <option value="commercial space">Commercial Space</option>
+                <option value="penthouse">Penthouse</option>
+                <option value="plot">Plot / Land</option>
+              </select>
+
+              {/* BHK DROPDOWN + TEXT */}
+              <div ref={propBhkRef} style={{ position: 'relative', width: windowWidth <= 640 ? '100%' : '145px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', background: isLight ? '#f8fafc' : '#0f172a', border: isPropBhkOpen ? '1px solid #38bdf8' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'), borderRadius: '8px', padding: '6px 10px', width: '100%' }}>
+                  <input
+                    type="text"
+                    value={propBhkFilter}
+                    onFocus={() => setIsPropBhkOpen(true)}
+                    onChange={(e) => { setPropBhkFilter(e.target.value); setPropertyCurrentPage(1); setIsPropBhkOpen(true); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); setIsPropBhkOpen(false); e.currentTarget.blur(); } }}
+                    placeholder="🛏️ Any BHK..."
+                    style={{ background: 'transparent', border: 'none', color: isLight ? '#0f172a' : '#ffffff', outline: 'none', fontSize: '0.78rem', width: '100%', fontWeight: '700' }}
+                    title="Select or type BHK (e.g. 2 BHK, 6BHK, Villa)"
+                  />
+                  {propBhkFilter && (
+                    <span title="Clear BHK" style={{ display: 'inline-flex', cursor: 'pointer' }} onClick={() => { setPropBhkFilter(''); setPropertyCurrentPage(1); setIsPropBhkOpen(false); }}>
+                      <X size={13} color="#94a3b8" />
+                    </span>
+                  )}
+                </div>
+                {isPropBhkOpen && (
+                  <div style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 4px)',
+                    left: 0,
+                    width: windowWidth <= 640 ? '100%' : '170px',
+                    maxHeight: '220px',
+                    overflowY: 'auto',
+                    background: isLight ? '#ffffff' : '#0f172a',
+                    border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                    borderRadius: '8px',
+                    boxShadow: '0 10px 25px rgba(0,0,0,0.35)',
+                    zIndex: 1000,
+                    padding: '4px'
+                  }}>
+                    <div
+                      onClick={() => { setPropBhkFilter(''); setPropertyCurrentPage(1); setIsPropBhkOpen(false); }}
+                      style={{ padding: '6px 10px', borderRadius: '6px', fontSize: '0.78rem', fontWeight: '800', color: '#38bdf8', cursor: 'pointer', background: !propBhkFilter ? (isLight ? '#f1f5f9' : '#1e293b') : 'transparent' }}
+                    >
+                      🛏️ Any BHK
+                    </div>
+                    {['1 BHK', '2 BHK', '3 BHK', '4 BHK', '5+ BHK', '6 BHK', '7 BHK', 'Villa', 'Commercial'].map((bOpt) => (
+                      <div
+                        key={bOpt}
+                        onClick={() => { setPropBhkFilter(bOpt); setPropertyCurrentPage(1); setIsPropBhkOpen(false); }}
+                        style={{ padding: '6px 10px', borderRadius: '6px', fontSize: '0.76rem', fontWeight: '700', color: isLight ? '#0f172a' : '#e2e8f0', cursor: 'pointer', background: propBhkFilter === bOpt ? (isLight ? '#e0f2fe' : '#1e293b') : 'transparent' }}
+                        onMouseEnter={(e) => { e.currentTarget.style.background = isLight ? '#f1f5f9' : '#1e293b'; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.background = propBhkFilter === bOpt ? (isLight ? '#e0f2fe' : '#1e293b') : 'transparent'; }}
+                      >
+                        {bOpt}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* MAX BUDGET DROPDOWN + TEXT */}
+              <div ref={propBudgetRef} style={{ position: 'relative', width: windowWidth <= 640 ? '100%' : '165px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', background: isLight ? '#f8fafc' : '#0f172a', border: isPropBudgetOpen ? '1px solid #38bdf8' : (isLight ? '1px solid #cbd5e1' : '1px solid #334155'), borderRadius: '8px', padding: '6px 10px', width: '100%' }}>
+                  <input
+                    type="text"
+                    value={propBudgetFilter}
+                    onFocus={() => setIsPropBudgetOpen(true)}
+                    onChange={(e) => { setPropBudgetFilter(e.target.value); setPropertyCurrentPage(1); setIsPropBudgetOpen(true); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); setIsPropBudgetOpen(false); e.currentTarget.blur(); } }}
+                    placeholder="₹ Any Budget (e.g. 45L)..."
+                    style={{ background: 'transparent', border: 'none', color: isLight ? '#0f172a' : '#ffffff', outline: 'none', fontSize: '0.78rem', width: '100%', fontWeight: '700' }}
+                    title="Select preset or type custom max budget (e.g. 45L, 1.5Cr, 3500000)"
+                  />
+                  {propBudgetFilter && (
+                    <span title="Clear Budget" style={{ display: 'inline-flex', cursor: 'pointer' }} onClick={() => { setPropBudgetFilter(''); setPropertyCurrentPage(1); setIsPropBudgetOpen(false); }}>
+                      <X size={13} color="#94a3b8" />
+                    </span>
+                  )}
+                </div>
+                {isPropBudgetOpen && (
+                  <div style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 4px)',
+                    left: 0,
+                    width: windowWidth <= 640 ? '100%' : '195px',
+                    maxHeight: '220px',
+                    overflowY: 'auto',
+                    background: isLight ? '#ffffff' : '#0f172a',
+                    border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                    borderRadius: '8px',
+                    boxShadow: '0 10px 25px rgba(0,0,0,0.35)',
+                    zIndex: 1000,
+                    padding: '4px'
+                  }}>
+                    <div
+                      onClick={() => { setPropBudgetFilter(''); setPropertyCurrentPage(1); setIsPropBudgetOpen(false); }}
+                      style={{ padding: '6px 10px', borderRadius: '6px', fontSize: '0.78rem', fontWeight: '800', color: '#38bdf8', cursor: 'pointer', background: !propBudgetFilter ? (isLight ? '#f1f5f9' : '#1e293b') : 'transparent' }}
+                    >
+                      ₹ Any Budget
+                    </div>
+                    {['Up to ₹20 Lakhs', 'Up to ₹30 Lakhs', 'Up to ₹40 Lakhs', 'Up to ₹60 Lakhs', 'Up to ₹1 Crore', 'Up to ₹2 Crores', 'Up to ₹5 Crores'].map((bLbl) => (
+                      <div
+                        key={bLbl}
+                        onClick={() => { setPropBudgetFilter(bLbl); setPropertyCurrentPage(1); setIsPropBudgetOpen(false); }}
+                        style={{ padding: '6px 10px', borderRadius: '6px', fontSize: '0.76rem', fontWeight: '700', color: isLight ? '#0f172a' : '#e2e8f0', cursor: 'pointer', background: propBudgetFilter === bLbl ? (isLight ? '#e0f2fe' : '#1e293b') : 'transparent' }}
+                        onMouseEnter={(e) => { e.currentTarget.style.background = isLight ? '#f1f5f9' : '#1e293b'; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.background = propBudgetFilter === bLbl ? (isLight ? '#e0f2fe' : '#1e293b') : 'transparent'; }}
+                      >
+                        {bLbl}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {(propLocationFilter.trim() !== '' || propTypeFilter !== 'ALL' || propBhkFilter.trim() !== '' || propBudgetFilter.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPropLocationFilter('');
+                    setPropTypeFilter('ALL');
+                    setPropBhkFilter('');
+                    setPropBudgetFilter('');
+                    setPropertyCurrentPage(1);
+                  }}
+                  style={{ background: 'rgba(239, 68, 68, 0.14)', color: '#ef4444', border: '1px solid #ef4444', borderRadius: '8px', padding: '6px 10px', fontSize: '0.75rem', fontWeight: '800', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                >
+                  <X size={13} /> Clear
+                </button>
+              )}
+
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #0284c7', borderRadius: '8px', padding: '6px 12px', width: windowWidth <= 640 ? '100%' : '300px', flex: windowWidth <= 640 ? '1 1 100%' : 'none' }}>
                 <Search size={15} color="#38bdf8" />
                 <input 

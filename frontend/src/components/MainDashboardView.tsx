@@ -448,7 +448,7 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
   <meta charset="utf-8" />
   <title>Swaramayi Main Dashboard</title>
   <style>
-    @page { size: landscape; margin: 8mm; }
+    @page { size: landscape; margin: 6mm; }
     * {
       box-sizing: border-box;
       -webkit-print-color-adjust: exact !important;
@@ -463,7 +463,18 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
     }
     #main-dashboard-printable {
       width: 100%;
-      padding: 8px;
+      padding: 4px;
+      gap: 12px !important;
+      zoom: 0.84;
+    }
+    #main-dashboard-printable > div {
+      break-inside: avoid !important;
+      page-break-inside: avoid !important;
+    }
+    #main-dashboard-printable table th,
+    #main-dashboard-printable table td {
+      padding: 4px 6px !important;
+      font-size: 0.72rem !important;
     }
     img { max-width: 100%; }
   </style>
@@ -1134,77 +1145,128 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
                   })()}
               </div>
 
-              {/* 1-ROW 2-COL: 11-STAGE ENTERPRISE SALES FUNNEL (LEFT) & MARKETING CAMPAIGN ROI TRACKER (RIGHT) */}
+              {/* 1-ROW 2-COL: 7-STAGE ENTERPRISE SALES FUNNEL (LEFT) & MARKETING CAMPAIGN ROI TRACKER (RIGHT) */}
               <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 1024 ? '1fr' : '1.35fr 1fr', gap: '20px', alignItems: 'stretch' }}>
-                {/* 2. VISUAL 11-STAGE SALES FUNNEL (DYNAMIC MASTER STATE COMPUTATION) */}
+                {/* 2. VISUAL 7-STAGE SALES FUNNEL (DYNAMIC UNIQUE CUSTOMER ID COMPUTATION) */}
                 {(() => {
-                  const allLeads = [...dashLeads, ...dashCustomers.filter(c => !dashLeads.some(l => l.customer_number === c.customer_number))];
-                  const stage1Count = allLeads.length;
-                  const stage1Records = allLeads;
+                  const getCustomerKey = (rec: any, fallbackPrefix = 'rec'): string => {
+                    if (!rec) return '';
+                    const cn = String(rec.customer_number || rec.customerNumber || rec.customer_id || rec.customerId || '').trim().toLowerCase();
+                    if (cn && cn !== 'n/a') return `cn:${cn}`;
+                    const mob = String(rec.mobile || rec.phone || rec.customer_mobile || rec.customerMobile || '').replace(/\D/g, '').slice(-10);
+                    if (mob.length >= 7) return `mob:${mob}`;
+                    const id = String(rec.id || '').trim().toLowerCase();
+                    return id ? `${fallbackPrefix}:${id}` : '';
+                  };
 
-                  const stage2Records = allLeads.filter(l => (l.lead_status && l.lead_status !== 'NEW') || l.call_disposition);
+                  const dedupeByCustomer = (items: any[], prefix = 'rec') => {
+                    const map = new Map<string, any>();
+                    (items || []).forEach((item: any) => {
+                      if (!item) return;
+                      const key = getCustomerKey(item, prefix);
+                      if (!key || map.has(key)) return;
+                      map.set(key, item);
+                    });
+                    return Array.from(map.values());
+                  };
+
+                  // 1. TOTAL LEAD: Total created Customer IDs in CRM
+                  const stage1Records = dedupeByCustomer([
+                    ...(dashLeads || []),
+                    ...(dashCustomers || []),
+                    ...(dashMatchingRequests || []),
+                    ...(dashIndividualCostSheets || []),
+                    ...(dashScheduledVisits || []),
+                    ...(dashBookings || []),
+                    ...(dashInvoices || [])
+                  ], 'lead');
+                  const stage1Count = stage1Records.length;
+
+                  // 2. CONTACTED: 9-step qualification completed Customer ID count
+                  const qualified9StepLeads = (dashLeads || []).filter((l: any) => {
+                    if (!l) return false;
+                    const st = String(l.lead_status || l.status || '').toUpperCase();
+                    return Number(l.last_completed_step || 0) >= 9 || st === 'MATCHING_PENDING' || st === 'MATCHING_DONE';
+                  });
+                  const stage2Records = dedupeByCustomer([
+                    ...qualified9StepLeads,
+                    ...(dashCustomers || []),
+                    ...(dashMatchingRequests || []),
+                    ...(dashIndividualCostSheets || []),
+                    ...(dashScheduledVisits || []),
+                    ...(dashBookings || [])
+                  ], 'contacted');
                   const stage2Count = stage2Records.length;
 
-                  const stage3Records = allLeads.filter(l => l.priority === 'HOT' || l.priority === 'HIGH' || l.status === 'QUALIFIED');
+                  // 3. PROPERTY MATCHED: Customers who completed matching
+                  const matchedReqs = (dashMatchingRequests || []).filter((r: any) => {
+                    if (!r) return false;
+                    const st = String(r.status || '').toUpperCase();
+                    return Boolean(r.costSheetId || st === 'MATCHED' || st === 'COST_SHEET_CREATED' || st === 'CONVERTED_TO_VISIT');
+                  });
+                  const stage3Records = dedupeByCustomer([
+                    ...matchedReqs,
+                    ...(dashIndividualCostSheets || []).filter((cs: any) => cs && !['CANCELLED', 'DELETED'].includes(String(cs.status || '').toUpperCase())),
+                    ...(dashScheduledVisits || []).filter((v: any) => v && String(v.status || '').toUpperCase() !== 'CANCELLED'),
+                    ...(dashBookings || []).filter((b: any) => b && !['CANCELLED', 'REJECTED'].includes(String(b.status || '').toUpperCase()))
+                  ], 'matched');
                   const stage3Count = stage3Records.length;
 
-                  const stage4Records = allLeads.filter(l => l.preferred_location || l.preferredArea || l.bhk || l.configuration);
+                  // 4. COSTSHEET: Customers with created Cost Sheet
+                  const stage4Records = dedupeByCustomer([
+                    ...(dashIndividualCostSheets || []).filter((cs: any) => cs && !['CANCELLED', 'DELETED'].includes(String(cs.status || '').toUpperCase())),
+                    ...(dashCostSheetShares || []).filter((cs: any) => cs && !['CANCELLED', 'DELETED'].includes(String(cs.status || '').toUpperCase()))
+                  ], 'costsheet');
                   const stage4Count = stage4Records.length;
 
-                  const stage5Records = dashMatchingRequests;
+                  // 5. SITE VISIT: Customers with Visit Done
+                  const visitDoneRecs = [...(dashScheduledVisits || []), ...(dashVisitPlans || [])].filter((v: any) => {
+                    if (!v) return false;
+                    const st = String(v.status || '').toUpperCase();
+                    const vst = String(v.visit_status || '').toUpperCase();
+                    return Boolean(v.sent_to_visit_done === true || st === 'SENT_TO_VISIT_DONE' || vst === 'SENT_TO_VISIT_DONE' || st === 'VISIT_COMPLETED' || st === 'COMPLETED');
+                  });
+                  const stage5Records = dedupeByCustomer(visitDoneRecs, 'visit');
                   const stage5Count = stage5Records.length;
 
-                  const stage6Records = dashCostSheetShares;
+                  // 6. BOOKING: Customers who completed Booking
+                  const stage6Records = dedupeByCustomer(
+                    (dashBookings || []).filter((b: any) => b && !['CANCELLED', 'REJECTED'].includes(String(b.status || '').toUpperCase())),
+                    'booking'
+                  );
                   const stage6Count = stage6Records.length;
 
-                  const stage7Records = allLeads.filter(l => l.lead_status === 'INTERESTED' || l.priority === 'HOT');
+                  // 7. REGISTRATION: Customers from Billing
+                  const stage7Records = dedupeByCustomer(
+                    (dashInvoices || []).filter((i: any) => i && String(i.status || '').toUpperCase() !== 'CANCELLED'),
+                    'billing'
+                  );
                   const stage7Count = stage7Records.length;
 
-                  const stage8Records = dashScheduledVisits;
-                  const stage8Count = stage8Records.length;
-
-                  const stage9Records = allLeads.filter(l => l.lead_status === 'NEGOTIATION' || l.status === 'UNDER_NEGOTIATION');
-                  const stage9Count = stage9Records.length;
-
-                  const stage10Records = dashBookings;
-                  const stage10Count = stage10Records.length;
-
-                  const stage11Records = dashInvoices.filter(
-                    (i: any) =>
-                      i &&
-                      (i.invoice_category === 'CUSTOMER' || !i.invoice_category) &&
-                      String(i.status || '').toUpperCase() !== 'CANCELLED'
-                  );
-                  const stage11Count = stage11Records.length;
-
                   const funnelData = [
-                    { stage: '1. NEW LEAD', count: stage1Count, records: stage1Records, color: '#38bdf8' },
+                    { stage: '1. TOTAL LEAD', count: stage1Count, records: stage1Records, color: '#38bdf8' },
                     { stage: '2. CONTACTED', count: stage2Count, records: stage2Records, color: '#0284c7' },
-                    { stage: '3. QUALIFIED', count: stage3Count, records: stage3Records, color: '#0369a1' },
-                    { stage: '4. REQUIREMENT CAPTURED', count: stage4Count, records: stage4Records, color: '#6366f1' },
-                    { stage: '5. PROPERTY MATCHED', count: stage5Count, records: stage5Records, color: '#8b5cf6' },
-                    { stage: '6. PROPERTY SENT', count: stage6Count, records: stage6Records, color: '#a855f7' },
-                    { stage: '7. INTERESTED', count: stage7Count, records: stage7Records, color: '#d946ef' },
-                    { stage: '8. SITE VISIT', count: stage8Count, records: stage8Records, color: '#ec4899' },
-                    { stage: '9. NEGOTIATION', count: stage9Count, records: stage9Records, color: '#f43f5e' },
-                    { stage: '10. BOOKING', count: stage10Count, records: stage10Records, color: '#22c55e' },
-                    { stage: '11. BROKERAGE GENERATED', count: stage11Count, records: stage11Records, color: '#16a34a' }
+                    { stage: '3. PROPERTY MATCHED', count: stage3Count, records: stage3Records, color: '#6366f1' },
+                    { stage: '4. COSTSHEET', count: stage4Count, records: stage4Records, color: '#8b5cf6' },
+                    { stage: '5. SITE VISIT', count: stage5Count, records: stage5Records, color: '#ec4899' },
+                    { stage: '6. BOOKING', count: stage6Count, records: stage6Records, color: '#22c55e' },
+                    { stage: '7. REGISTRATION', count: stage7Count, records: stage7Records, color: '#16a34a' }
                   ];
 
-                  const overallConversionPct = stage1Count > 0 ? ((stage10Count / stage1Count) * 100).toFixed(1) : '0.0';
-                  const maxFunnelCount = Math.max(1, stage1Count, stage2Count, stage3Count, stage4Count, stage5Count, stage6Count, stage7Count, stage8Count, stage9Count, stage10Count, stage11Count);
+                  const overallConversionPct = stage1Count > 0 ? ((stage6Count / stage1Count) * 100).toFixed(1) : '0.0';
+                  const maxFunnelCount = Math.max(1, stage1Count, stage2Count, stage3Count, stage4Count, stage5Count, stage6Count, stage7Count);
 
                 return (
                     <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                         <div>
                           <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <TrendingUp size={18} color="#38bdf8" /> 11-STAGE ENTERPRISE SALES FUNNEL
+                            <TrendingUp size={18} color="#38bdf8" /> 7-STAGE ENTERPRISE SALES FUNNEL
                           </h3>
                           <p style={{ fontSize: '0.76rem', color: isLight ? '#64748b' : '#94a3b8' }}>Click any stage bar to drill down into stage CRM records &amp; conversion analysis.</p>
                         </div>
                         <span style={{ background: 'rgba(74, 222, 128, 0.15)', color: '#4ade80', padding: '5px 12px', borderRadius: '20px', fontSize: '0.75rem', fontWeight: '800', border: '1px solid rgba(74, 222, 128, 0.3)' }}>
-                          Overall Lead Conversion: {overallConversionPct}% ({stage10Count} Bookings / {stage1Count.toLocaleString()} Leads)
+                          Overall Lead Conversion: {overallConversionPct}% ({stage6Count} Bookings / {stage1Count.toLocaleString()} Leads)
                         </span>
                       </div>
 
@@ -1253,26 +1315,20 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
                   type RoiChannel =
                     | 'Meta / Facebook'
                     | 'Google Ads'
-                    | 'WhatsApp'
                     | 'Website'
                     | '99acres'
                     | 'MagicBricks'
                     | 'Housing.com'
-                    | 'Direct Intake / Inbound Call'
                     | 'Referral'
-                    | 'Walk-in Visitor'
                     | 'Others';
                   const CHANNELS: RoiChannel[] = [
                     'Meta / Facebook',
                     'Google Ads',
-                    'WhatsApp',
                     'Website',
                     '99acres',
                     'MagicBricks',
                     'Housing.com',
-                    'Direct Intake / Inbound Call',
                     'Referral',
-                    'Walk-in Visitor',
                     'Others'
                   ];
 
@@ -1281,14 +1337,11 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
                     if (!s) return 'Others';
                     if (s.includes('facebook') || s.includes('meta') || s.includes('instagram') || s === 'fb') return 'Meta / Facebook';
                     if (s.includes('google') || s.includes('adwords') || s.includes('gads')) return 'Google Ads';
-                    if (s.includes('whatsapp') || s.includes('wa ')) return 'WhatsApp';
                     if (s.includes('website') || s === 'web' || s.includes('web portal') || s.includes('swaramayi')) return 'Website';
                     if (s.includes('99acres') || s.includes('99acrs') || s.includes('99 acres') || s.includes('portal')) return '99acres';
                     if (s.includes('magicbricks') || s.includes('magic bricks')) return 'MagicBricks';
                     if (s.includes('housing')) return 'Housing.com';
-                    if (s.includes('direct intake') || s.includes('inbound call') || s.includes('inbound') || s === 'direct') return 'Direct Intake / Inbound Call';
                     if (s.includes('referral') || s.includes('partner') || s.includes('developer')) return 'Referral';
-                    if (s.includes('walk-in') || s.includes('walk in') || s.includes('walkin') || s.includes('visitor')) return 'Walk-in Visitor';
                     return 'Others';
                   };
 
@@ -1451,25 +1504,117 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
               {/* 6. SALESPERSON PERFORMANCE & TEAM COMPARISON */}
               <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 1024 ? '1fr' : '2fr 1fr', gap: '20px' }}>
                 {(() => {
-                  const uniqueSalespeople = Array.from(new Set([
-                    ...dashCustomers.map(c => c.assigned_salesperson || c.assigned_to).filter(Boolean),
-                    ...dashLeads.map(l => l.assigned_salesperson || l.assignedTo).filter(Boolean),
-                    ...dashBookings.map(b => b.sales_executive).filter(Boolean)
-                  ]));
+                  const execRosterMap = new Map<string, { name: string; tokens: Set<string> }>();
+                  const registerExec = (rawName: any, extraObj?: any) => {
+                    const cleaned = cleanExec(rawName);
+                    if (!cleaned || cleaned === 'unassigned') return;
+                    const displayName = String(rawName || '').split(/\s+[—\-]\s+/)[0].replace(/\s*\([^)]*\)\s*/g, '').trim();
+                    if (!displayName) return;
+                    if (!execRosterMap.has(cleaned)) {
+                      execRosterMap.set(cleaned, { name: displayName, tokens: new Set<string>([cleaned]) });
+                    }
+                    const entry = execRosterMap.get(cleaned)!;
+                    if (extraObj && typeof extraObj === 'object') {
+                      if (extraObj.id) entry.tokens.add(String(extraObj.id).trim().toLowerCase());
+                      if (extraObj.username) entry.tokens.add(String(extraObj.username).trim().toLowerCase());
+                      if (extraObj.full_name) entry.tokens.add(cleanExec(extraObj.full_name));
+                      if (extraObj.name) entry.tokens.add(cleanExec(extraObj.name));
+                    }
+                  };
 
-                  const salesData = uniqueSalespeople.map(name => {
-                    const spLeads = dashCustomers.filter(c => c.assigned_salesperson === name || c.assigned_to === name).length;
-                    const spQual = dashCustomers.filter(c => (c.assigned_salesperson === name || c.assigned_to === name) && (c.priority === 'HOT' || c.status === 'QUALIFIED')).length;
-                    const spMatch = dashMatchingRequests.filter(r => r.assignedExecutive === name).length;
-                    const spVisit = dashScheduledVisits.filter(v => v.assignedExecutive === name || v.salesPersonName === name).length;
-                    const spBkgList = dashBookings.filter(b => b.sales_executive === name);
+                  (filteredExecList || []).forEach((ex: any) => {
+                    if (typeof ex === 'string') registerExec(ex);
+                    else if (ex && typeof ex === 'object') registerExec(ex.full_name || ex.name || ex.username, ex);
+                  });
+                  (users || []).forEach((u: any) => {
+                    const cleaned = cleanExec(u?.full_name || u?.name || u?.username || '');
+                    if (cleaned && execRosterMap.has(cleaned)) registerExec(u.full_name || u.name || u.username, u);
+                  });
+                  [...(dashCustomers || []), ...(dashLeads || []), ...(dashMatchingRequests || []), ...(dashScheduledVisits || []), ...(dashBookings || [])].forEach((rec: any) => {
+                    const raw = rec?.assigned_salesperson || rec?.assigned_to || rec?.assigned_employee_name || rec?.salesPersonName || rec?.sales_executive || rec?.assignedExecutive;
+                    if (raw && !String(raw).toUpperCase().startsWith('USR-')) registerExec(raw);
+                  });
+
+                  const belongsToExec = (rec: any, tokens: Set<string>): boolean => {
+                    if (!rec) return false;
+                    const fields = [
+                      rec.assigned_salesperson,
+                      rec.assigned_to,
+                      rec.assigned_employee_name,
+                      rec.assigned_employee_id,
+                      rec.salesPersonName,
+                      rec.sales_executive,
+                      rec.assignedExecutive
+                    ];
+                    return fields.some((f) => {
+                      if (!f) return false;
+                      const rawLow = String(f).trim().toLowerCase();
+                      const cleanLow = cleanExec(f);
+                      return tokens.has(rawLow) || tokens.has(cleanLow);
+                    });
+                  };
+
+                  const matchCustKeys = new Set<string>();
+                  (dashMatchingRequests || []).forEach((r: any) => {
+                    const cn = String(r?.customerNumber || r?.customer_number || '').trim().toLowerCase();
+                    const mb = String(r?.mobile || '').replace(/\D/g, '').slice(-10);
+                    if (cn) matchCustKeys.add(`cn:${cn}`);
+                    if (mb.length >= 7) matchCustKeys.add(`mb:${mb}`);
+                  });
+
+                  const salesData = Array.from(execRosterMap.values()).map(({ name, tokens }) => {
+                    const spPoolMap = new Map<string, any>();
+                    [...(dashLeads || []), ...(dashCustomers || [])].forEach((item: any) => {
+                      if (!belongsToExec(item, tokens)) return;
+                      const cn = String(item.customer_number || item.customer_id || item.customerNumber || '').trim().toLowerCase();
+                      const mb = String(item.mobile || item.phone || item.customer_mobile || '').replace(/\D/g, '').slice(-10);
+                      const key = cn ? `cn:${cn}` : (mb.length >= 7 ? `mb:${mb}` : `id:${item.id || Math.random()}`);
+                      const existing = spPoolMap.get(key);
+                      spPoolMap.set(key, existing ? { ...existing, ...item } : item);
+                    });
+                    const spPool = Array.from(spPoolMap.values());
+                    const spLeads = spPool.length;
+
+                    const spQual = spPool.filter((c: any) => {
+                      const pr = String(c.priority || '').toUpperCase();
+                      const st = String(c.status || c.lead_status || '').toUpperCase();
+                      const cn = String(c.customer_number || c.customer_id || '').trim().toLowerCase();
+                      const mb = String(c.mobile || c.phone || '').replace(/\D/g, '').slice(-10);
+                      const hasMatch = (cn && matchCustKeys.has(`cn:${cn}`)) || (mb.length >= 7 && matchCustKeys.has(`mb:${mb}`));
+                      return pr === 'HOT' || st === 'QUALIFIED' || st === 'MATCHING_PENDING' || st === 'MATCHING_DONE' || Number(c.last_completed_step || 0) >= 9 || hasMatch;
+                    }).length;
+
+                    const spMatch = (dashMatchingRequests || []).filter((r: any) => belongsToExec(r, tokens)).length;
+                    const spVisit = (dashScheduledVisits || []).filter((v: any) => {
+                      const st = String(v?.status || '').toUpperCase().trim();
+                      if (st === 'CANCELLED' || st === 'RETURNED_TO_COST_SHEET' || st === 'SHIFTED_TO_MATCHING') return false;
+                      return belongsToExec(v, tokens);
+                    }).length;
+                    const spBkgList = (dashBookings || []).filter((b: any) => {
+                      const st = String(b?.status || '').toUpperCase();
+                      if (st === 'CANCELLED' || st === 'REJECTED') return false;
+                      return belongsToExec(b, tokens);
+                    });
                     const spBkg = spBkgList.length;
-                    const spBrkVal = spBkgList.reduce((sum, b) => sum + parsePriceToNumeric(b.brokerage_amount || b.commission_amount || 0), 0);
+
+                    let spBrkVal = spBkgList.reduce((sum: number, b: any) => sum + parsePriceToNumeric(b.brokerage_amount || b.commission_amount || 0), 0);
+                    if (spBrkVal === 0 && spBkg > 0) {
+                      const bkgCusts = new Set(spBkgList.map((b: any) => String(b.customer_number || b.customerNumber || '').trim().toLowerCase()).filter(Boolean));
+                      const bkgProps = new Set(spBkgList.map((b: any) => String(b.property_code || b.propertyCode || '').trim().toLowerCase()).filter(Boolean));
+                      spBrkVal = (dashInvoices || [])
+                        .filter((inv: any) => {
+                          if (String(inv?.status || '').toUpperCase() === 'CANCELLED') return false;
+                          const ic = String(inv.customer_number || inv.customerNumber || '').trim().toLowerCase();
+                          const ip = String(inv.property_code || inv.propertyCode || '').trim().toLowerCase();
+                          return (ic && bkgCusts.has(ic)) || (ip && bkgProps.has(ip));
+                        })
+                        .reduce((sum: number, inv: any) => sum + parsePriceToNumeric(inv.total_invoice_amount || inv.taxable_value || 0), 0);
+                    }
                     const spBrk = `₹${(spBrkVal / 100000).toFixed(2)}L`;
                     const spConv = spLeads > 0 ? ((spBkg / spLeads) * 100).toFixed(1) + '%' : '0.0%';
 
-                    return { name, leads: spLeads, qual: spQual, match: spMatch, visit: spVisit, bkg: spBkg, brk: spBrk, conv: spConv };
-                  });
+                    return { name, leads: spLeads, qual: spQual, match: spMatch, visit: spVisit, bkg: spBkg, brk: spBrk, brkVal: spBrkVal, conv: spConv };
+                  }).sort((a, b) => (b.bkg - a.bkg) || (b.brkVal - a.brkVal) || (b.visit - a.visit) || (b.leads - a.leads));
 
                 return (
                     <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>

@@ -13,6 +13,7 @@ interface CrmReportViewProps {
   isLight: boolean;
   windowWidth: number;
   customers: any[];
+  leadsList?: any[];
   properties: any[];
   projectVisitAgreements: any[];
   masterProjects?: any[];
@@ -32,6 +33,7 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
   isLight: propIsLight,
   windowWidth,
   customers = [],
+  leadsList = [],
   properties = [],
   projectVisitAgreements = [],
   masterProjects = [],
@@ -74,9 +76,8 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
   const [customEndDate, setCustomEndDate] = useState<string>('');
   const [reportSearchQuery, setReportSearchQuery] = useState<string>('');
   const deferredSearchQuery = useDeferredValue(reportSearchQuery);
-  const [activeReportSubTab, setActiveReportSubTab] = useState<'summary' | 'daily_projects' | 'daily_visits' | 'daily_leads'>('summary');
+  const [activeReportSubTab, setActiveReportSubTab] = useState<'summary' | 'daily_visits' | 'daily_leads'>('summary');
   const [, startTransition] = useTransition();
-  const [visibleProjectsLimit, setVisibleProjectsLimit] = useState<number>(50);
   const [visibleLeadsLimit, setVisibleLeadsLimit] = useState<number>(50);
 
   const getPresetBounds = (preset: string): { start: string; end: string } => {
@@ -319,15 +320,74 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
     return map;
   }, [filteredLeadsList]);
 
-  // LEAD SOURCE BREAKDOWN
+  // LEAD SOURCE BREAKDOWN (Dynamic: combines Lead Management + Customer records, deduplicated & date/search filtered)
   const leadSourceCounts = useMemo(() => {
-    const map: Record<string, number> = {};
-    filteredLeadsList.forEach(c => {
-      const src = c.source || 'Direct Walk-in';
-      map[src] = (map[src] || 0) + 1;
+    const normalizeId = (val: any) => String(val || '').trim().toLowerCase();
+    const normalizePhone10 = (val: any) => {
+      const d = String(val || '').replace(/\D/g, '');
+      return d.length >= 10 ? d.slice(-10) : d;
+    };
+    const normalizeChannel = (rawSource?: string): string => {
+      const s = String(rawSource || '').trim().toLowerCase();
+      if (!s) return 'Others';
+      if (s.includes('facebook') || s.includes('meta') || s.includes('instagram') || s === 'fb') return 'Meta / Facebook';
+      if (s.includes('google') || s.includes('adwords') || s.includes('gads')) return 'Google Ads';
+      if (s.includes('website') || s === 'web' || s.includes('web portal') || s.includes('swaramayi')) return 'Website';
+      if (s.includes('99acres') || s.includes('99acrs') || s.includes('99 acres') || s.includes('portal')) return '99acres';
+      if (s.includes('magicbricks') || s.includes('magic bricks')) return 'MagicBricks';
+      if (s.includes('housing')) return 'Housing.com';
+      if (s.includes('referral') || s.includes('partner') || s.includes('developer')) return 'Referral';
+      return 'Others';
+    };
+
+    const custMapByNum = new Map<string, any>();
+    const custMapByPhone = new Map<string, any>();
+    (customers || []).forEach((c: any) => {
+      const cNum = normalizeId(c.customer_number || c.customer_id || c.customerNumber);
+      const cMob = normalizePhone10(c.mobile || c.phone);
+      if (cNum) custMapByNum.set(cNum, c);
+      if (cMob && cMob.length >= 7) custMapByPhone.set(cMob, c);
     });
-    return map;
-  }, [filteredLeadsList]);
+
+    const q = (deferredSearchQuery || '').trim().toLowerCase();
+    const filteredRawLeads = (leadsList || []).filter((l: any) => {
+      const lDate = l.created_at || l.registrationDate || l.date || l.timestamp;
+      if (!isDateInBounds(lDate, customStartDate, customEndDate)) return false;
+      if (!q) return true;
+      return (
+        (l.customer_name || l.full_name || l.name || '').toLowerCase().includes(q) ||
+        (l.mobile || l.phone || l.customer_mobile || '').toLowerCase().includes(q) ||
+        (l.locality || l.location || '').toLowerCase().includes(q) ||
+        (l.source || l.lead_source || '').toLowerCase().includes(q) ||
+        (l.assignedAgent || l.assigned_to || l.assigned_salesperson || '').toLowerCase().includes(q) ||
+        (l.status || l.lead_status || '').toLowerCase().includes(q)
+      );
+    });
+
+    const map: Record<string, number> = {};
+    const seenKeys = new Set<string>();
+    const registerSource = (item: any, fallbackSrc?: string) => {
+      const cNum = normalizeId(item.customer_number || item.customer_id || item.customerNumber);
+      const cMob = normalizePhone10(item.mobile || item.phone || item.customer_mobile);
+      const cName = normalizeId(item.customer_name || item.full_name || item.name);
+      const dedupeKey = cNum ? `num:${cNum}` : cMob ? `mob:${cMob}` : cName ? `name:${cName}` : '';
+      if (dedupeKey && seenKeys.has(dedupeKey)) return;
+      if (dedupeKey) seenKeys.add(dedupeKey);
+
+      const ch = normalizeChannel(item.source || item.lead_source || item.leadSource || fallbackSrc || '');
+      map[ch] = (map[ch] || 0) + 1;
+    };
+
+    filteredRawLeads.forEach((l: any) => {
+      const cNum = normalizeId(l.customer_number || l.customer_id);
+      const cMob = normalizePhone10(l.mobile || l.phone || l.customer_mobile);
+      const linked = (cNum && custMapByNum.get(cNum)) || (cMob && custMapByPhone.get(cMob));
+      registerSource(l, linked?.lead_source || linked?.source);
+    });
+    filteredLeadsList.forEach((c: any) => registerSource(c));
+
+    return Object.fromEntries(Object.entries(map).sort((a, b) => b[1] - a[1]));
+  }, [leadsList, customers, filteredLeadsList, customStartDate, customEndDate, deferredSearchQuery]);
 
   const formatDisplayDate = (val: any): string => {
     const norm = normalizeDateStr(val);
@@ -698,7 +758,6 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
       <div className="horizontal-scroll-touch" style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '10px', width: '100%', display: 'flex', gap: '8px' }}>
         {[
           { id: 'summary', label: '📊 Overall CRM Summary', count: null, color: '#0284c7' },
-          { id: 'daily_projects', label: '🏗️ Daily Project Add Details', count: filteredProjectsCount, color: '#a855f7' },
           { id: 'daily_visits', label: '🚗 Daily Site Visit Details', count: filteredVisitsCount, color: '#22c55e' },
           { id: 'daily_leads', label: '👥 Daily New Lead Details', count: filteredLeadsCount, color: '#38bdf8' }
         ].map((tab) => (
@@ -706,7 +765,6 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
             key={tab.id}
             onClick={() => startTransition(() => {
               setActiveReportSubTab(tab.id as any);
-              setVisibleProjectsLimit(50);
               setVisibleLeadsLimit(50);
             })}
             style={{
@@ -773,150 +831,53 @@ export const CrmReportView: React.FC<CrmReportViewProps> = React.memo(({
             </div>
 
             {/* LEAD SOURCE ATTRIBUTION CARD */}
-            <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '14px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <h4 style={{ fontSize: '0.95rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
-                🌐 Lead Source Attribution Summary
-              </h4>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {Object.keys(leadSourceCounts).length === 0 ? (
-                  <div style={{ padding: '20px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontStyle: 'italic' }}>
-                    No lead source records available.
+            {(() => {
+              const sourceEntries = Object.entries(leadSourceCounts);
+              const totalAttributedLeads = sourceEntries.reduce((sum, [, cnt]) => sum + cnt, 0);
+              return (
+                <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '14px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <h4 style={{ fontSize: '0.95rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
+                      🌐 Lead Source Attribution Summary
+                    </h4>
+                    <span style={{ fontSize: '0.72rem', fontWeight: '800', color: '#0284c7', background: 'rgba(2, 132, 199, 0.12)', padding: '3px 8px', borderRadius: '6px' }}>
+                      {totalAttributedLeads} Leads
+                    </span>
                   </div>
-                ) : (
-                  Object.entries(leadSourceCounts).map(([src, cnt], i) => {
-                    const pct = filteredLeadsCount > 0 ? Math.round((cnt / filteredLeadsCount) * 100) : 0;
-                    return (
-                      <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: isLight ? '#f8fafc' : '#0f172a', padding: '10px 14px', borderRadius: '8px', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155' }}>
-                        <span style={{ fontSize: '0.82rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>
-                          🎯 {src}
-                        </span>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <span style={{ fontSize: '0.82rem', fontWeight: '900', color: '#0284c7' }}>{cnt} Leads</span>
-                          <span style={{ fontSize: '0.72rem', background: 'rgba(2, 132, 199, 0.15)', color: '#0284c7', padding: '2px 6px', borderRadius: '4px', fontWeight: '900' }}>
-                            {pct}%
-                          </span>
-                        </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    {sourceEntries.length === 0 ? (
+                      <div style={{ padding: '20px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontStyle: 'italic' }}>
+                        No lead source records available.
                       </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-
-          </div>
-
-        </div>
-      )}
-
-      {/* SUB-TAB 2: DAILY PROJECT ADD DETAILS (DATEWISE) */}
-      {activeReportSubTab === 'daily_projects' && (
-        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: windowWidth <= 640 ? '14px' : '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-            <h3 style={{ fontSize: '1.05rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: 0 }}>
-              🏗️ DAILY PROJECT ADD DETAILS ({filteredProjectsList.length} Projects Recorded)
-            </h3>
-            <span style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-              Showing datewise project & developer master additions
-            </span>
-          </div>
-
-          {filteredProjectsList.length === 0 ? (
-            <div style={{ padding: '36px', textAlign: 'center', color: isLight ? '#64748b' : '#94a3b8', fontStyle: 'italic', background: isLight ? '#f8fafc' : '#0f172a', borderRadius: '12px' }}>
-              🏗️ No projects found for the selected date range. Try clearing or expanding the date filter.
-            </div>
-          ) : windowWidth <= 768 ? (
-            /* CARD VIEW FOR TABLET & MOBILE */
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {filteredProjectsList.slice(0, visibleProjectsLimit).map((p, idx) => (
-                <div key={idx} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontSize: '0.75rem', color: '#a855f7', fontWeight: '900', fontFamily: 'monospace' }}>
-                      🔑 {p.code}
-                    </span>
-                    <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                      📅 {p.date}
-                    </span>
-                  </div>
-                  <h4 style={{ fontSize: '0.95rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', margin: '2px 0' }}>
-                    🏢 {p.title}
-                  </h4>
-                  <div style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                    📍 {p.locality} • Builder: <strong style={{ color: '#0284c7' }}>{p.developer}</strong>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: isLight ? '1px solid #e2e8f0' : '1px solid #334155', paddingTop: '8px', marginTop: '4px' }}>
-                    <span style={{ fontSize: '0.75rem', color: '#4ade80', fontWeight: '800' }}>
-                      💰 {p.price}
-                    </span>
-                    <span style={{ background: 'rgba(34, 197, 94, 0.18)', color: '#22c55e', padding: '2px 8px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: '900' }}>
-                      ● {p.status}
-                    </span>
+                    ) : (
+                      sourceEntries.map(([src, cnt], i) => {
+                        const pct = totalAttributedLeads > 0 ? Math.round((cnt / totalAttributedLeads) * 100) : 0;
+                        return (
+                          <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: isLight ? '#f8fafc' : '#0f172a', padding: '10px 14px', borderRadius: '8px', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155' }}>
+                            <span style={{ fontSize: '0.82rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>
+                              🎯 {src}
+                            </span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <span style={{ fontSize: '0.82rem', fontWeight: '900', color: '#0284c7' }}>{cnt} Leads</span>
+                              <span style={{ fontSize: '0.72rem', background: 'rgba(2, 132, 199, 0.15)', color: '#0284c7', padding: '2px 6px', borderRadius: '4px', fontWeight: '900' }}>
+                                {pct}%
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
-              ))}
-            </div>
-          ) : (
-            /* TABLE VIEW FOR DESKTOP */
-            <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-                <thead>
-                  <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
-                    <th style={{ padding: '10px' }}>Date Added</th>
-                    <th style={{ padding: '10px' }}>Project Code</th>
-                    <th style={{ padding: '10px' }}>Project Title & Locality</th>
-                    <th style={{ padding: '10px' }}>Developer Name</th>
-                    <th style={{ padding: '10px', textAlign: 'center' }}>Total Units</th>
-                    <th style={{ padding: '10px' }}>Price Range</th>
-                    <th style={{ padding: '10px', textAlign: 'center' }}>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredProjectsList.slice(0, visibleProjectsLimit).map((p, idx) => (
-                    <tr key={idx} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                      <td style={{ padding: '10px', whiteSpace: 'nowrap', fontWeight: '700', color: isLight ? '#64748b' : '#94a3b8' }}>
-                        📅 {p.date}
-                      </td>
-                      <td style={{ padding: '10px', fontFamily: 'monospace', color: '#a855f7', fontWeight: '900' }}>
-                        {p.code}
-                      </td>
-                      <td style={{ padding: '10px' }}>
-                        <strong style={{ color: isLight ? '#0f172a' : '#ffffff', fontSize: '0.88rem' }}>{p.title}</strong>
-                        <br /><span style={{ fontSize: '0.74rem', color: isLight ? '#64748b' : '#94a3b8' }}>📍 {p.locality}</span>
-                      </td>
-                      <td style={{ padding: '10px', color: '#0284c7', fontWeight: '800' }}>
-                        🏢 {p.developer}
-                      </td>
-                      <td style={{ padding: '10px', textAlign: 'center', fontWeight: '900', color: '#22c55e' }}>
-                        🏠 {p.units}
-                      </td>
-                      <td style={{ padding: '10px', color: '#4ade80', fontWeight: '800' }}>
-                        {p.price}
-                      </td>
-                      <td style={{ padding: '10px', textAlign: 'center' }}>
-                        <span style={{ background: 'rgba(34, 197, 94, 0.18)', color: '#22c55e', padding: '3px 8px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: '900' }}>
-                          ● {p.status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {filteredProjectsList.length > visibleProjectsLimit && (
-            <div style={{ display: 'flex', justifyContent: 'center', paddingTop: '8px' }}>
-              <button
-                type="button"
-                onClick={() => startTransition(() => setVisibleProjectsLimit(prev => prev + 50))}
-                style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: 'none', padding: '8px 18px', borderRadius: '8px', fontWeight: '800', fontSize: '0.8rem', cursor: 'pointer' }}
-              >
-                Load More Projects ({filteredProjectsList.length - visibleProjectsLimit} remaining)
-              </button>
-            </div>
-          )}
+              );
+            })()}
+
+          </div>
+
         </div>
       )}
 
-      {/* SUB-TAB 3: DAILY SITE VISIT DETAILS (DATEWISE) */}
+      {/* SUB-TAB 2: DAILY SITE VISIT DETAILS (DATEWISE) */}
       {activeReportSubTab === 'daily_visits' && (
         <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: windowWidth <= 640 ? '14px' : '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>

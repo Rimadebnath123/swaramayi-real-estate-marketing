@@ -36,6 +36,7 @@ interface CostSheetSharingViewProps {
   scheduledVisits?: any[];
   visitPlans?: any[];
   syncAllToMongoDB?: (overrideData?: any) => Promise<void>;
+  upsertSingleRecord?: (endpoint: string, record: any) => Promise<{ ok: boolean; error?: string }>;
   selectedMatchingId?: string;
   setSelectedMatchingId?: (id: string) => void;
   customers?: any[];
@@ -96,6 +97,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
   scheduledVisits = [],
   visitPlans = [],
   syncAllToMongoDB,
+  upsertSingleRecord,
   selectedMatchingId,
   setSelectedMatchingId,
   customers = [],
@@ -796,7 +798,23 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
       }).map((v: any) => v.id)].filter(Boolean).map(String)
     ));
 
-    saveCostSheetFollowups(updatedFol, cleanedOtherFollowups, { cost_sheets: updatedCS, deleted_followup_ids: deletedFollowupIds });
+    if (upsertSingleRecord) {
+      const taggedList = (updatedFol || []).map((f: any) => ({ ...f, followup_category: 'COST_SHEET' }));
+      const otherCleaned = (cleanedOtherFollowups || []).filter((f: any) =>
+        f && !(f.followup_category === 'COST_SHEET' || (!f.followup_category && String(f.id || '').startsWith('FOL-CS-')))
+      );
+      if (setFollowups) setFollowups([...taggedList, ...otherCleaned]);
+      const changedSheets = updatedCS.filter((c: any) => matchesFollowupSheet(c) || (!matchedAny && targetIdsSet.has(String(c.costSheetId || c.id || '').trim().toLowerCase())));
+      changedSheets.forEach((cs: any) => {
+        const csKey = cs.costSheetId || cs.id;
+        if (csKey) upsertSingleRecord(`/api/v1/crm/cost-sheets/${encodeURIComponent(csKey)}`, cs);
+      });
+      if (syncAllToMongoDB && deletedFollowupIds.length > 0) {
+        syncAllToMongoDB({ deleted_followup_ids: deletedFollowupIds });
+      }
+    } else {
+      saveCostSheetFollowups(updatedFol, cleanedOtherFollowups, { cost_sheets: updatedCS, deleted_followup_ids: deletedFollowupIds });
+    }
 
     if (options?.switchToActive) {
       setLocalCostSheetSubTab('active_cost_sheets');
@@ -3255,6 +3273,7 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                   });
 
                   // Update ALL active cost sheets for this customer synchronously so they never stay in both Active & Followup
+                  const changedCostSheets: any[] = [];
                   const updatedCS = (individualCostSheets || []).map(c => {
                     if (!isSameSendCustomer(c)) return c;
                     if (c.status === 'CANCELLED' || c.status === 'SHIFTED_TO_MATCHING' || c.status === 'NOT_INTERESTED' || c.status === 'CONVERTED_TO_VISIT') return c;
@@ -3264,17 +3283,36 @@ export const CostSheetSharingView: React.FC<CostSheetSharingViewProps> = ({
                       const prevStatus = c.status && c.status !== 'SENT_TO_FOLLOWUP'
                         ? c.status
                         : (c.versionNumber && c.versionNumber > 1 ? 'REVISED' : 'GENERATED');
-                      return { ...c, prevStatus, status: 'SENT_TO_FOLLOWUP' };
+                      const nextCs = { ...c, prevStatus, status: 'SENT_TO_FOLLOWUP', updated_at: new Date().toISOString() };
+                      changedCostSheets.push(nextCs);
+                      return nextCs;
                     }
                     return c;
                   });
                   if (setIndividualCostSheets) {
                     setIndividualCostSheets(updatedCS);
                   }
-                  saveCostSheetFollowups(updated, existingOtherFollowups, {
-                    cost_sheets: updatedCS,
-                    ...(legacyMirrorIds.length > 0 ? { deleted_followup_ids: legacyMirrorIds } : {})
-                  });
+                  if (upsertSingleRecord) {
+                    const taggedFol = { ...newItem, followup_category: 'COST_SHEET', updated_at: new Date().toISOString() };
+                    const taggedList = updated.map((f: any) => ({ ...f, followup_category: 'COST_SHEET' }));
+                    const otherClean = existingOtherFollowups.filter((f: any) =>
+                      f && !(f.followup_category === 'COST_SHEET' || (!f.followup_category && String(f.id || '').startsWith('FOL-CS-')))
+                    );
+                    if (setFollowups) setFollowups([...taggedList, ...otherClean]);
+                    upsertSingleRecord(`/api/v1/crm/followups/${encodeURIComponent(taggedFol.id)}`, taggedFol);
+                    changedCostSheets.forEach((cs: any) => {
+                      const csKey = cs.costSheetId || cs.id;
+                      if (csKey) upsertSingleRecord(`/api/v1/crm/cost-sheets/${encodeURIComponent(csKey)}`, cs);
+                    });
+                    if (syncAllToMongoDB && legacyMirrorIds.length > 0) {
+                      syncAllToMongoDB({ deleted_followup_ids: legacyMirrorIds });
+                    }
+                  } else {
+                    saveCostSheetFollowups(updated, existingOtherFollowups, {
+                      cost_sheets: updatedCS,
+                      ...(legacyMirrorIds.length > 0 ? { deleted_followup_ids: legacyMirrorIds } : {})
+                    });
+                  }
 
                   setShowSendToFollowupModal(null);
                   setLocalCostSheetSubTab('need_to_followup');

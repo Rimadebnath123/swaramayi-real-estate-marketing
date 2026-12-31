@@ -2101,6 +2101,35 @@ export default function App() {
     await syncAllToMongoDB(overrideData);
   }, [syncAllToMongoDB]);
 
+  const upsertSingleRecord = React.useCallback(async (
+    endpoint: string,
+    record: any
+  ): Promise<{ ok: boolean; error?: string }> => {
+    activeSyncCountRef.current += 1;
+    lastWriteSyncAtRef.current = Date.now();
+    try {
+      const apiUrl = getBackendApiUrl(endpoint);
+      const res = await fetch(apiUrl, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(record)
+      });
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => '');
+        console.warn('Single Record Sync Warning:', res.status, errTxt);
+        return { ok: false, error: `HTTP ${res.status}: ${errTxt || res.statusText}` };
+      }
+      return { ok: true };
+    } catch (err: any) {
+      console.warn('Single Record Sync Error:', err);
+      return { ok: false, error: err?.message || 'Network error' };
+    } finally {
+      lastWriteSyncAtRef.current = Date.now();
+      activeSyncCountRef.current = Math.max(0, activeSyncCountRef.current - 1);
+    }
+  }, []);
+
   const handleCompleteAlert = React.useCallback((notif: any) => {
     if (!notif) return;
     if (notif.sourceType === 'SYSTEM') {
@@ -5448,6 +5477,7 @@ export default function App() {
               scheduledVisits={scheduledVisits}
               visitPlans={visitPlans}
               syncAllToMongoDB={syncAllToMongoDBVoid}
+              upsertSingleRecord={upsertSingleRecord}
               selectedMatchingId={selectedMatchingId}
               setSelectedMatchingId={setSelectedMatchingId}
               customers={customers}
@@ -5684,6 +5714,7 @@ export default function App() {
               isLight={isLight}
               windowWidth={windowWidth}
               customers={customers}
+              leadsList={leadsList}
               properties={properties}
               projectVisitAgreements={projectVisitAgreements}
               developerMasterList={developers}

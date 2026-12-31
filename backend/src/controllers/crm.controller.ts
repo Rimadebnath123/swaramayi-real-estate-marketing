@@ -1398,16 +1398,30 @@ export async function syncMongoDB(req: AuthRequest, res: Response) {
       });
     }
 
-    await syncToMongoDB(mongoPayload);
     // Keep warm overlay & write timestamps current since dbStore.data already has latest writes
     markCrmSyncCacheFresh();
 
-    // Respond immediately — run slow external geocoding in background
+    const requireBlockingSync = payload.sync_all === true || payload._allowFullReset === true;
+    if (requireBlockingSync) {
+      await syncToMongoDB(mongoPayload);
+    }
+
+    // Respond immediately — run MongoDB Atlas bulkWrite & external geocoding in background
     res.json({
       status: 'SUCCESS',
       message: 'Data successfully synced with MongoDB Atlas Cluster & Database Store',
       synced_at: new Date().toISOString()
     });
+
+    if (!requireBlockingSync) {
+      setImmediate(async () => {
+        try {
+          await syncToMongoDB(mongoPayload);
+        } catch (bgErr: any) {
+          console.error('❌ Background MongoDB Sync Error:', bgErr?.message || bgErr);
+        }
+      });
+    }
 
     if (propsToGeocode.length > 0 || devsToGeocode.length > 0) {
       setImmediate(async () => {
@@ -1894,7 +1908,7 @@ async function upsertSingleCrmRecord(
       saved = await opts.model.findOneAndUpdate(
         filter,
         { $set: body },
-        { upsert: true, new: true, lean: true }
+        { upsert: true, returnDocument: 'after', lean: true }
       );
     }
 

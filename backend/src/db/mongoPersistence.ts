@@ -39,6 +39,7 @@ export const TeamSchema = new mongoose.Schema({ id: { type: String, unique: true
 export const BranchSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
 
 export const CostSheetSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);
+CostSheetSchema.index({ costSheetId: 1 });
 CostSheetSchema.index({ customerNumber: 1 });
 CostSheetSchema.index({ mobile: 1 });
 export const MatchingRequestSchema = new mongoose.Schema({ id: { type: String, unique: true } }, options);

@@ -5313,6 +5313,12 @@ export const useCustomerManagement = (deps: UseCustomerManagementDeps) => {
       setLeadIntakeStep(prev => Math.min(9, prev + 1));
       return;
     }
+    const custName = newCustomerForm.name || 'New Customer Master';
+    const shouldProceed = window.confirm(
+      `🚀 GENERATE MATCHING ID & SEND TO MATCHING MANAGEMENT?\n\n• Customer: ${custName}\n\nClick OK to create Customer & Matching ID and go to Matching Management, or Cancel to stay on this page.`
+    );
+    if (!shouldProceed) return;
+
     const previewCusCode = generateNextCustomerCode();
     const cleanMobileCheck = (newCustomerForm.mobile || newCustomerForm.phone || '').replace(/\D/g, '');
     const existingCustMatch = (customers || []).find((c: any) =>
@@ -5326,7 +5332,6 @@ export const useCustomerManagement = (deps: UseCustomerManagementDeps) => {
     if (!newCustNumber || (!existingCustMatch && !existingLeadMatch && newCustNumber === previewCusCode)) {
       newCustNumber = await reserveNextCodeFromBackend('customer');
     }
-    const custName = newCustomerForm.name || 'New Customer Master';
     let resolvedCustLat = (newCustomerForm as any).preferredLat;
     let resolvedCustLng = (newCustomerForm as any).preferredLng;
     const prefAreaStr = newCustomerForm.preferredArea || newCustomerForm.locality || '';

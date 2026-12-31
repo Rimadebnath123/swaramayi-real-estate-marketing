@@ -100,8 +100,8 @@ interface BillingManagementViewProps {
   isLight: boolean;
   billingInvoiceCategory: string;
   setBillingInvoiceCategory: (category: string) => void;
-  billingStatusFilter?: 'ALL' | 'PAID_SETTLED' | 'UNPAID_PENDING' | 'DUE_RECEIVABLES';
-  setBillingStatusFilter?: (val: 'ALL' | 'PAID_SETTLED' | 'UNPAID_PENDING' | 'DUE_RECEIVABLES') => void;
+  billingStatusFilter?: 'ALL' | 'PAID_SETTLED' | 'UNPAID_PENDING';
+  setBillingStatusFilter?: (val: 'ALL' | 'PAID_SETTLED' | 'UNPAID_PENDING') => void;
   invoices: any[];
   setInvoices?: (invoices: any[]) => void;
   bookings?: any[];
@@ -584,7 +584,7 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
         if (!matchInvoiceEnhanced(i, searchQuery)) return false;
         if (!isDateInPeriod(i.created_date)) return false;
         if (billingStatusFilter === 'PAID_SETTLED') return i.payment_status === 'PAID_SETTLED';
-        if (billingStatusFilter === 'UNPAID_PENDING' || billingStatusFilter === 'DUE_RECEIVABLES') {
+        if (billingStatusFilter === 'UNPAID_PENDING') {
           return i.payment_status !== 'PAID_SETTLED';
         }
         return true;
@@ -746,7 +746,6 @@ export const BillingManagementView: React.FC<BillingManagementViewProps> = ({
               { key: 'ALL', label: 'All Invoices', color: '#0284c7' },
               { key: 'PAID_SETTLED', label: '✓ Received / Paid', color: '#16a34a' },
               { key: 'UNPAID_PENDING', label: '⏳ Pending Brokerage', color: '#d97706' },
-              { key: 'DUE_RECEIVABLES', label: '💰 Due Receivables', color: '#0284c7' },
             ].map(s => (
               <button
                 key={s.key}

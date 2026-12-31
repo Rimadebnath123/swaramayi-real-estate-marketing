@@ -7,12 +7,323 @@ import { previewNextCode, reserveNextCodeFromBackend } from '../utils/sequenceSe
 import { DateInputDDMMYYYY } from './DateInputDDMMYYYY';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, parseFlexibleDate } from '../utils/dateFormat';
 
+const resolveStopPropertyDetailsHelper = (
+  stopLike: any,
+  fallbackCtx: any,
+  individualCostSheets: any[] = [],
+  properties: any[] = []
+) => {
+  const rawCode = String(stopLike?.propertyCode || fallbackCtx?.propertyCode || fallbackCtx?.propCode || '').trim();
+  const rawId = String(stopLike?.propertyId || fallbackCtx?.propertyId || '').trim();
+  const rawCsId = String(stopLike?.costSheetId || fallbackCtx?.costSheetId || '').trim();
+  const rawTitle = String(stopLike?.propertyTitle || fallbackCtx?.propertyTitle || '').trim();
+
+  const matchedCs = (individualCostSheets || []).find((cs: any) => {
+    if (rawCsId && rawCsId !== 'N/A' && (cs.costSheetId === rawCsId || cs.id === rawCsId)) return true;
+    if (rawCode && rawCode !== 'N/A' && (cs.propertyCode === rawCode || cs.propertySnapshot?.propertyCode === rawCode)) {
+      const ctxCust = String(fallbackCtx?.customerNumber || fallbackCtx?.customerId || '').trim();
+      const ctxMob = String(fallbackCtx?.mobile || fallbackCtx?.customerMobile || '').replace(/\D/g, '');
+      const csCust = String(cs.customerNumber || cs.customerSnapshot?.customerNumber || '').trim();
+      const csMob = String(cs.customerMobile || cs.customerSnapshot?.mobile || '').replace(/\D/g, '');
+      if (ctxCust && csCust && ctxCust === csCust) return true;
+      if (ctxMob.length >= 7 && csMob.length >= 7 && ctxMob === csMob) return true;
+      if (!ctxCust && ctxMob.length < 7) return true;
+    }
+    return false;
+  });
+
+  const effectiveCode = (rawCode && rawCode !== 'N/A')
+    ? rawCode
+    : String(matchedCs?.propertyCode || matchedCs?.propertySnapshot?.propertyCode || '').trim();
+
+  const matchedProp = (properties || []).find((p: any) =>
+    (effectiveCode && (p.property_code === effectiveCode || p.propertyCode === effectiveCode || p.id === effectiveCode)) ||
+    (rawId && (p.id === rawId || p.property_code === rawId)) ||
+    (rawTitle && !rawTitle.includes('(+') && p.title && p.title.trim().toLowerCase() === rawTitle.toLowerCase())
+  );
+
+  const propSnap = matchedCs?.propertySnapshot || {};
+  const pricingSnap = matchedCs?.pricingSnapshot || {};
+  const pBreakup = matchedCs?.formattedPriceBreakup || {};
+
+  const formatFloor = (raw: any): string => {
+    const s = String(raw ?? '').trim();
+    if (!s || s.toUpperCase() === 'N/A') return '';
+    if (/^\d+$/.test(s)) {
+      const n = parseInt(s, 10);
+      const mod100 = n % 100;
+      const suffix = (mod100 >= 11 && mod100 <= 13) ? 'th' : (n % 10 === 1 ? 'st' : (n % 10 === 2 ? 'nd' : (n % 10 === 3 ? 'rd' : 'th')));
+      return `${n}${suffix} Floor`;
+    }
+    return s;
+  };
+
+  let towerFloorUnit = String(stopLike?.towerFloorUnit || '').trim();
+  if (!towerFloorUnit || towerFloorUnit.toUpperCase() === 'N/A') {
+    const explicitSnap = String(propSnap?.towerUnit || propSnap?.unitNo || '').trim();
+    if (explicitSnap && explicitSnap.toUpperCase() !== 'N/A' && (explicitSnap.includes('Floor') || explicitSnap.includes(','))) {
+      towerFloorUnit = explicitSnap;
+    } else {
+      const rawTower = String(
+        stopLike?.tower || propSnap?.tower || propSnap?.tower_block ||
+        matchedProp?.tower_block || matchedProp?.tower || matchedProp?.block || ''
+      ).trim();
+      const towerStr = rawTower && rawTower.toUpperCase() !== 'N/A'
+        ? ((/tower|block|wing|phase/i.test(rawTower) || rawTower.length > 4) ? rawTower : `Tower ${rawTower}`)
+        : '';
+      const floorStr = formatFloor(
+        stopLike?.floor || propSnap?.floor || propSnap?.floor_num || propSnap?.floor_number || propSnap?.unit_floor ||
+        matchedProp?.floor_num || matchedProp?.floor_number || matchedProp?.floor || matchedProp?.unit_floor || ''
+      );
+      const rawUnit = String(
+        stopLike?.unit || stopLike?.unitNumber || propSnap?.unitNumber || propSnap?.unit || propSnap?.unit_number || propSnap?.unit_no ||
+        matchedProp?.unit_number || matchedProp?.unit || matchedProp?.unit_no || ''
+      ).trim();
+      const unitStr = rawUnit && rawUnit.toUpperCase() !== 'N/A'
+        ? (/unit|flat|shop|plot|villa/i.test(rawUnit) ? rawUnit : `Unit ${rawUnit}`)
+        : '';
+      const parts = [towerStr, floorStr, unitStr].filter(Boolean);
+      towerFloorUnit = parts.length > 0 ? parts.join(' • ') : 'N/A';
+    }
+  }
+
+  const formatSqft = (rawVal: any): string => {
+    if (rawVal === null || rawVal === undefined) return 'N/A';
+    const s = String(rawVal).trim();
+    if (!s || s.toUpperCase() === 'N/A' || s === '0') return 'N/A';
+    if (/sq\.?\s*ft/i.test(s)) return s;
+    const num = parseFloat(s.replace(/,/g, ''));
+    if (!isNaN(num) && num > 0) return `${num.toLocaleString('en-IN')} Sq.Ft.`;
+    return s;
+  };
+
+  const superBuiltUpArea = formatSqft(
+    stopLike?.superBuiltUpArea || stopLike?.superBuiltupArea ||
+    propSnap?.superBuiltupArea || propSnap?.super_builtup_area ||
+    matchedProp?.super_builtup_area || matchedProp?.superBuiltupArea ||
+    matchedProp?.built_up_area_sqft || matchedProp?.built_up_area || matchedProp?.areaSqft
+  );
+
+  const carpetArea = formatSqft(
+    stopLike?.carpetArea || stopLike?.carpet_area ||
+    propSnap?.carpetArea || propSnap?.carpet_area ||
+    matchedProp?.carpet_area || matchedProp?.carpetArea || matchedProp?.carpet_area_sqft
+  );
+
+  const parseNum = (val: any): number => {
+    if (typeof val === 'number') return isFinite(val) ? val : 0;
+    const n = parseFloat(String(val ?? '').replace(/[^0-9.]/g, ''));
+    return isNaN(n) ? 0 : n;
+  };
+  const explicitRateRaw =
+    stopLike?.askingRatePerSqft || stopLike?.askingRate ||
+    pBreakup?.ratePerSqftStr || pricingSnap?.ratePerSqft || pricingSnap?.askingRate ||
+    propSnap?.ratePerSqft || propSnap?.price_sqft ||
+    matchedProp?.price_sqft || matchedProp?.price_per_sqft || matchedProp?.rate_per_sqft ||
+    matchedProp?.asking_rate || matchedProp?.asking_rate_per_sqft;
+  let askingRateNum = parseNum(explicitRateRaw);
+  if (!askingRateNum) {
+    const baseNum = parseNum(pricingSnap?.basePrice || pBreakup?.basePriceStr || matchedProp?.final_price || matchedProp?.base_price);
+    const sbaNum = parseNum(
+      stopLike?.superBuiltUpArea || propSnap?.superBuiltupArea || propSnap?.super_builtup_area ||
+      matchedProp?.super_builtup_area || matchedProp?.superBuiltupArea
+    );
+    if (baseNum > 0 && sbaNum > 0) askingRateNum = Math.round(baseNum / sbaNum);
+  }
+  const askingRatePerSqft = askingRateNum > 0
+    ? `₹${askingRateNum.toLocaleString('en-IN')}/Sq.Ft.`
+    : (explicitRateRaw && String(explicitRateRaw).trim() && String(explicitRateRaw).trim().toUpperCase() !== 'N/A'
+        ? String(explicitRateRaw).trim()
+        : 'N/A');
+
+  const rawBhk = String(
+    stopLike?.bhk || stopLike?.configuration ||
+    propSnap?.bhk || propSnap?.configuration ||
+    matchedProp?.configuration || matchedProp?.bhk || matchedProp?.bhk_type || ''
+  ).trim();
+  const bhk = rawBhk && rawBhk.toUpperCase() !== 'N/A' ? rawBhk : 'N/A';
+
+  return {
+    towerFloorUnit,
+    superBuiltUpArea,
+    carpetArea,
+    askingRatePerSqft,
+    bhk,
+    propertyCode: effectiveCode || rawCode || 'N/A',
+    locality: stopLike?.locality || propSnap?.locality || matchedProp?.locality || '',
+    developer: stopLike?.developer || propSnap?.developer || matchedProp?.developer || matchedProp?.developer_name || ''
+  };
+};
+
+const sendSalesPersonWhatsAppDispatch = ({
+  v,
+  stopsList,
+  users = [],
+  dynamicSalesExecutives = [],
+  properties = [],
+  developers = [],
+  individualCostSheets = []
+}: {
+  v: any;
+  stopsList?: any[];
+  users?: any[];
+  dynamicSalesExecutives?: any[];
+  properties?: any[];
+  developers?: any[];
+  individualCostSheets?: any[];
+}) => {
+  if (!v) return;
+  const execNameRaw = String(v.assignedExecutive || v.salesPersonName || v.sales_executive || '').trim();
+  const execNameClean = execNameRaw.replace(/\s*\([^)]*\)\s*/g, '').trim().toLowerCase();
+
+  const matchedUser = (users || []).find((u: any) => {
+    const full = String(u.full_name || u.name || '').trim().toLowerCase();
+    const uname = String(u.username || '').replace(/\s*\([^)]*\)\s*/g, '').trim().toLowerCase();
+    const uid = String(u.id || '').trim().toLowerCase();
+    return Boolean(
+      (execNameClean && full && (full === execNameClean || full.includes(execNameClean) || execNameClean.includes(full))) ||
+      (execNameClean && uname && (uname === execNameClean || uname.includes(execNameClean))) ||
+      (execNameRaw && uid && uid === execNameRaw.toLowerCase())
+    );
+  });
+
+  const matchedExec = (dynamicSalesExecutives || []).find((ex: any) => {
+    const exName = String(typeof ex === 'string' ? ex : (ex?.full_name || ex?.name || ex?.username || '')).replace(/\s*\([^)]*\)\s*/g, '').trim().toLowerCase();
+    return Boolean(execNameClean && exName && (exName === execNameClean || exName.includes(execNameClean) || execNameClean.includes(exName)));
+  });
+
+  const rawSalesPhone =
+    matchedUser?.personal_mobile ||
+    matchedUser?.personal_phone ||
+    matchedUser?.mobile ||
+    matchedUser?.phone ||
+    matchedUser?.whatsapp ||
+    matchedUser?.contact ||
+    (typeof matchedExec === 'object' ? (matchedExec?.personal_mobile || matchedExec?.mobile || matchedExec?.phone) : '') ||
+    v.salesPersonMobile ||
+    v.execMobile ||
+    '';
+
+  const salesDigits = String(rawSalesPhone).replace(/\D/g, '');
+  const waSalesPhone = salesDigits.length === 10
+    ? `91${salesDigits}`
+    : (salesDigits.length === 11 && salesDigits.startsWith('0') ? `91${salesDigits.slice(1)}` : salesDigits);
+
+  if (!waSalesPhone || waSalesPhone.length < 10) {
+    alert(`⚠️ Personal phone number not found in profile for "${execNameRaw || 'Assigned Sales Person'}".\n\nPlease update their phone number in Profile / Role & Management first.`);
+    return;
+  }
+
+  const custName = v.customerName || v.name || 'Customer';
+  const custPhone = v.mobile || v.customerMobile || v.phone || 'N/A';
+  const visitIdStr = v.visitId || v.visitScheduleId || v.visitPlanId || v.id || 'SRM-VS';
+
+  const activeStops = (Array.isArray(stopsList) && stopsList.length > 0)
+    ? stopsList
+    : [{
+        propertyCode: v.propertyCode || v.propCode || '',
+        propertyId: v.propertyId || '',
+        propertyTitle: v.propertyTitle || 'Property Site',
+        developer: v.developer || v.developerName || '',
+        developer_mobile: v.developer_mobile || v.developer_phone || v.developerMobile || '',
+        latitude: v.latitude || '',
+        longitude: v.longitude || ''
+      }];
+
+  const stopDetailsText = activeStops.map((st: any, idx: number) => {
+    const pCode = String(st?.propertyCode || v.propertyCode || '').trim();
+    const pId = String(st?.propertyId || v.propertyId || '').trim();
+    const pTitleRaw = String(st?.propertyTitle || v.propertyTitle || 'Property Site').split(/\s*\(\+/)[0].trim();
+
+    const matchedProp = (properties || []).find((p: any) =>
+      (pCode && (p.property_code === pCode || p.id === pCode)) ||
+      (pId && p.id === pId) ||
+      (pTitleRaw && p.title && p.title.toLowerCase().includes(pTitleRaw.toLowerCase()))
+    ) || null;
+
+    const devName =
+      st?.developer ||
+      st?.developerName ||
+      matchedProp?.developerName ||
+      matchedProp?.developer ||
+      matchedProp?.developer_name ||
+      v.developer ||
+      v.developerName ||
+      'Developer Partner';
+
+    const matchedDev = (developers || []).find((d: any) =>
+      (matchedProp?.developer_id && d.id && d.id === matchedProp.developer_id) ||
+      (devName && d.name && String(d.name).trim().toLowerCase() === String(devName).trim().toLowerCase()) ||
+      (devName && d.developer_name && String(d.developer_name).trim().toLowerCase() === String(devName).trim().toLowerCase())
+    ) || null;
+
+    const devPhone =
+      st?.developer_mobile ||
+      st?.developer_contact ||
+      st?.developerMobile ||
+      st?.developer_whatsapp ||
+      st?.developer_phone ||
+      matchedProp?.developer_mobile ||
+      matchedProp?.developer_contact ||
+      matchedProp?.developer_phone ||
+      matchedProp?.developerMobile ||
+      matchedProp?.developer_whatsapp ||
+      matchedProp?.developerPhone ||
+      matchedDev?.mobile ||
+      matchedDev?.phone ||
+      matchedDev?.whatsapp ||
+      matchedDev?.contact ||
+      matchedDev?.developer_mobile ||
+      matchedDev?.developer_phone ||
+      v.developer_mobile ||
+      v.developer_contact ||
+      v.developer_phone ||
+      'N/A';
+
+    const lat = st?.latitude || matchedProp?.latitude || matchedProp?.lat || v.latitude || 'N/A';
+    const lng = st?.longitude || matchedProp?.longitude || matchedProp?.lng || v.longitude || 'N/A';
+    const hasValidCoords =
+      lat !== 'N/A' &&
+      lng !== 'N/A' &&
+      String(lat).trim() !== '' &&
+      String(lng).trim() !== '' &&
+      Number.isFinite(Number(lat)) &&
+      Number.isFinite(Number(lng));
+    const mapLink = hasValidCoords
+      ? `https://www.google.com/maps?q=${encodeURIComponent(`${String(lat).trim()},${String(lng).trim()}`)}`
+      : 'N/A';
+    const stopPrefix = activeStops.length > 1 ? `*Stop 0${idx + 1}:* ` : '';
+    const specs = resolveStopPropertyDetailsHelper(st, v, individualCostSheets, properties);
+
+    return `${stopPrefix}🏢 *Project Name*: ${pTitleRaw}\n` +
+      `🛏️ *Property BHK*: ${specs.bhk}\n` +
+      `🏬 *Floor / Tower / Unit*: ${specs.towerFloorUnit}\n` +
+      `📐 *Super Built-Up*: ${specs.superBuiltUpArea}\n` +
+      `🏗️ *Developer Name*: ${devName}\n` +
+      `📞 *Developer Ph No*: ${devPhone}\n` +
+      `📍 *Project Coordinates (Lat, Long)*: ${lat}, ${lng}\n` +
+      `🗺️ *Location Map Link*: ${mapLink}`;
+  }).join('\n\n');
+
+  const msg =
+    `🏢 *SWARAMAYI REAL ESTATE — SITE VISIT DISPATCH*\n\n` +
+    `🆔 *Visit ID*: ${visitIdStr}\n` +
+    `👤 *Customer Name*: ${custName}\n` +
+    `📱 *Customer Ph No*: ${custPhone}\n` +
+    `🗓️ *Visit Date & Time*: ${formatDateDDMMYYYY(v.visitDate, v.visitDate || '')} at ${v.visitTime || v.startTime || '10:00 AM'}\n\n` +
+    `${stopDetailsText}`;
+
+  window.open(`https://api.whatsapp.com/send?phone=${waSalesPhone}&text=${encodeURIComponent(msg)}`, '_blank');
+};
+
 interface VisitManagementViewProps {
   currentRole?: string;
   isLight: boolean;
   windowWidth: number;
   activeVisitSubTab: string;
   setActiveVisitSubTab: (tab: any) => void;
+  visitDonePriorityFilter?: 'ALL' | 'HOT' | 'MEDIUM' | 'COLD';
+  setVisitDonePriorityFilter?: (val: 'ALL' | 'HOT' | 'MEDIUM' | 'COLD') => void;
   visitPlans: any[];
   matchesSearchQuery: (item: any, query: string) => boolean;
   searchQuery: string;
@@ -85,6 +396,8 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
   windowWidth,
   activeVisitSubTab,
   setActiveVisitSubTab,
+  visitDonePriorityFilter: visitDonePriorityFilterProp,
+  setVisitDonePriorityFilter: setVisitDonePriorityFilterProp,
   visitPlans = [],
   properties = [],
   developers = [],
@@ -1004,148 +1317,8 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     return false;
   }, [isVisitRecycled, isVisitActivelyInFollowup, isCustomerInVisitDone, bookings, matchingRequestsQueue, individualCostSheets]);
 
-  const resolveStopPropertyDetails = (stopLike: any, fallbackCtx?: any) => {
-    const rawCode = String(stopLike?.propertyCode || fallbackCtx?.propertyCode || fallbackCtx?.propCode || '').trim();
-    const rawId = String(stopLike?.propertyId || fallbackCtx?.propertyId || '').trim();
-    const rawCsId = String(stopLike?.costSheetId || fallbackCtx?.costSheetId || '').trim();
-    const rawTitle = String(stopLike?.propertyTitle || fallbackCtx?.propertyTitle || '').trim();
-
-    const matchedCs = (individualCostSheets || []).find((cs: any) => {
-      if (rawCsId && rawCsId !== 'N/A' && (cs.costSheetId === rawCsId || cs.id === rawCsId)) return true;
-      if (rawCode && rawCode !== 'N/A' && (cs.propertyCode === rawCode || cs.propertySnapshot?.propertyCode === rawCode)) {
-        const ctxCust = String(fallbackCtx?.customerNumber || fallbackCtx?.customerId || '').trim();
-        const ctxMob = String(fallbackCtx?.mobile || fallbackCtx?.customerMobile || '').replace(/\D/g, '');
-        const csCust = String(cs.customerNumber || cs.customerSnapshot?.customerNumber || '').trim();
-        const csMob = String(cs.customerMobile || cs.customerSnapshot?.mobile || '').replace(/\D/g, '');
-        if (ctxCust && csCust && ctxCust === csCust) return true;
-        if (ctxMob.length >= 7 && csMob.length >= 7 && ctxMob === csMob) return true;
-        if (!ctxCust && ctxMob.length < 7) return true;
-      }
-      return false;
-    });
-
-    const effectiveCode = (rawCode && rawCode !== 'N/A')
-      ? rawCode
-      : String(matchedCs?.propertyCode || matchedCs?.propertySnapshot?.propertyCode || '').trim();
-
-    const matchedProp = (properties || []).find((p: any) =>
-      (effectiveCode && (p.property_code === effectiveCode || p.propertyCode === effectiveCode || p.id === effectiveCode)) ||
-      (rawId && (p.id === rawId || p.property_code === rawId)) ||
-      (rawTitle && !rawTitle.includes('(+') && p.title && p.title.trim().toLowerCase() === rawTitle.toLowerCase())
-    );
-
-    const propSnap = matchedCs?.propertySnapshot || {};
-    const pricingSnap = matchedCs?.pricingSnapshot || {};
-    const pBreakup = matchedCs?.formattedPriceBreakup || {};
-
-    const formatFloor = (raw: any): string => {
-      const s = String(raw ?? '').trim();
-      if (!s || s.toUpperCase() === 'N/A') return '';
-      if (/^\d+$/.test(s)) {
-        const n = parseInt(s, 10);
-        const mod100 = n % 100;
-        const suffix = (mod100 >= 11 && mod100 <= 13) ? 'th' : (n % 10 === 1 ? 'st' : (n % 10 === 2 ? 'nd' : (n % 10 === 3 ? 'rd' : 'th')));
-        return `${n}${suffix} Floor`;
-      }
-      return s;
-    };
-
-    let towerFloorUnit = String(stopLike?.towerFloorUnit || '').trim();
-    if (!towerFloorUnit || towerFloorUnit.toUpperCase() === 'N/A') {
-      const explicitSnap = String(propSnap?.towerUnit || propSnap?.unitNo || '').trim();
-      if (explicitSnap && explicitSnap.toUpperCase() !== 'N/A' && (explicitSnap.includes('Floor') || explicitSnap.includes(','))) {
-        towerFloorUnit = explicitSnap;
-      } else {
-        const rawTower = String(
-          stopLike?.tower || propSnap?.tower || propSnap?.tower_block ||
-          matchedProp?.tower_block || matchedProp?.tower || matchedProp?.block || ''
-        ).trim();
-        const towerStr = rawTower && rawTower.toUpperCase() !== 'N/A'
-          ? ((/tower|block|wing|phase/i.test(rawTower) || rawTower.length > 4) ? rawTower : `Tower ${rawTower}`)
-          : '';
-        const floorStr = formatFloor(
-          stopLike?.floor || propSnap?.floor || propSnap?.floor_num || propSnap?.floor_number || propSnap?.unit_floor ||
-          matchedProp?.floor_num || matchedProp?.floor_number || matchedProp?.floor || matchedProp?.unit_floor || ''
-        );
-        const rawUnit = String(
-          stopLike?.unit || stopLike?.unitNumber || propSnap?.unitNumber || propSnap?.unit || propSnap?.unit_number || propSnap?.unit_no ||
-          matchedProp?.unit_number || matchedProp?.unit || matchedProp?.unit_no || ''
-        ).trim();
-        const unitStr = rawUnit && rawUnit.toUpperCase() !== 'N/A'
-          ? (/unit|flat|shop|plot|villa/i.test(rawUnit) ? rawUnit : `Unit ${rawUnit}`)
-          : '';
-        const parts = [towerStr, floorStr, unitStr].filter(Boolean);
-        towerFloorUnit = parts.length > 0 ? parts.join(' • ') : 'N/A';
-      }
-    }
-
-    const formatSqft = (rawVal: any): string => {
-      if (rawVal === null || rawVal === undefined) return 'N/A';
-      const s = String(rawVal).trim();
-      if (!s || s.toUpperCase() === 'N/A' || s === '0') return 'N/A';
-      if (/sq\.?\s*ft/i.test(s)) return s;
-      const num = parseFloat(s.replace(/,/g, ''));
-      if (!isNaN(num) && num > 0) return `${num.toLocaleString('en-IN')} Sq.Ft.`;
-      return s;
-    };
-
-    const superBuiltUpArea = formatSqft(
-      stopLike?.superBuiltUpArea || stopLike?.superBuiltupArea ||
-      propSnap?.superBuiltupArea || propSnap?.super_builtup_area ||
-      matchedProp?.super_builtup_area || matchedProp?.superBuiltupArea ||
-      matchedProp?.built_up_area_sqft || matchedProp?.built_up_area || matchedProp?.areaSqft
-    );
-
-    const carpetArea = formatSqft(
-      stopLike?.carpetArea || stopLike?.carpet_area ||
-      propSnap?.carpetArea || propSnap?.carpet_area ||
-      matchedProp?.carpet_area || matchedProp?.carpetArea || matchedProp?.carpet_area_sqft
-    );
-
-    const parseNum = (val: any): number => {
-      if (typeof val === 'number') return isFinite(val) ? val : 0;
-      const n = parseFloat(String(val ?? '').replace(/[^0-9.]/g, ''));
-      return isNaN(n) ? 0 : n;
-    };
-    const explicitRateRaw =
-      stopLike?.askingRatePerSqft || stopLike?.askingRate ||
-      pBreakup?.ratePerSqftStr || pricingSnap?.ratePerSqft || pricingSnap?.askingRate ||
-      propSnap?.ratePerSqft || propSnap?.price_sqft ||
-      matchedProp?.price_sqft || matchedProp?.price_per_sqft || matchedProp?.rate_per_sqft ||
-      matchedProp?.asking_rate || matchedProp?.asking_rate_per_sqft;
-    let askingRateNum = parseNum(explicitRateRaw);
-    if (!askingRateNum) {
-      const baseNum = parseNum(pricingSnap?.basePrice || pBreakup?.basePriceStr || matchedProp?.final_price || matchedProp?.base_price);
-      const sbaNum = parseNum(
-        stopLike?.superBuiltUpArea || propSnap?.superBuiltupArea || propSnap?.super_builtup_area ||
-        matchedProp?.super_builtup_area || matchedProp?.superBuiltupArea
-      );
-      if (baseNum > 0 && sbaNum > 0) askingRateNum = Math.round(baseNum / sbaNum);
-    }
-    const askingRatePerSqft = askingRateNum > 0
-      ? `₹${askingRateNum.toLocaleString('en-IN')}/Sq.Ft.`
-      : (explicitRateRaw && String(explicitRateRaw).trim() && String(explicitRateRaw).trim().toUpperCase() !== 'N/A'
-          ? String(explicitRateRaw).trim()
-          : 'N/A');
-
-    const rawBhk = String(
-      stopLike?.bhk || stopLike?.configuration ||
-      propSnap?.bhk || propSnap?.configuration ||
-      matchedProp?.configuration || matchedProp?.bhk || matchedProp?.bhk_type || ''
-    ).trim();
-    const bhk = rawBhk && rawBhk.toUpperCase() !== 'N/A' ? rawBhk : 'N/A';
-
-    return {
-      towerFloorUnit,
-      superBuiltUpArea,
-      carpetArea,
-      askingRatePerSqft,
-      bhk,
-      propertyCode: effectiveCode || rawCode || 'N/A',
-      locality: stopLike?.locality || propSnap?.locality || matchedProp?.locality || '',
-      developer: stopLike?.developer || propSnap?.developer || matchedProp?.developer || matchedProp?.developer_name || ''
-    };
-  };
+  const resolveStopPropertyDetails = (stopLike: any, fallbackCtx?: any) =>
+    resolveStopPropertyDetailsHelper(stopLike, fallbackCtx, individualCostSheets, properties);
 
   const renderStopPropertySpecs = (stopLike: any, fallbackCtx?: any) => {
     const specs = resolveStopPropertyDetails(stopLike, fallbackCtx);
@@ -1713,6 +1886,67 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     alert(`✅ "${custName}" moved to Visit Done!`);
   };
 
+  const [localVisitDonePriorityFilter, setLocalVisitDonePriorityFilter] = useState<'ALL' | 'HOT' | 'MEDIUM' | 'COLD'>('ALL');
+  const visitDonePriorityFilter = visitDonePriorityFilterProp ?? localVisitDonePriorityFilter;
+  const setVisitDonePriorityFilter = setVisitDonePriorityFilterProp ?? setLocalVisitDonePriorityFilter;
+
+  const resolveVisitDonePriority = (v: any): 'HOT' | 'MEDIUM' | 'COLD' | '' => {
+    const raw = String(v?.visit_priority || v?.priority || '').trim().toUpperCase();
+    if (raw === 'HOT') return 'HOT';
+    if (raw === 'MEDIUM' || raw === 'WARM') return 'MEDIUM';
+    if (raw === 'COLD') return 'COLD';
+    return '';
+  };
+
+  const handleSetVisitDonePriority = (v: any, nextPriority: 'HOT' | 'MEDIUM' | 'COLD' | '') => {
+    const nextVisits = (scheduledVisits || []).map((sv: any) => {
+      if (!matchesCustomerOrVisit(sv, v)) return sv;
+      return {
+        ...sv,
+        visit_priority: nextPriority || undefined,
+        priority: nextPriority || undefined
+      };
+    });
+    if (setScheduledVisits) setScheduledVisits(nextVisits);
+
+    if (setVisitPlans) {
+      setVisitPlans(prev => (prev || []).map((vp: any) => {
+        if (!matchesCustomerOrVisit(vp, v)) return vp;
+        return {
+          ...vp,
+          visit_priority: nextPriority || undefined,
+          priority: nextPriority || undefined
+        };
+      }));
+    }
+
+    const mappedFollowupPriority = nextPriority === 'HOT' ? 'HIGH' : nextPriority === 'MEDIUM' ? 'MEDIUM' : nextPriority === 'COLD' ? 'LOW' : '';
+    const vCust = String(v?.customerNumber || v?.customerId || '').trim().toLowerCase();
+    const vMob = String(v?.mobile || v?.customerMobile || '').replace(/\D/g, '').slice(-10);
+    const vId = String(v?.visitId || v?.visitScheduleId || v?.visitPlanId || v?.id || '').trim().toLowerCase();
+
+    let followupsChanged = false;
+    const updatedFollowups = (localFollowupList || []).map((f: any) => {
+      if (!f || String(f.status || '').toUpperCase() === 'COMPLETED') return f;
+      const fCust = String(f.customerNumber || '').trim().toLowerCase();
+      const fMob = String(f.customerMobile || '').replace(/\D/g, '').slice(-10);
+      const fVid = String(f.visitScheduleId || '').trim().toLowerCase();
+      const isMatch =
+        (vId && fVid && vId === fVid) ||
+        (vCust && fCust && vCust === fCust) ||
+        (vMob.length >= 7 && fMob.length >= 7 && vMob === fMob);
+      if (!isMatch || !mappedFollowupPriority) return f;
+      followupsChanged = true;
+      return { ...f, priority: mappedFollowupPriority };
+    });
+
+    if (followupsChanged) {
+      saveFollowupsToStorage(updatedFollowups, { site_visits: nextVisits });
+    } else if (syncAllToMongoDB) {
+      syncAllToMongoDB({ site_visits: nextVisits });
+    }
+  };
+
   const handleRestoreVisitFromDone = (v: any) => {
     const custName = v.customerName || 'Customer';
     if (!window.confirm(`📅 Move "${custName}" back to Single Site Visit Scheduler?`)) return;
@@ -1747,134 +1981,16 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
     alert(`📅 "${custName}" restored to Single Site Visit Scheduler!`);
   };
 
-  const handleSendSalesPersonWhatsApp = (v: any, stopsList: any[]) => {
-    const execNameRaw = String(v.assignedExecutive || v.salesPersonName || v.sales_executive || '').trim();
-    const execNameClean = execNameRaw.replace(/\s*\([^)]*\)\s*/g, '').trim().toLowerCase();
-
-    const matchedUser = (users || []).find((u: any) => {
-      const full = String(u.full_name || u.name || '').trim().toLowerCase();
-      const uname = String(u.username || '').replace(/\s*\([^)]*\)\s*/g, '').trim().toLowerCase();
-      const uid = String(u.id || '').trim().toLowerCase();
-      return Boolean(
-        (execNameClean && full && (full === execNameClean || full.includes(execNameClean) || execNameClean.includes(full))) ||
-        (execNameClean && uname && (uname === execNameClean || uname.includes(execNameClean))) ||
-        (execNameRaw && uid && uid === execNameRaw.toLowerCase())
-      );
+  const handleSendSalesPersonWhatsApp = (v: any, stopsList: any[]) =>
+    sendSalesPersonWhatsAppDispatch({
+      v,
+      stopsList,
+      users,
+      dynamicSalesExecutives,
+      properties,
+      developers,
+      individualCostSheets
     });
-
-    const matchedExec = (dynamicSalesExecutives || []).find((ex: any) => {
-      const exName = String(typeof ex === 'string' ? ex : (ex?.full_name || ex?.name || ex?.username || '')).replace(/\s*\([^)]*\)\s*/g, '').trim().toLowerCase();
-      return Boolean(execNameClean && exName && (exName === execNameClean || exName.includes(execNameClean) || execNameClean.includes(exName)));
-    });
-
-    const rawSalesPhone =
-      matchedUser?.personal_mobile ||
-      matchedUser?.personal_phone ||
-      matchedUser?.mobile ||
-      matchedUser?.phone ||
-      matchedUser?.whatsapp ||
-      matchedUser?.contact ||
-      (typeof matchedExec === 'object' ? (matchedExec?.personal_mobile || matchedExec?.mobile || matchedExec?.phone) : '') ||
-      v.salesPersonMobile ||
-      v.execMobile ||
-      '';
-
-    const salesDigits = String(rawSalesPhone).replace(/\D/g, '');
-    const waSalesPhone = salesDigits.length === 10
-      ? `91${salesDigits}`
-      : (salesDigits.length === 11 && salesDigits.startsWith('0') ? `91${salesDigits.slice(1)}` : salesDigits);
-
-    if (!waSalesPhone || waSalesPhone.length < 10) {
-      alert(`⚠️ Personal phone number not found in profile for "${execNameRaw || 'Assigned Sales Person'}".\n\nPlease update their phone number in Profile / Role & Management first.`);
-      return;
-    }
-
-    const custName = v.customerName || v.name || 'Customer';
-    const custPhone = v.mobile || v.customerMobile || v.phone || 'N/A';
-    const visitIdStr = v.visitId || v.visitScheduleId || v.visitPlanId || v.id || 'SRM-VS';
-
-    const activeStops = (Array.isArray(stopsList) && stopsList.length > 0)
-      ? stopsList
-      : [{
-          propertyCode: v.propertyCode || v.propCode || '',
-          propertyId: v.propertyId || '',
-          propertyTitle: v.propertyTitle || 'Property Site',
-          developer: v.developer || v.developerName || '',
-          developer_mobile: v.developer_mobile || v.developer_phone || v.developerMobile || '',
-          latitude: v.latitude || '',
-          longitude: v.longitude || ''
-        }];
-
-    const stopDetailsText = activeStops.map((st: any, idx: number) => {
-      const pCode = String(st?.propertyCode || v.propertyCode || '').trim();
-      const pId = String(st?.propertyId || v.propertyId || '').trim();
-      const pTitleRaw = String(st?.propertyTitle || v.propertyTitle || 'Property Site').split(/\s*\(\+/)[0].trim();
-
-      const matchedProp = (properties || []).find((p: any) =>
-        (pCode && (p.property_code === pCode || p.id === pCode)) ||
-        (pId && p.id === pId) ||
-        (pTitleRaw && p.title && p.title.toLowerCase().includes(pTitleRaw.toLowerCase()))
-      ) || null;
-
-      const devName =
-        st?.developer ||
-        st?.developerName ||
-        matchedProp?.developerName ||
-        matchedProp?.developer ||
-        matchedProp?.developer_name ||
-        v.developer ||
-        v.developerName ||
-        'Developer Partner';
-
-      const matchedDev = (developers || []).find((d: any) =>
-        (matchedProp?.developer_id && d.id && d.id === matchedProp.developer_id) ||
-        (devName && d.name && String(d.name).trim().toLowerCase() === String(devName).trim().toLowerCase()) ||
-        (devName && d.developer_name && String(d.developer_name).trim().toLowerCase() === String(devName).trim().toLowerCase())
-      ) || null;
-
-      const devPhone =
-        st?.developer_mobile ||
-        st?.developer_contact ||
-        st?.developerMobile ||
-        st?.developer_whatsapp ||
-        st?.developer_phone ||
-        matchedProp?.developer_mobile ||
-        matchedProp?.developer_contact ||
-        matchedProp?.developer_phone ||
-        matchedProp?.developerMobile ||
-        matchedProp?.developer_whatsapp ||
-        matchedProp?.developerPhone ||
-        matchedDev?.mobile ||
-        matchedDev?.phone ||
-        matchedDev?.whatsapp ||
-        matchedDev?.contact ||
-        matchedDev?.developer_mobile ||
-        matchedDev?.developer_phone ||
-        v.developer_mobile ||
-        v.developer_contact ||
-        v.developer_phone ||
-        'N/A';
-
-      const lat = st?.latitude || matchedProp?.latitude || matchedProp?.lat || v.latitude || 'N/A';
-      const lng = st?.longitude || matchedProp?.longitude || matchedProp?.lng || v.longitude || 'N/A';
-      const stopPrefix = activeStops.length > 1 ? `*Stop 0${idx + 1}:* ` : '';
-
-      return `${stopPrefix}🏢 *Project Name*: ${pTitleRaw}\n` +
-        `🏗️ *Developer Name*: ${devName}\n` +
-        `📞 *Developer Ph No*: ${devPhone}\n` +
-        `📍 *Project Coordinates (Lat, Long)*: ${lat}, ${lng}`;
-    }).join('\n\n');
-
-    const msg =
-      `🏢 *SWARAMAYI REAL ESTATE — SITE VISIT DISPATCH*\n\n` +
-      `🆔 *Visit ID*: ${visitIdStr}\n` +
-      `👤 *Customer Name*: ${custName}\n` +
-      `📱 *Customer Ph No*: ${custPhone}\n` +
-      `🗓️ *Visit Date & Time*: ${formatDateDDMMYYYY(v.visitDate, v.visitDate || '')} at ${v.visitTime || v.startTime || '10:00 AM'}\n\n` +
-      `${stopDetailsText}`;
-
-    window.open(`https://api.whatsapp.com/send?phone=${waSalesPhone}&text=${encodeURIComponent(msg)}`, '_blank');
-  };
 
   const getPvaMatch = (v: any) => {
     const cleanMob = (v?.mobile || '').replace(/\D/g, '').slice(-10);
@@ -3547,7 +3663,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                               setSendFollowupForm({
                                 followupDate: new Date().toISOString().split('T')[0],
                                 followupTime: '17:00',
-                                priority: 'HIGH',
+                                priority: 'NA',
                                 remarks: 'Call customer regarding site visit feedback and cost sheet quotation negotiation.'
                               });
                               setShowSendToFollowupModal({
@@ -3706,8 +3822,18 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
 
     {/* SUB-TAB 2B: VISIT DONE REGISTER */}
     {activeVisitSubTab === 'visit_done' && (() => {
-      const filteredDoneVisits = completedVisitDoneList
-        .filter((v: any) => matchesSearchQuery(v, searchQuery))
+      const doneSearchedVisits = completedVisitDoneList
+        .filter((v: any) => matchesSearchQuery(v, searchQuery));
+
+      const priorityCounts = {
+        ALL: doneSearchedVisits.length,
+        HOT: doneSearchedVisits.filter((v: any) => resolveVisitDonePriority(v) === 'HOT').length,
+        MEDIUM: doneSearchedVisits.filter((v: any) => resolveVisitDonePriority(v) === 'MEDIUM').length,
+        COLD: doneSearchedVisits.filter((v: any) => resolveVisitDonePriority(v) === 'COLD').length
+      };
+
+      const filteredDoneVisits = doneSearchedVisits
+        .filter((v: any) => visitDonePriorityFilter === 'ALL' || resolveVisitDonePriority(v) === visitDonePriorityFilter)
         .sort((a: any, b: any) => {
           const da = parseFlexibleDate(a.visitDate)?.getTime() ?? 0;
           const db = parseFlexibleDate(b.visitDate)?.getTime() ?? 0;
@@ -3723,15 +3849,44 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                 Customers who completed their site visit (including 1+ stop of a multi-stop visit). Use "Back to Single Site Visit" to return them to the scheduler.
               </p>
             </div>
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                style={{ background: 'rgba(239, 68, 68, 0.14)', color: '#ef4444', border: '1px solid #ef4444', padding: '4px 10px', borderRadius: '20px', fontSize: '0.74rem', fontWeight: '800', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-              >
-                <X size={12} /> Clear Filter: "{searchQuery}"
-              </button>
-            )}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              {[
+                { key: 'ALL', label: `All Priorities (${priorityCounts.ALL})`, color: '#38bdf8' },
+                { key: 'HOT', label: `🔥 HOT (${priorityCounts.HOT})`, color: '#ef4444' },
+                { key: 'MEDIUM', label: `⚡ MEDIUM (${priorityCounts.MEDIUM})`, color: '#f59e0b' },
+                { key: 'COLD', label: `❄️ COLD (${priorityCounts.COLD})`, color: '#38bdf8' }
+              ].map((pOpt) => {
+                const active = visitDonePriorityFilter === pOpt.key;
+                return (
+                  <button
+                    key={pOpt.key}
+                    type="button"
+                    onClick={() => setVisitDonePriorityFilter(pOpt.key as 'ALL' | 'HOT' | 'MEDIUM' | 'COLD')}
+                    style={{
+                      background: active ? pOpt.color : (isLight ? '#f8fafc' : '#0f172a'),
+                      color: active ? '#ffffff' : (isLight ? '#334155' : '#cbd5e1'),
+                      border: `1px solid ${active ? pOpt.color : (isLight ? '#cbd5e1' : '#334155')}`,
+                      padding: '5px 10px',
+                      borderRadius: '20px',
+                      fontSize: '0.74rem',
+                      fontWeight: '800',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {pOpt.label}
+                  </button>
+                );
+              })}
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  style={{ background: 'rgba(239, 68, 68, 0.14)', color: '#ef4444', border: '1px solid #ef4444', padding: '4px 10px', borderRadius: '20px', fontSize: '0.74rem', fontWeight: '800', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                >
+                  <X size={12} /> Clear Filter: "{searchQuery}"
+                </button>
+              )}
+            </div>
           </div>
 
           {filteredDoneVisits.length === 0 ? (
@@ -3809,12 +3964,73 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           {v.assignedExecutive || 'Unassigned'}
                         </td>
                         <td style={{ padding: '10px' }}>
-                          <span style={{ background: 'rgba(34, 197, 94, 0.15)', color: '#22c55e', border: '1px solid #22c55e', padding: '3px 8px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: '900', whiteSpace: 'nowrap' }}>
-                            ✅ VISIT DONE
-                          </span>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                            <span style={{ background: 'rgba(34, 197, 94, 0.15)', color: '#22c55e', border: '1px solid #22c55e', padding: '3px 8px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: '900', whiteSpace: 'nowrap' }}>
+                              ✅ VISIT DONE
+                            </span>
+                            {(() => {
+                              const vp = resolveVisitDonePriority(v);
+                              if (!vp) return null;
+                              const color = vp === 'HOT' ? '#ef4444' : vp === 'MEDIUM' ? '#f59e0b' : '#38bdf8';
+                              const bg = vp === 'HOT' ? 'rgba(239, 68, 68, 0.15)' : vp === 'MEDIUM' ? 'rgba(245, 158, 11, 0.15)' : 'rgba(56, 189, 248, 0.15)';
+                              const icon = vp === 'HOT' ? '🔥' : vp === 'MEDIUM' ? '⚡' : '❄️';
+                              return (
+                                <span style={{ background: bg, color, border: `1px solid ${color}`, padding: '2px 7px', borderRadius: '6px', fontSize: '0.68rem', fontWeight: '900', whiteSpace: 'nowrap' }}>
+                                  {icon} {vp}
+                                </span>
+                              );
+                            })()}
+                          </div>
                         </td>
                         <td style={{ padding: '10px', textAlign: 'center' }}>
                           <div style={{ display: 'flex', gap: '6px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                            <select
+                              value={resolveVisitDonePriority(v)}
+                              onChange={(e) => handleSetVisitDonePriority(v, e.target.value as 'HOT' | 'MEDIUM' | 'COLD' | '')}
+                              title="Select HOT, MEDIUM, or COLD priority status"
+                              style={{
+                                background: resolveVisitDonePriority(v) === 'HOT'
+                                  ? 'linear-gradient(135deg, #ef4444 0%, #b91c1c 100%)'
+                                  : resolveVisitDonePriority(v) === 'MEDIUM'
+                                    ? 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)'
+                                    : resolveVisitDonePriority(v) === 'COLD'
+                                      ? 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)'
+                                      : (isLight ? '#f8fafc' : '#0f172a'),
+                                color: resolveVisitDonePriority(v) ? '#ffffff' : (isLight ? '#0f172a' : '#e2e8f0'),
+                                border: resolveVisitDonePriority(v) ? '1px solid rgba(255,255,255,0.35)' : (isLight ? '1px solid #cbd5e1' : '1px solid #475569'),
+                                padding: '6px 10px',
+                                borderRadius: '6px',
+                                cursor: 'pointer',
+                                fontWeight: '900',
+                                fontSize: '0.74rem'
+                              }}
+                            >
+                              <option value="" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>🎯 Set Priority</option>
+                              <option value="HOT" style={{ background: isLight ? '#ffffff' : '#0f172a', color: '#ef4444' }}>🔥 HOT</option>
+                              <option value="MEDIUM" style={{ background: isLight ? '#ffffff' : '#0f172a', color: '#f59e0b' }}>⚡ MEDIUM</option>
+                              <option value="COLD" style={{ background: isLight ? '#ffffff' : '#0f172a', color: '#38bdf8' }}>❄️ COLD</option>
+                            </select>
+                            <button
+                              onClick={() => {
+                                setSendFollowupForm({
+                                  followupDate: new Date().toISOString().split('T')[0],
+                                  followupTime: '17:00',
+                                  priority: 'HIGH',
+                                  remarks: 'Call customer regarding site visit feedback and cost sheet quotation negotiation.'
+                                });
+                                setShowSendToFollowupModal({
+                                  open: true,
+                                  visit: {
+                                    ...v,
+                                    stops: (stopsList && stopsList.length > 0) ? stopsList : v.stops
+                                  }
+                                });
+                              }}
+                              style={{ background: 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)', color: '#ffffff', border: 'none', padding: '6px 10px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.74rem', whiteSpace: 'nowrap' }}
+                              title="Send customer to Need to Followup with priority, date & remarks"
+                            >
+                              📌 Need to Followup
+                            </button>
                             <button
                               onClick={() => handleRestoreVisitFromDone(v)}
                               style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', border: '1px solid #38bdf8', padding: '6px 10px', borderRadius: '6px', cursor: 'pointer', fontWeight: '900', fontSize: '0.74rem', whiteSpace: 'nowrap' }}
@@ -4904,6 +5120,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                 style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800' }}
               >
                 <option value="ALL">All Priorities</option>
+                <option value="NA">NA</option>
                 <option value="HIGH">🔥 High Priority</option>
                 <option value="MEDIUM">⚡ Medium Priority</option>
                 <option value="LOW">💧 Low Priority</option>
@@ -5019,16 +5236,22 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                           </td>
 
                           <td style={{ padding: '12px' }}>
-                            <span style={{
-                              background: item.priority === 'HIGH' ? 'rgba(239, 68, 68, 0.2)' : item.priority === 'MEDIUM' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(56, 189, 248, 0.2)',
-                              color: item.priority === 'HIGH' ? '#f87171' : item.priority === 'MEDIUM' ? '#fbbf24' : '#38bdf8',
-                              padding: '3px 8px',
-                              borderRadius: '4px',
-                              fontWeight: '900',
-                              fontSize: '0.72rem'
-                            }}>
-                              {item.priority === 'HIGH' ? '🔥 HIGH' : item.priority === 'MEDIUM' ? '⚡ MEDIUM' : '💧 LOW'}
-                            </span>
+                            {(() => {
+                              const pr = String(item.priority || '').trim().toUpperCase();
+                              const isNA = !pr || pr === 'NA' || pr === 'N/A';
+                              return (
+                                <span style={{
+                                  background: isNA ? 'rgba(148, 163, 184, 0.2)' : pr === 'HIGH' ? 'rgba(239, 68, 68, 0.2)' : pr === 'MEDIUM' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(56, 189, 248, 0.2)',
+                                  color: isNA ? '#94a3b8' : pr === 'HIGH' ? '#f87171' : pr === 'MEDIUM' ? '#fbbf24' : '#38bdf8',
+                                  padding: '3px 8px',
+                                  borderRadius: '4px',
+                                  fontWeight: '900',
+                                  fontSize: '0.72rem'
+                                }}>
+                                  {isNA ? 'NA' : pr === 'HIGH' ? '🔥 HIGH' : pr === 'MEDIUM' ? '⚡ MEDIUM' : '💧 LOW'}
+                                </span>
+                              );
+                            })()}
                           </td>
 
                           <td style={{ padding: '12px', fontSize: '0.78rem', color: isLight ? '#475569' : '#cbd5e1', maxWidth: '260px' }}>
@@ -5896,6 +6119,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                 onChange={(e) => setSendFollowupForm({ ...sendFollowupForm, priority: e.target.value })}
                 style={{ width: '100%', background: isLight ? '#ffffff' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '8px', fontSize: '0.88rem', fontWeight: '700' }}
               >
+                <option value="NA">NA</option>
                 <option value="HIGH">🔥 High Priority</option>
                 <option value="MEDIUM">⚡ Medium Priority</option>
                 <option value="LOW">💧 Low Priority</option>
@@ -5957,7 +6181,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                     assignedExecutive: execName,
                     followupDate: sendFollowupForm.followupDate || todayStr,
                     followupTime: sendFollowupForm.followupTime || '05:00 PM',
-                    priority: sendFollowupForm.priority || 'HIGH',
+                    priority: sendFollowupForm.priority || 'NA',
                     status: sendFollowupForm.followupDate === todayStr ? 'DUE_TODAY' : 'SCHEDULED',
                     notes: sendFollowupForm.remarks
                   };
@@ -5974,13 +6198,37 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                     return Boolean(sameCust && targetVisitId && row.costSheetId && row.costSheetId === targetVisitId);
                   };
 
+                  const syncedVisitPriority =
+                    newItem.priority === 'HIGH' ? 'HOT' :
+                    newItem.priority === 'MEDIUM' ? 'MEDIUM' :
+                    newItem.priority === 'LOW' ? 'COLD' : undefined;
+
                   const nextVisits = (scheduledVisits || []).map((sv: any) =>
-                    matchesTargetVisit(sv) ? { ...sv, sent_to_followup: true, status: 'SENT_TO_FOLLOWUP', visit_status: 'SENT_TO_FOLLOWUP' } : sv
+                    matchesTargetVisit(sv)
+                      ? {
+                          ...sv,
+                          sent_to_followup: true,
+                          sent_to_visit_done: false,
+                          status: 'SENT_TO_FOLLOWUP',
+                          visit_status: 'SENT_TO_FOLLOWUP',
+                          visit_priority: syncedVisitPriority ?? sv.visit_priority,
+                          priority: syncedVisitPriority ?? sv.priority
+                        }
+                      : sv
                   );
                   if (setScheduledVisits) setScheduledVisits(nextVisits);
                   if (setVisitPlans) {
                     setVisitPlans(prev => (prev || []).map((p: any) =>
-                      matchesTargetVisit(p) ? { ...p, sent_to_followup: true, status: 'SENT_TO_FOLLOWUP' } : p
+                      matchesTargetVisit(p)
+                        ? {
+                            ...p,
+                            sent_to_followup: true,
+                            sent_to_visit_done: false,
+                            status: 'SENT_TO_FOLLOWUP',
+                            visit_priority: syncedVisitPriority ?? p.visit_priority,
+                            priority: syncedVisitPriority ?? p.priority
+                          }
+                        : p
                     ));
                   }
 
@@ -6287,6 +6535,7 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({
                 onChange={(e) => setEditVisitFollowupForm({ ...editVisitFollowupForm, priority: e.target.value })}
                 style={{ width: '100%', background: isLight ? '#ffffff' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', color: isLight ? '#0f172a' : '#ffffff', padding: '8px 12px', borderRadius: '8px', fontSize: '0.85rem' }}
               >
+                <option value="NA">NA</option>
                 <option value="HIGH">🔥 High Priority</option>
                 <option value="MEDIUM">⚡ Medium Priority</option>
                 <option value="LOW">💧 Low Priority</option>
@@ -8094,6 +8343,7 @@ function ScheduleVisitModalContent({
   targetCustMobile,
   eligibleCostSheets = [],
   properties = [],
+  developers = [],
   visitPlans = [],
   setVisitPlans,
   scheduledVisits = [],
@@ -8771,15 +9021,17 @@ function ScheduleVisitModalContent({
             </button>
             <button 
               type="button"
-              onClick={() => {
-                const msg = `📱 *SWARAMAYI CRM — NEW VISIT SCHEDULE DISPATCH*\n\n` +
-                  `*Visit Schedule ID*: ${createdSuccess.visitScheduleId}\n` +
-                  `*Customer*: ${createdSuccess.customerName} (${createdSuccess.mobile})\n` +
-                  `*Date*: ${formatDateDDMMYYYY(createdSuccess.visitDate, createdSuccess.visitDate || '')} at ${createdSuccess.startTime}\n` +
-                  `*Properties*: ${(createdSuccess.stops || []).length} Stops Assigned\n\n` +
-                  `Please open your Mobile Cockpit in Visit Management to view the sequential route.`;
-                window.open(`https://api.whatsapp.com/send?phone=919849000014&text=${encodeURIComponent(msg)}`, '_blank');
-              }}
+              onClick={() =>
+                sendSalesPersonWhatsAppDispatch({
+                  v: createdSuccess,
+                  stopsList: createdSuccess.stops,
+                  users: liveModalUsers.length > 0 ? liveModalUsers : dynamicSalesExecutives,
+                  dynamicSalesExecutives: execList,
+                  properties,
+                  developers,
+                  individualCostSheets
+                })
+              }
               style={{ background: '#25D366', color: isLight ? '#0f172a' : '#ffffff', border: 'none', padding: '10px 18px', borderRadius: '8px', fontWeight: '900', fontSize: '0.85rem', cursor: 'pointer' }}
             >
               💬 SEND TO SALES PERSON (WHATSAPP)
@@ -10222,6 +10474,7 @@ export interface VisitModalsProps {
   isLight: boolean;
   windowWidth: number;
   properties: any[];
+  developers?: any[];
   customers: any[];
   branches: any[];
   users: any[];
@@ -10258,6 +10511,7 @@ export const VisitModals: React.FC<VisitModalsProps> = ({
   isLight,
   windowWidth,
   properties,
+  developers = [],
   customers,
   branches,
   users,
@@ -10372,6 +10626,7 @@ export const VisitModals: React.FC<VisitModalsProps> = ({
             targetCustMobile={targetCustMob}
             eligibleCostSheets={sortedEligibleCostSheets}
             properties={properties}
+            developers={developers}
             visitPlans={visitPlans}
             setVisitPlans={setVisitPlans}
             scheduledVisits={scheduledVisits}

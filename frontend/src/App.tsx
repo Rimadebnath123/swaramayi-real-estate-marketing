@@ -428,7 +428,8 @@ export default function App() {
   });
   const [activeProjectSubTab, setActiveProjectSubTab] = useState<'property_master' | 'live_inventory_board' | 'map_radius' | 'price_security' | 'deal_pipeline_tracker' | 'add_property_master' | 'developer_master_vault'>('property_master');
   const [propertyStatusFilter, setPropertyStatusFilter] = useState<'ALL' | 'AVAILABLE'>('ALL');
-  const [billingStatusFilter, setBillingStatusFilter] = useState<'ALL' | 'PAID_SETTLED' | 'UNPAID_PENDING' | 'DUE_RECEIVABLES'>('ALL');
+  const [billingStatusFilter, setBillingStatusFilter] = useState<'ALL' | 'PAID_SETTLED' | 'UNPAID_PENDING'>('ALL');
+  const [visitDonePriorityFilter, setVisitDonePriorityFilter] = useState<'ALL' | 'HOT' | 'MEDIUM' | 'COLD'>('ALL');
   // Agreement Management State, Helpers & Export (from AgreementManagementView.tsx)
   const {
     activeAgreementSubTab,
@@ -5133,6 +5134,7 @@ export default function App() {
               setLeadPriorityFilter={setLeadPriorityFilter}
               setLeadStatusFilter={setLeadStatusFilter}
               setActiveVisitSubTab={setActiveVisitSubTab}
+              setVisitDonePriorityFilter={setVisitDonePriorityFilter}
               setPropertyStatusFilter={setPropertyStatusFilter}
               setBillingStatusFilter={setBillingStatusFilter}
             />
@@ -5472,6 +5474,8 @@ export default function App() {
               windowWidth={windowWidth}
               activeVisitSubTab={activeVisitSubTab}
               setActiveVisitSubTab={setActiveVisitSubTab}
+              visitDonePriorityFilter={visitDonePriorityFilter}
+              setVisitDonePriorityFilter={setVisitDonePriorityFilter}
               visitPlans={visitPlans}
               matchesSearchQuery={matchesSearchQuery}
               searchQuery={searchQuery}
@@ -5767,6 +5771,7 @@ export default function App() {
         isLight={isLight}
         windowWidth={windowWidth}
         properties={properties}
+        developers={developers}
         customers={customers}
         branches={branches}
         users={users}

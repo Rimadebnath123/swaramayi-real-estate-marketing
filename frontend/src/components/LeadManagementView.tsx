@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { GitMerge, Calendar, Sparkles, UserPlus, Search, X, ArrowDown, ArrowLeft } from 'lucide-react';
 import { reserveNextCodeFromBackend } from '../utils/sequenceService';
 import { DateInputDDMMYYYY } from './DateInputDDMMYYYY';
-import { formatDateDDMMYYYY } from '../utils/dateFormat';
+import { formatDateDDMMYYYY, parseFlexibleDate } from '../utils/dateFormat';
 
 const cleanExecutiveName = (val?: string): string => {
   if (!val) return 'Avishek Das (Super Admin)';
@@ -124,13 +124,15 @@ export const matchesLeadInboxTab = (l: any, tabId: string, todayStr: string = ge
     case 'my_leads':
       return l.assigned_employee_id === 'USR-01' || Boolean(l.assigned_employee_name?.includes('Avishek'));
     case 'created_today': {
-      if (l.is_new_today || st === 'NEW_LEAD' || st === 'NEW' || st === 'FRESH') return true;
-      const rawCreated = l.created_at || l.createdAt || l.created_date || l.date;
+      const rawCreated = l.created_at || l.createdAt || l.created_date || l.date || l.lead_date;
       if (!rawCreated) return false;
+      const parsed = parseFlexibleDate(rawCreated);
+      const todayDDMMYYYY = formatDateDDMMYYYY(todayStr);
+      if (parsed) {
+        return formatDateDDMMYYYY(parsed) === todayDDMMYYYY;
+      }
       const s = String(rawCreated);
-      if (s.includes(todayStr)) return true;
-      const d = new Date(rawCreated);
-      return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === todayStr;
+      return s.includes(todayStr) || s.includes(todayDDMMYYYY);
     }
     case 'today_followups':
       return isToday;
@@ -295,7 +297,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
   }, [leadsList]);
 
   const dynamicSourceCounts = React.useMemo(() => {
-    const baseList = (leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList)
+    const baseList = ((leadInboxTab === 'matching' || leadInboxTab === 'created_today') ? uniqueLeadsList : activeVaultLeadsList)
       .filter((l: any) => matchesLeadInboxTab(l, leadInboxTab, getLocalTodayDateStr()));
     const counts: Record<string, number> = { ALL: baseList.length };
     dynamicLeadSources.forEach((src) => {
@@ -669,7 +671,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
           <div style={{ display: 'flex', gap: windowWidth <= 640 ? '4px' : '6px', borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155', paddingBottom: '10px', overflowX: 'auto', flexWrap: 'nowrap', WebkitOverflowScrolling: 'touch', msOverflowStyle: 'none', scrollbarWidth: 'thin', maxWidth: '100%' }}>
             {[
               { id: 'all', label: 'All Leads', count: activeVaultLeadsList.length, color: '#38bdf8' },
-              { id: 'created_today', label: '🆕 Fresh Today', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'created_today', localTodayStr)).length, color: '#fbbf24', badgeBg: '#d97706' },
+              { id: 'created_today', label: '🆕 Fresh Today', count: uniqueLeadsList.filter(l => matchesLeadInboxTab(l, 'created_today', localTodayStr)).length, color: '#fbbf24', badgeBg: '#d97706' },
               { id: 'today_followups', label: "Today's Follow-ups", count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'today_followups', localTodayStr)).length, color: '#fbbf24', badgeBg: '#eab308' },
               { id: 'overdue_followups', label: 'Overdue Follow-ups', count: activeVaultLeadsList.filter(l => matchesLeadInboxTab(l, 'overdue_followups', localTodayStr)).length, color: '#ef4444', badgeBg: '#ef4444' },
 
@@ -736,16 +738,6 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                   ))}
                 </select>
               </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: windowWidth <= 640 ? '1' : 'initial' }}>
-                <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700', whiteSpace: 'nowrap' }}>Priority:</span>
-                <select value={leadPriorityFilter} onChange={(e) => setLeadPriorityFilter(e.target.value)} style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '6px', padding: windowWidth <= 640 ? '4px 6px' : '6px 10px', fontSize: windowWidth <= 640 ? '0.72rem' : '0.78rem', fontWeight: '700', width: windowWidth <= 640 ? '100%' : 'auto' }}>
-                  <option value="ALL" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>All Priorities</option>
-                  <option value="HOT" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>🔥 HOT</option>
-                  <option value="WARM" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>⚡ WARM</option>
-                  <option value="COLD" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>❄️ COLD</option>
-                </select>
-              </div>
             </div>
           </div>
 
@@ -753,11 +745,13 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
           <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: windowWidth <= 640 ? '12px' : '16px', padding: windowWidth <= 640 ? '12px' : '20px', display: 'flex', flexDirection: 'column', gap: windowWidth <= 640 ? '10px' : '14px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', flexDirection: windowWidth <= 640 ? 'column' : 'row', gap: windowWidth <= 640 ? '4px' : '0' }}>
               <h3 style={{ fontSize: windowWidth <= 640 ? '0.9rem' : '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>
-                📋 Central Lead Master Vault ({(leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList).filter(l => matchesLeadInboxTab(l, leadInboxTab, localTodayStr)).filter(l => leadSourceFilter === 'ALL' || normalizeLeadSourceChannel(l.source || l.lead_source) === leadSourceFilter || String(l.source || l.lead_source || '').trim() === leadSourceFilter).filter(l => leadPriorityFilter === 'ALL' || (leadPriorityFilter === 'HOT' ? (l.priority === 'HOT' || Number(l.lead_score || l.score || 0) >= 80) : l.priority === leadPriorityFilter)).filter(l => matchesSearchQuery(l, searchQuery)).length} Leads)
+                📋 Central Lead Master Vault ({((leadInboxTab === 'matching' || leadInboxTab === 'created_today') ? uniqueLeadsList : activeVaultLeadsList).filter(l => matchesLeadInboxTab(l, leadInboxTab, localTodayStr)).filter(l => leadSourceFilter === 'ALL' || normalizeLeadSourceChannel(l.source || l.lead_source) === leadSourceFilter || String(l.source || l.lead_source || '').trim() === leadSourceFilter).filter(l => leadPriorityFilter === 'ALL' || (leadPriorityFilter === 'HOT' ? (l.priority === 'HOT' || Number(l.lead_score || l.score || 0) >= 80) : l.priority === leadPriorityFilter)).filter(l => matchesSearchQuery(l, searchQuery)).length} Leads)
               </h3>
 
               <span style={{ fontSize: '0.75rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                Showing filtered lead queue • Auto-refreshed
+                {leadInboxTab === 'created_today'
+                  ? `Fresh Today (${formatDateDDMMYYYY(localTodayStr)}) • Showing all today's leads`
+                  : 'Showing filtered lead queue • Auto-refreshed'}
               </span>
             </div>
 
@@ -778,7 +772,7 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {(leadInboxTab === 'matching' ? uniqueLeadsList : activeVaultLeadsList)
+                  {((leadInboxTab === 'matching' || leadInboxTab === 'created_today') ? uniqueLeadsList : activeVaultLeadsList)
                     .filter(l => matchesLeadInboxTab(l, leadInboxTab, localTodayStr))
                     .filter(l => leadSourceFilter === 'ALL' || normalizeLeadSourceChannel(l.source || l.lead_source) === leadSourceFilter || String(l.source || l.lead_source || '').trim() === leadSourceFilter)
                     .filter(l => leadPriorityFilter === 'ALL' || (leadPriorityFilter === 'HOT' ? (l.priority === 'HOT' || Number(l.lead_score || l.score || 0) >= 80) : l.priority === leadPriorityFilter))
@@ -819,6 +813,19 @@ export const LeadManagementView: React.FC<LeadManagementViewProps> = ({
                                 </span>
                               </>
                             )}
+                            {(() => {
+                              const rawLeadDate = lead.created_at || lead.createdAt || lead.created_date || lead.date || lead.lead_date;
+                              const formattedLeadDate = formatDateDDMMYYYY(rawLeadDate);
+                              if (!formattedLeadDate || formattedLeadDate === 'N/A' || formattedLeadDate === '-') return null;
+                              return (
+                                <>
+                                  <br />
+                                  <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', fontFamily: 'monospace' }}>
+                                    📅 {formattedLeadDate}
+                                  </span>
+                                </>
+                              );
+                            })()}
                           </td>
 
                           <td style={{ padding: '12px' }}>
@@ -2035,10 +2042,12 @@ export const useLeadManagement = (deps: UseLeadManagementDeps) => {
     }
 
     const savedLocationLabel = getLeadLocationLabel(draftLeadObj);
-    alert(`💾 LEAD SAVED SUCCESSFULLY!\n\n• Lead ID: ${leadNum}\n• Customer ID: ${finalCustomerCode}\n• Customer Name: ${custName}\n• Progress Saved: Step ${leadIntakeStep} of 9\n• Disposition / Status: ${resolvedDisp.call_disposition}${resolvedDisp.next_followup ? `\n• Next Follow-Up: ${resolvedDisp.next_followup}` : ''}\n• Saved Location: ${savedLocationLabel}\n\nYour progress has been permanently saved to ${savedLocationLabel}!`);
+    const shouldClose = window.confirm(`💾 LEAD SAVED SUCCESSFULLY!\n\n• Lead ID: ${leadNum}\n• Customer ID: ${finalCustomerCode}\n• Customer Name: ${custName}\n• Progress Saved: Step ${leadIntakeStep} of 9\n• Disposition / Status: ${resolvedDisp.call_disposition}${resolvedDisp.next_followup ? `\n• Next Follow-Up: ${resolvedDisp.next_followup}` : ''}\n• Saved Location: ${savedLocationLabel}\n\nYour progress has been permanently saved to ${savedLocationLabel}!`);
 
-    setShowLeadModal(false);
-    setShowAddCustomerModal(false);
+    if (shouldClose) {
+      setShowLeadModal(false);
+      setShowAddCustomerModal(false);
+    }
   };
 
   const handleSaveBypassedLead = (disposition?: string) => {

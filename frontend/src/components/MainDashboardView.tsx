@@ -19,6 +19,8 @@ import { parsePriceToNumeric, parseSqftToNumeric, formatIndianRupees } from './C
 import { getLocalTodayDateStr, matchesLeadInboxTab } from './LeadManagementView';
 import { calculatePropertyMatchScore } from './MatchingManagementView';
 import { extractAllIdentifiers, isItemInRecycledSet } from './RecycleBinView';
+import { parseFlexibleDate } from '../utils/dateFormat';
+import { DateInputDDMMYYYY } from './DateInputDDMMYYYY';
 
 export interface MainDashboardViewProps {
   isLight: boolean;
@@ -64,6 +66,7 @@ export interface MainDashboardViewProps {
   setActiveLeadSubTab?: (tab: any) => void;
   setActiveCustomerSubTab: (tab: any) => void;
   setActiveVisitSubTab?: (tab: any) => void;
+  setVisitDonePriorityFilter?: (val: 'ALL' | 'HOT' | 'MEDIUM' | 'COLD') => void;
   setActiveAgreementSubTab?: (tab: any) => void;
   setActiveBillingSubTab?: (tab: any) => void;
   setActiveBookingSubTab?: (tab: any) => void;
@@ -115,6 +118,7 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
     matchingRequestsQueue = [],
     individualCostSheets = [],
     costSheetShares = [],
+    sourcingRequests = [],
     handleOpenLeadModal,
     openDrillDown,
     dedupeCustomerList,
@@ -127,11 +131,14 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
     setLeadPriorityFilter,
     setLeadStatusFilter,
     setActiveVisitSubTab,
+    setVisitDonePriorityFilter,
     setPropertyStatusFilter,
     setBillingStatusFilter
   } = props;
 
   const cleanExec = (v: any) => String(v || '').split(/\s+[—\-]\s+/)[0].trim().toLowerCase();
+  const [customStartDate, setCustomStartDate] = React.useState<string>('');
+  const [customEndDate, setCustomEndDate] = React.useState<string>('');
 
   const {
     dashCustomers,
@@ -147,7 +154,8 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
     dashCostSheetShares,
     dashIndividualCostSheets,
     filteredTeamList,
-    filteredExecList
+    filteredExecList,
+    matchesSalespersonRecord
   } = React.useMemo(() => {
     const recycledSet = new Set<string>();
     (recycledItems || []).forEach((r: any) => {
@@ -160,10 +168,10 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
 
     const matchesDateFilter = (rec: any): boolean => {
       if (!dateFilter || dateFilter === 'all') return true;
-      const rawDate = rec?.created_at || rec?.createdAt || rec?.booking_date || rec?.visitDate || rec?.followupDate || rec?.date || rec?.updated_at;
+      const rawDate = rec?.created_at || rec?.createdAt || rec?.lead_date || rec?.added_date || rec?.invoice_date || rec?.booking_date || rec?.visitDate || rec?.followupDate || rec?.date || rec?.updated_at;
       if (!rawDate) return false;
-      const d = new Date(rawDate);
-      if (isNaN(d.getTime())) return false;
+      const d = parseFlexibleDate(rawDate);
+      if (!d) return false;
       const dDay = startOfDay(d);
 
       if (dateFilter === 'today') {
@@ -201,15 +209,25 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
       if (dateFilter === 'this_year') {
         return d.getFullYear() === now.getFullYear();
       }
+      if (dateFilter === 'custom') {
+        const startD = customStartDate ? parseFlexibleDate(customStartDate) : null;
+        const endD = customEndDate ? parseFlexibleDate(customEndDate) : null;
+        if (!startD && !endD) return true;
+        if (startD && dDay < startOfDay(startD)) return false;
+        if (endD && dDay > startOfDay(endD)) return false;
+        return true;
+      }
       return true;
     };
 
     const branchNorm = String(branchFilter || 'ALL').toLowerCase().replace(/\s*branch\b/g, '').trim();
+    const isHeadOfficeFilter = branchNorm.includes('head office');
     const matchesBranchFilter = (rec: any): boolean => {
       if (!branchFilter || branchFilter === 'ALL' || !branchNorm) return true;
-      const val = String(rec?.branch || rec?.branch_name || rec?.locality || rec?.city || '').toLowerCase();
-      if (!val) return true;
-      return val.includes(branchNorm);
+      const recBranch = String(rec?.branch || rec?.branch_name || '').toLowerCase().trim();
+      // Records without an explicit branch default to Head Office
+      if (!recBranch) return isHeadOfficeFilter;
+      return recBranch.includes(branchNorm);
     };
 
     const selectedTeam = teamFilter && teamFilter !== 'ALL'
@@ -217,30 +235,71 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
       : null;
 
     const teamMembersSet = new Set<string>();
+    const teamMemberIdsSet = new Set<string>();
     if (selectedTeam) {
-      const leader = cleanExec(selectedTeam.leader || selectedTeam.team_leader || '');
-      if (leader) teamMembersSet.add(leader);
-      const members = Array.isArray(selectedTeam.members) ? selectedTeam.members : (Array.isArray(selectedTeam.member_names) ? selectedTeam.member_names : []);
-      members.forEach((m: any) => {
-        const n = cleanExec(typeof m === 'string' ? m : (m?.name || m?.username || ''));
-        if (n) teamMembersSet.add(n);
-      });
+      const addTeamMemberToken = (raw: any) => {
+        if (!raw) return;
+        if (typeof raw === 'object') {
+          const id = String(raw.id || raw.user_id || '').trim().toLowerCase();
+          const name = cleanExec(raw.full_name || raw.name || raw.username || '');
+          if (id) teamMemberIdsSet.add(id);
+          if (name) teamMembersSet.add(name);
+          return;
+        }
+        const s = String(raw).trim();
+        if (!s) return;
+        teamMemberIdsSet.add(s.toLowerCase());
+        const cleaned = cleanExec(s);
+        if (cleaned) teamMembersSet.add(cleaned);
+        const matchedU = (users || []).find((u: any) =>
+          String(u?.id || '').trim().toLowerCase() === s.toLowerCase() ||
+          cleanExec(u?.full_name || u?.name || u?.username || '') === cleaned
+        );
+        if (matchedU) {
+          if (matchedU.id) teamMemberIdsSet.add(String(matchedU.id).trim().toLowerCase());
+          const uName = cleanExec(matchedU.full_name || matchedU.name || matchedU.username || '');
+          if (uName) teamMembersSet.add(uName);
+        }
+      };
+
+      addTeamMemberToken(selectedTeam.leader || selectedTeam.team_leader || selectedTeam.leader_id);
+      const members = [
+        ...(Array.isArray(selectedTeam.members) ? selectedTeam.members : []),
+        ...(Array.isArray(selectedTeam.member_names) ? selectedTeam.member_names : []),
+        ...(Array.isArray(selectedTeam.member_ids) ? selectedTeam.member_ids : [])
+      ];
+      members.forEach(addTeamMemberToken);
     }
 
     const matchesTeamFilter = (rec: any): boolean => {
       if (!teamFilter || teamFilter === 'ALL') return true;
       const recTeam = String(rec?.team_name || rec?.team || '').trim().toLowerCase();
-      if (recTeam && recTeam === String(teamFilter).trim().toLowerCase()) return true;
-      if (teamMembersSet.size > 0) {
-        const exec = cleanExec(rec?.assigned_salesperson || rec?.assigned_to || rec?.assigned_employee_name || rec?.salesPersonName || rec?.sales_executive || rec?.assignedExecutive || '');
-        if (exec && teamMembersSet.has(exec)) return true;
-      }
+      if (recTeam) return recTeam === String(teamFilter).trim().toLowerCase();
+      const execId = String(rec?.assigned_employee_id || '').trim().toLowerCase();
+      if (execId && teamMemberIdsSet.has(execId)) return true;
+      const exec = cleanExec(rec?.assigned_salesperson || rec?.assigned_to || rec?.assigned_employee_name || rec?.salesPersonName || rec?.sales_executive || rec?.assignedExecutive || '');
+      if (exec && (teamMembersSet.has(exec) || teamMemberIdsSet.has(exec))) return true;
+      // When only one team exists in the CRM, unassigned records belong to it
+      if ((teams || []).length <= 1) return true;
       return false;
     };
 
-    const spNorm = String(salespersonFilter || 'ALL').toLowerCase().trim();
+    const spNorm = cleanExec(salespersonFilter === 'ALL' ? '' : salespersonFilter);
+    const spIdsSet = new Set<string>();
+    if (salespersonFilter && salespersonFilter !== 'ALL' && spNorm) {
+      [...(users || []), ...(dynamicSalesExecutives || [])].forEach((u: any) => {
+        if (!u || typeof u !== 'object') return;
+        const uName = cleanExec(u.full_name || u.name || u.username || '');
+        if (uName && (uName === spNorm || uName.includes(spNorm) || spNorm.includes(uName))) {
+          if (u.id) spIdsSet.add(String(u.id).trim().toLowerCase());
+          if (u.username) spIdsSet.add(String(u.username).trim().toLowerCase());
+        }
+      });
+    }
     const matchesSalespersonFilter = (rec: any): boolean => {
       if (!salespersonFilter || salespersonFilter === 'ALL' || !spNorm) return true;
+      const execId = String(rec?.assigned_employee_id || '').trim().toLowerCase();
+      if (execId && spIdsSet.has(execId)) return true;
       const assigned = [
         rec?.assigned_salesperson,
         rec?.assigned_to,
@@ -249,7 +308,7 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
         rec?.sales_executive,
         rec?.assignedExecutive,
         rec?.assigned_employee_id
-      ].filter(Boolean).join(' ').toLowerCase();
+      ].filter(Boolean).map(v => cleanExec(v)).join(' ');
       return assigned.includes(spNorm);
     };
 
@@ -299,16 +358,128 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
       dashCostSheetShares: (costSheetShares || []).filter(r => filterRecord(r, true)),
       dashIndividualCostSheets: (individualCostSheets || []).filter(r => filterRecord(r, true)),
       filteredTeamList: fTeams,
-      filteredExecList: fExecs
+      filteredExecList: fExecs,
+      matchesSalespersonRecord: matchesSalespersonFilter
     };
   }, [
-    recycledItems, dateFilter, branchFilter, teamFilter, salespersonFilter,
+    recycledItems, dateFilter, customStartDate, customEndDate, branchFilter, teamFilter, salespersonFilter,
     customers, leadsList, properties, bookings, invoices, siteVisits,
     scheduledVisits, visitPlans, followups, matchingRequestsQueue,
-    costSheetShares, individualCostSheets, teams, dynamicSalesExecutives
+    costSheetShares, individualCostSheets, teams, users, dynamicSalesExecutives
   ]);
 
-  return (            <div style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
+  const handleDownloadDashboardPdf = () => {
+    const sourceEl = document.getElementById('main-dashboard-printable');
+    if (!sourceEl) return;
+
+    const clone = sourceEl.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('.no-print').forEach((el) => el.remove());
+
+    // Force crisp white background & dark readable text for PDF output even in Dark Mode
+    clone.querySelectorAll<HTMLElement>('*').forEach((el) => {
+      const bg = el.style.background || el.style.backgroundColor || '';
+      if (bg.includes('#0f172a') || bg.includes('rgb(15, 23, 42)')) {
+        el.style.background = '#f8fafc';
+        el.style.backgroundColor = '#f8fafc';
+      } else if (bg.includes('#1e293b') || bg.includes('rgb(30, 41, 59)')) {
+        el.style.background = '#ffffff';
+        el.style.backgroundColor = '#ffffff';
+      }
+
+      const col = el.style.color || '';
+      if (col === '#ffffff' || col === 'rgb(255, 255, 255)' || col === '#e2e8f0' || col === 'rgb(226, 232, 240)') {
+        el.style.color = '#0f172a';
+      } else if (col === '#94a3b8' || col === 'rgb(148, 163, 184)' || col === '#cbd5e1' || col === 'rgb(203, 213, 225)') {
+        el.style.color = '#475569';
+      }
+
+      const border = el.style.border || '';
+      if (border.includes('#334155') || border.includes('rgb(51, 65, 85)') || border.includes('#1e293b')) {
+        el.style.border = border
+          .replace(/#334155|rgb\(51,\s*65,\s*85\)|#1e293b/g, '#cbd5e1');
+      }
+      const borderBottom = el.style.borderBottom || '';
+      if (borderBottom.includes('#334155') || borderBottom.includes('rgb(51, 65, 85)')) {
+        el.style.borderBottom = borderBottom.replace(/#334155|rgb\(51,\s*65,\s*85\)/g, '#cbd5e1');
+      }
+      const borderTop = el.style.borderTop || '';
+      if (borderTop.includes('#334155') || borderTop.includes('rgb(51, 65, 85)')) {
+        el.style.borderTop = borderTop.replace(/#334155|rgb\(51,\s*65,\s*85\)/g, '#e2e8f0');
+      }
+    });
+
+    // Replace <select> controls with their selected option text for clean PDF output
+    const origSelects = Array.from(sourceEl.querySelectorAll('select'));
+    const cloneSelects = Array.from(clone.querySelectorAll('select'));
+    cloneSelects.forEach((sel, idx) => {
+      const orig = origSelects[idx];
+      const text = orig ? (orig.options[orig.selectedIndex]?.text || orig.value) : sel.value;
+      const span = document.createElement('span');
+      span.textContent = text;
+      span.style.fontWeight = '700';
+      span.style.fontSize = '0.75rem';
+      span.style.color = '#0f172a';
+      sel.replaceWith(span);
+    });
+
+    const existingFrame = document.getElementById('main-dashboard-print-frame');
+    if (existingFrame) existingFrame.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'main-dashboard-print-frame';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (!doc) return;
+
+    const bgColor = '#ffffff';
+    const textColor = '#0f172a';
+
+    doc.open();
+    doc.write(`<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Swaramayi Main Dashboard</title>
+  <style>
+    @page { size: landscape; margin: 8mm; }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: ${bgColor};
+      color: ${textColor};
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #main-dashboard-printable {
+      width: 100%;
+      padding: 8px;
+    }
+    img { max-width: 100%; }
+  </style>
+</head>
+<body>${clone.outerHTML}</body>
+</html>`);
+    doc.close();
+
+    setTimeout(() => {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      setTimeout(() => iframe.remove(), 2000);
+    }, 300);
+  };
+
+  return (            <div id="main-dashboard-printable" style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
               
               {/* TOP BI CONTROL HEADER & ROLE CONTEXT BADGE */}
               <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: windowWidth <= 640 ? '12px' : '20px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: isLight ? '0 4px 16px rgba(0,0,0,0.04)' : 'none', boxSizing: 'border-box', maxWidth: '100%', overflow: 'hidden' }}>
@@ -328,7 +499,10 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
                   </div>
 
                   {/* QUICK ACTIONS BUTTON SUITE */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div className="no-print" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <button type="button" onClick={handleDownloadDashboardPdf} style={{ background: '#16a34a', color: '#ffffff', border: 'none', padding: '8px 12px', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <FileDown size={14} /> Download PDF
+                    </button>
                     <button onClick={handleOpenLeadModal} style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '8px 12px', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <UserPlus size={14} /> + Add Customer
                     </button>
@@ -353,8 +527,35 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
                       <option value="last_month" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>Last Month</option>
                       <option value="this_quarter" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>This Quarter</option>
                       <option value="this_year" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>This Year</option>
+                      <option value="custom" style={{ background: isLight ? '#ffffff' : '#0f172a', color: isLight ? '#0f172a' : '#ffffff' }}>Custom Date</option>
                     </select>
                   </div>
+
+                  {dateFilter === 'custom' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', gridColumn: windowWidth <= 640 ? '1 / -1' : '1 / -1', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '5px 10px', borderRadius: '6px', boxSizing: 'border-box' }}>
+                      <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>From:</span>
+                      <DateInputDDMMYYYY
+                        value={customStartDate}
+                        onChange={(val) => setCustomStartDate(val)}
+                        style={{ background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '5px', padding: '3px 8px', fontSize: '0.73rem', width: '130px' }}
+                      />
+                      <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>To:</span>
+                      <DateInputDDMMYYYY
+                        value={customEndDate}
+                        onChange={(val) => setCustomEndDate(val)}
+                        style={{ background: isLight ? '#ffffff' : '#1e293b', color: isLight ? '#0f172a' : '#ffffff', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '5px', padding: '3px 8px', fontSize: '0.73rem', width: '130px' }}
+                      />
+                      {(customStartDate || customEndDate) && (
+                        <button
+                          type="button"
+                          onClick={() => { setCustomStartDate(''); setCustomEndDate(''); }}
+                          style={{ background: 'transparent', color: '#ef4444', border: '1px solid rgba(239,68,68,0.4)', borderRadius: '4px', padding: '2px 8px', fontSize: '0.7rem', fontWeight: '700', cursor: 'pointer' }}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '5px', width: windowWidth <= 640 ? 'fit-content' : '100%', maxWidth: windowWidth <= 640 ? '300px' : '100%', background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: windowWidth <= 640 ? '3px 8px' : '4px 8px', borderRadius: '6px', boxSizing: 'border-box' }}>
                     <Building size={13} color={isLight ? '#64748b' : '#94a3b8'} style={{ flexShrink: 0 }} />
@@ -565,16 +766,8 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
                 });
                 const totalNewLeadsToday = filteredTodayLeads.length;
 
-                const filteredHotLeads = dashLeads.filter((l: any) =>
-                  l && (l.priority === 'HOT' || Number(l.lead_score || l.score || 0) >= 80 || l.intent === 'HIGH' || l.lead_stage === 'HOT' || l.status === 'HOT' || l.status === 'HOT_LEAD')
-                );
-                const totalHotLeads = filteredHotLeads.length;
-
-                // Filter dashProperties dynamically
-                const filteredProps = dashProperties.filter(p => {
-                  if (branchFilter !== 'ALL' && p.locality && !p.locality.toLowerCase().includes(branchFilter.toLowerCase().replace(' branch', ''))) return false;
-                  return true;
-                });
+                // Filter dashProperties dynamically (already branch-filtered via matchesBranchFilter)
+                const filteredProps = dashProperties;
                 const totalPropertyStock = filteredProps.length;
 
                 const availableProperties = filteredProps.filter(p => {
@@ -642,6 +835,35 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
                   visitDoneList.push(raw);
                 });
 
+                const getVisitDonePriorityCode = (v: any): 'HOT' | 'MEDIUM' | 'COLD' | '' => {
+                  const raw = String(v?.visit_priority || v?.priority || '').trim().toUpperCase();
+                  if (raw === 'HOT') return 'HOT';
+                  if (raw === 'MEDIUM' || raw === 'WARM') return 'MEDIUM';
+                  if (raw === 'COLD') return 'COLD';
+                  return '';
+                };
+                const visitDoneHotCount = visitDoneList.filter(v => getVisitDonePriorityCode(v) === 'HOT').length;
+                const visitDoneMediumCount = visitDoneList.filter(v => getVisitDonePriorityCode(v) === 'MEDIUM').length;
+                const visitDoneColdCount = visitDoneList.filter(v => getVisitDonePriorityCode(v) === 'COLD').length;
+
+                const getFollowupPriorityCode = (f: any): 'HOT' | 'MEDIUM' | 'COLD' | '' => {
+                  const raw = String(f?.priority || '').trim().toUpperCase();
+                  if (raw === 'HIGH' || raw === 'HOT') return 'HOT';
+                  if (raw === 'MEDIUM' || raw === 'WARM') return 'MEDIUM';
+                  if (raw === 'LOW' || raw === 'COLD') return 'COLD';
+                  return '';
+                };
+                const activeFollowupsForPriority = (visitFollowups || []).filter((f: any) => {
+                  if (!f || String(f.status || '').toUpperCase() === 'COMPLETED') return false;
+                  const fCust = String(f.customerNumber || '').trim().toLowerCase();
+                  const fMob = String(f.customerMobile || '').replace(/\D/g, '').slice(-10);
+                  return !((fCust && doneCustNums.has(fCust)) || (fMob.length >= 7 && doneMobs.has(fMob)));
+                });
+
+                const totalHotLeads = visitDoneHotCount + activeFollowupsForPriority.filter(f => getFollowupPriorityCode(f) === 'HOT').length;
+                const totalMediumLeads = visitDoneMediumCount + activeFollowupsForPriority.filter(f => getFollowupPriorityCode(f) === 'MEDIUM').length;
+                const totalColdLeads = visitDoneColdCount + activeFollowupsForPriority.filter(f => getFollowupPriorityCode(f) === 'COLD').length;
+
                 const scheduledQueueVisits = (dashScheduledVisits || []).filter((v: any) => {
                   if (!v || isItemInRecycledSet(v, dashboardRecycledSet)) return false;
                   if (String(v.visitScheduleId || v.visitId || v.id || '').trim() === 'N/A (Cost Sheet)') return false;
@@ -664,17 +886,13 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
                   return !isAlreadyBooked;
                 });
 
-                const allVisits = [...scheduledQueueVisits, ...visitDoneList, ...visitFollowups].filter((v: any) => {
-                  if (salespersonFilter !== 'ALL' && v.assignedExecutive !== salespersonFilter && v.salesPersonName !== salespersonFilter) return false;
-                  return true;
-                });
+                const allVisits = [...scheduledQueueVisits, ...visitDoneList, ...visitFollowups].filter((v: any) =>
+                  matchesSalespersonRecord(v)
+                );
                 const totalSiteVisits = allVisits.length;
 
                 // Filter dashBookings dynamically
-                const filteredBookings = dashBookings.filter(b => {
-                  if (salespersonFilter !== 'ALL' && b.sales_executive !== salespersonFilter) return false;
-                  return true;
-                });
+                const filteredBookings = dashBookings.filter(b => matchesSalespersonRecord(b));
                 const totalBookingsCount = filteredBookings.length;
 
                 // Expected Brokerage = Total Billed Amount across Customer & Developer Invoices
@@ -692,133 +910,208 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
                 const sumPendBrokerage = Math.max(0, sumExpBrokerage - sumRecBrokerage);
                 const displayPendingBrokerage = `₹${(sumPendBrokerage / 100000).toFixed(2)}L`;
 
-                const sumReceivables = dashInvoices.filter(i => i.payment_status !== 'PAID_SETTLED').reduce((sum, i) => sum + (i.total_invoice_amount || i.taxable_value || 0), 0);
-                const displayReceivables = `₹${(sumReceivables / 100000).toFixed(2)}L`;
-
               return (
                   <div>
                     <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <Activity size={18} color="#0284c7" /> BUSINESS CONTROL CENTER - KEY PERFORMANCE INDICATORS
                     </h3>
-                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(2, 1fr)' : windowWidth <= 1024 ? 'repeat(3, 1fr)' : 'repeat(6, 1fr)', gap: '12px' }}>
-                      
-                      {/* CARD 1: CUSTOMERS */}
-                      <div onClick={() => { setActiveTab('customer_management'); setActiveCustomerSubTab('customer_master_vault'); }} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', transition: 'all 0.2s', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>CUSTOMERS</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '2px' }}>{totalCustomers}</h4>
-                        <span style={{ fontSize: '0.65rem', color: '#0284c7', fontWeight: '700' }}>Click &rarr; 360° List</span>
-                      </div>
-
-                      {/* CARD 2: ACTIVE LEADS */}
-                      <div onClick={() => { setActiveTab('lead_management'); setActiveLeadSubTab?.('lead_ingestion'); setLeadInboxTab?.('all'); setLeadPriorityFilter?.('ALL'); setLeadStatusFilter?.('ALL'); }} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>ACTIVE LEADS</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0284c7' : '#38bdf8', marginTop: '2px' }}>{totalActiveLeads}</h4>
-                        <span style={{ fontSize: '0.65rem', color: '#0284c7', fontWeight: '700' }}>Click &rarr; View Leads</span>
-                      </div>
-
-                      {/* CARD 3: NEW LEADS TODAY */}
-                      <div onClick={() => { setActiveTab('lead_management'); setActiveLeadSubTab?.('lead_ingestion'); setLeadInboxTab?.('created_today'); setLeadPriorityFilter?.('ALL'); setLeadStatusFilter?.('ALL'); }} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>NEW LEADS TODAY</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#d97706' : '#fbbf24', marginTop: '2px' }}>{totalNewLeadsToday}</h4>
-                        <span style={{ fontSize: '0.65rem', color: isLight ? '#d97706' : '#fbbf24', fontWeight: '700' }}>Click &rarr; Fresh Leads</span>
-                      </div>
-
-                      {/* CARD 4: HOT LEADS */}
-                      <div onClick={() => { setActiveTab('lead_management'); setActiveLeadSubTab?.('lead_ingestion'); setLeadInboxTab?.('all'); setLeadPriorityFilter?.('HOT'); }} style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #ef4444', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: '#dc2626', textTransform: 'uppercase', fontWeight: '800' }}>🔥 HOT LEADS</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#dc2626', marginTop: '2px' }}>{totalHotLeads}</h4>
-                        <span style={{ fontSize: '0.65rem', color: '#dc2626', fontWeight: '700' }}>Click &rarr; High Intent</span>
-                      </div>
-
-                      {/* CARD 5: PROPERTY STOCK */}
-                      <div onClick={() => { setPropertyStatusFilter?.('ALL'); setActiveTab('project_management'); setActiveProjectSubTab('property_master'); }} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>PROPERTY STOCK</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '2px' }}>{totalPropertyStock.toLocaleString()}</h4>
-                        <span style={{ fontSize: '0.65rem', color: '#0284c7', fontWeight: '700' }}>Click &rarr; Inventory</span>
-                      </div>
-
-                      {/* CARD 6: AVAILABLE */}
-                      <div onClick={() => { setPropertyStatusFilter?.('AVAILABLE'); setActiveTab('project_management'); setActiveProjectSubTab('property_master'); }} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>AVAILABLE</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#16a34a' : '#4ade80', marginTop: '2px' }}>{totalAvailable.toLocaleString()}</h4>
-                        <span style={{ fontSize: '0.65rem', color: isLight ? '#16a34a' : '#4ade80', fontWeight: '700' }}>Click &rarr; Live Stock</span>
-                      </div>
-
-                      {/* CARD 6: SITE VISITS */}
-                      <div onClick={() => { setActiveTab('visit_management'); setActiveVisitSubTab?.('visit_scheduler'); }} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>SITE VISITS</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0284c7' : '#38bdf8', marginTop: '2px' }}>{totalSiteVisits}</h4>
-                        <span style={{ fontSize: '0.65rem', color: '#0284c7', fontWeight: '700' }}>Click &rarr; Visit Logs</span>
-                      </div>
-
-                      {/* CARD 7: BOOKINGS */}
-                      <div onClick={() => setActiveTab('booking_management')} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>BOOKINGS</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#16a34a' : '#4ade80', marginTop: '2px' }}>{totalBookingsCount}</h4>
-                        <span style={{ fontSize: '0.65rem', color: isLight ? '#16a34a' : '#4ade80', fontWeight: '700' }}>Click &rarr; Bookings</span>
-                      </div>
-
-                      {/* CARD 8: EXPECTED BROKERAGE */}
-                      <div onClick={() => setActiveTab('booking_management')} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>EXPECTED BROKERAGE</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '2px' }}>{displayExpectedBrokerage}</h4>
-                        <span style={{ fontSize: '0.65rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '700' }}>Pipeline Deals</span>
-                      </div>
-
-                      {/* CARD 9: RECEIVED BROKERAGE */}
-                      <div onClick={() => { setBillingStatusFilter?.('PAID_SETTLED'); setActiveTab('billing_management'); }} style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #22c55e', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#16a34a' : '#4ade80', textTransform: 'uppercase', fontWeight: '800' }}>RECEIVED BROKERAGE</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#16a34a' : '#4ade80', marginTop: '2px' }}>{displayReceivedBrokerage}</h4>
-                        <span style={{ fontSize: '0.65rem', color: isLight ? '#16a34a' : '#4ade80', fontWeight: '700' }}>✓ Invoiced & Paid</span>
-                      </div>
-
-                      {/* CARD 10: PENDING BROKERAGE */}
-                      <div onClick={() => { setBillingStatusFilter?.('UNPAID_PENDING'); setActiveTab('billing_management'); }} style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #f59e0b', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#d97706' : '#fbbf24', textTransform: 'uppercase', fontWeight: '800' }}>PENDING BROKERAGE</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#d97706' : '#fbbf24', marginTop: '2px' }}>{displayPendingBrokerage}</h4>
-                        <span style={{ fontSize: '0.65rem', color: isLight ? '#d97706' : '#fbbf24', fontWeight: '700' }}>Invoiced & Awaiting</span>
-                      </div>
-
-                      {/* CARD 11: RECEIVABLES */}
-                      <div onClick={() => { setBillingStatusFilter?.('DUE_RECEIVABLES'); setActiveTab('billing_management'); }} style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '12px', cursor: 'pointer', boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none' }}>
-                        <span style={{ fontSize: '0.7rem', color: isLight ? '#64748b' : '#94a3b8', textTransform: 'uppercase', fontWeight: '800' }}>RECEIVABLES</span>
-                        <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: isLight ? '#0284c7' : '#38bdf8', marginTop: '2px' }}>{displayReceivables}</h4>
-                        <span style={{ fontSize: '0.65rem', color: '#0284c7', fontWeight: '700' }}>Due Receipts</span>
-                      </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(2, 1fr)' : windowWidth <= 1024 ? 'repeat(4, 1fr)' : 'repeat(7, 1fr)', gap: '10px' }}>
+                      {[
+                        {
+                          label: 'ACTIVE CUSTOMERS',
+                          value: totalCustomers,
+                          sub: 'Click → 360° List',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          labelColor: isLight ? '#64748b' : '#94a3b8',
+                          valColor: isLight ? '#0f172a' : '#ffffff',
+                          subColor: '#0284c7',
+                          onClick: () => { setActiveTab('customer_management'); setActiveCustomerSubTab('customer_master_vault'); }
+                        },
+                        {
+                          label: 'AWAITING LEAD',
+                          value: totalActiveLeads,
+                          sub: 'Click → View Leads',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          labelColor: isLight ? '#64748b' : '#94a3b8',
+                          valColor: isLight ? '#0284c7' : '#38bdf8',
+                          subColor: '#0284c7',
+                          onClick: () => { setActiveTab('lead_management'); setActiveLeadSubTab?.('lead_ingestion'); setLeadInboxTab?.('all'); setLeadPriorityFilter?.('ALL'); setLeadStatusFilter?.('ALL'); }
+                        },
+                        {
+                          label: 'NEW LEADS TODAY',
+                          value: totalNewLeadsToday,
+                          sub: 'Click → Fresh Leads',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          labelColor: isLight ? '#64748b' : '#94a3b8',
+                          valColor: isLight ? '#d97706' : '#fbbf24',
+                          subColor: isLight ? '#d97706' : '#fbbf24',
+                          onClick: () => { setActiveTab('lead_management'); setActiveLeadSubTab?.('lead_ingestion'); setLeadInboxTab?.('created_today'); setLeadPriorityFilter?.('ALL'); setLeadStatusFilter?.('ALL'); }
+                        },
+                        {
+                          label: '🔥 HOT LEADS',
+                          value: totalHotLeads,
+                          sub: 'Click → High Intent',
+                          border: '1px solid #ef4444',
+                          labelColor: '#dc2626',
+                          valColor: '#dc2626',
+                          subColor: '#dc2626',
+                          onClick: () => {
+                            setVisitDonePriorityFilter?.('HOT');
+                            setActiveTab('visit_management');
+                            setActiveVisitSubTab?.('visit_done');
+                          }
+                        },
+                        {
+                          label: '⚡ MEDIUM LEADS',
+                          value: totalMediumLeads,
+                          sub: 'Click → Warm Leads',
+                          border: '1px solid #f59e0b',
+                          labelColor: isLight ? '#d97706' : '#fbbf24',
+                          valColor: isLight ? '#d97706' : '#fbbf24',
+                          subColor: isLight ? '#d97706' : '#fbbf24',
+                          onClick: () => {
+                            setVisitDonePriorityFilter?.('MEDIUM');
+                            setActiveTab('visit_management');
+                            setActiveVisitSubTab?.('visit_done');
+                          }
+                        },
+                        {
+                          label: '❄️ COLD LEADS',
+                          value: totalColdLeads,
+                          sub: 'Click → Cold Leads',
+                          border: '1px solid #38bdf8',
+                          labelColor: isLight ? '#0284c7' : '#38bdf8',
+                          valColor: isLight ? '#0284c7' : '#38bdf8',
+                          subColor: isLight ? '#0284c7' : '#38bdf8',
+                          onClick: () => {
+                            setVisitDonePriorityFilter?.('COLD');
+                            setActiveTab('visit_management');
+                            setActiveVisitSubTab?.('visit_done');
+                          }
+                        },
+                        {
+                          label: 'PROPERTY STOCK',
+                          value: totalPropertyStock.toLocaleString(),
+                          sub: 'Click → Inventory',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          labelColor: isLight ? '#64748b' : '#94a3b8',
+                          valColor: isLight ? '#0f172a' : '#ffffff',
+                          subColor: '#0284c7',
+                          onClick: () => { setPropertyStatusFilter?.('ALL'); setActiveTab('project_management'); setActiveProjectSubTab('property_master'); }
+                        },
+                        {
+                          label: 'AVAILABLE',
+                          value: totalAvailable.toLocaleString(),
+                          sub: 'Click → Live Stock',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          labelColor: isLight ? '#64748b' : '#94a3b8',
+                          valColor: isLight ? '#16a34a' : '#4ade80',
+                          subColor: isLight ? '#16a34a' : '#4ade80',
+                          onClick: () => { setPropertyStatusFilter?.('AVAILABLE'); setActiveTab('project_management'); setActiveProjectSubTab('property_master'); }
+                        },
+                        {
+                          label: 'SITE VISITS',
+                          value: totalSiteVisits,
+                          sub: 'Click → Visit Logs',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          labelColor: isLight ? '#64748b' : '#94a3b8',
+                          valColor: isLight ? '#0284c7' : '#38bdf8',
+                          subColor: '#0284c7',
+                          onClick: () => { setActiveTab('visit_management'); setActiveVisitSubTab?.('visit_scheduler'); }
+                        },
+                        {
+                          label: 'BOOKINGS',
+                          value: totalBookingsCount,
+                          sub: 'Click → Bookings',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          labelColor: isLight ? '#64748b' : '#94a3b8',
+                          valColor: isLight ? '#16a34a' : '#4ade80',
+                          subColor: isLight ? '#16a34a' : '#4ade80',
+                          onClick: () => { setActiveTab('booking_management'); }
+                        },
+                        {
+                          label: 'EXPECTED BROKERAGE',
+                          value: displayExpectedBrokerage,
+                          sub: 'Pipeline Deals',
+                          border: isLight ? '1px solid #cbd5e1' : '1px solid #334155',
+                          labelColor: isLight ? '#64748b' : '#94a3b8',
+                          valColor: isLight ? '#0f172a' : '#ffffff',
+                          subColor: isLight ? '#64748b' : '#94a3b8',
+                          onClick: () => { setActiveTab('booking_management'); }
+                        },
+                        {
+                          label: 'RECEIVED BROKERAGE',
+                          value: displayReceivedBrokerage,
+                          sub: '✓ Invoiced & Paid',
+                          border: '1px solid #22c55e',
+                          labelColor: isLight ? '#16a34a' : '#4ade80',
+                          valColor: isLight ? '#16a34a' : '#4ade80',
+                          subColor: isLight ? '#16a34a' : '#4ade80',
+                          onClick: () => { setBillingStatusFilter?.('PAID_SETTLED'); setActiveTab('billing_management'); }
+                        },
+                        {
+                          label: 'PENDING BROKERAGE',
+                          value: displayPendingBrokerage,
+                          sub: 'Invoiced & Awaiting',
+                          border: '1px solid #f59e0b',
+                          labelColor: isLight ? '#d97706' : '#fbbf24',
+                          valColor: isLight ? '#d97706' : '#fbbf24',
+                          subColor: isLight ? '#d97706' : '#fbbf24',
+                          onClick: () => { setBillingStatusFilter?.('UNPAID_PENDING'); setActiveTab('billing_management'); }
+                        }
+                      ].map((card, idx) => (
+                        <div
+                          key={idx}
+                          onClick={card.onClick}
+                          style={{
+                            background: isLight ? '#ffffff' : '#1e293b',
+                            border: card.border,
+                            padding: '10px 12px',
+                            borderRadius: '10px',
+                            cursor: 'pointer',
+                            transition: 'all 0.2s',
+                            boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.04)' : 'none',
+                            minWidth: 0
+                          }}
+                        >
+                          <span style={{ fontSize: '0.64rem', color: card.labelColor, textTransform: 'uppercase', fontWeight: '800', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {card.label}
+                          </span>
+                          <h4 style={{ fontSize: '1.2rem', fontWeight: '900', color: card.valColor, marginTop: '2px', lineHeight: 1.2 }}>
+                            {card.value}
+                          </h4>
+                          <span style={{ fontSize: '0.6rem', color: card.subColor, fontWeight: '700', display: 'block', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {card.sub}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 );
               })()}
 
-              {/* SHIFTED PROJECT & PROPERTY INVENTORY SUMMARY METRICS & INTAKE TRACKER */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+              {/* SHIFTED PROJECT & PROPERTY INVENTORY SUMMARY METRICS (FULL WIDTH) */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <Building2 size={18} color="#0284c7" /> PROPERTY INVENTORY & DAILY INGESTION TRACKER
                 </h3>
 
                 {/* KPI EXECUTIVE SUMMARY METRICS GRID */}
                   {(() => {
-                    const uniqueDevs = Array.from(new Set(dashProperties.map(p => p.developer || p.project_name || p.project || p.builder).filter(Boolean))).length;
+                    const uniqueDevs = Array.from(new Set(dashProperties.map(p => p.project_id).filter(Boolean))).length;
 
                     const totalStockVal = dashProperties.reduce((sum, p) => sum + parsePriceToNumeric(p.final_price || p.base_price), 0);
                     const displayTotalStockVal = totalStockVal >= 10000000
                       ? `₹${(totalStockVal / 10000000).toFixed(2)} Cr`
                       : `₹${(totalStockVal / 100000).toFixed(2)} L`;
 
-                    const availableUnits = dashProperties.filter(p => p.status === 'LIVE' || p.status === 'AVAILABLE' || p.status === 'READY_TO_MOVE' || p.status === 'ACTIVE' || !p.status).length;
-                    const underNegUnits = dashProperties.filter(p => p.status === 'UNDER_NEGOTIATION' || p.status === 'TOKEN_LOCKED' || p.status === 'BLOCKED').length;
-                    const confirmedBookedUnits = dashProperties.filter(p => p.status === 'BOOKED' || p.status === 'SOLD' || p.status === 'CONFIRMED').length || dashBookings.length;
-
-                    const pipelineVal = dashProperties.reduce((sum, p) => {
-                      const pVal = parsePriceToNumeric(p.final_price || p.base_price);
-                      return sum + (pVal * 0.02);
-                    }, 0);
-                    const displayPipelineVal = pipelineVal >= 10000000
-                      ? `₹${(pipelineVal / 10000000).toFixed(2)} Cr`
-                      : `₹${(pipelineVal / 100000).toFixed(2)} L`;
+                    const availableUnits = dashProperties.filter(p => {
+                      const st = String(p.status || '').trim().toUpperCase();
+                      return !st || ['LIVE', 'AVAILABLE', 'READY_TO_MOVE', 'ACTIVE', 'UNDER_CONSTRUCTION', 'UNDERCONSTRUCTION'].includes(st);
+                    }).length;
 
                   return (
-                      <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(2, 1fr)' : 'repeat(6, 1fr)', gap: '12px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(1, 1fr)' : 'repeat(3, 1fr)', gap: '12px' }}>
                         <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                           <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>BUILDER PARTNERS</span>
                           <h3 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#38bdf8' }}>{uniqueDevs} Projects</h3>
@@ -836,418 +1129,324 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
                           <h3 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#22c55e' }}>{availableUnits} Units</h3>
                           <span style={{ fontSize: '0.7rem', color: '#22c55e', fontWeight: '800' }}>Ready for Booking</span>
                         </div>
-
-                        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                          <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>UNDER NEGOTIATION</span>
-                          <h3 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#fbbf24' }}>{underNegUnits} Units</h3>
-                          <span style={{ fontSize: '0.7rem', color: '#fbbf24', fontWeight: '800' }}>Token Locked</span>
-                        </div>
-
-                        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                          <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>CONFIRMED BOOKED</span>
-                          <h3 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#a855f7' }}>{confirmedBookedUnits} Units</h3>
-                          <span style={{ fontSize: '0.7rem', color: '#a855f7', fontWeight: '800' }}>Sold & Executed</span>
-                        </div>
-
-                        <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                          <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>BROKERAGE PIPELINE</span>
-                          <h3 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#38bdf8' }}>{displayPipelineVal}</h3>
-                          <span style={{ fontSize: '0.7rem', color: '#38bdf8', fontWeight: '800' }}>Avg 2.0% Commission</span>
-                        </div>
                       </div>
                     );
                   })()}
+              </div>
 
-                  {/* DAILY PROPERTY INGESTION TRACKER & AUDIT CARD */}
-                  {(() => {
-                    const todayStr = getLocalTodayDateStr();
-                    const now = new Date();
-                    const startOfWeek = new Date(now);
-                    startOfWeek.setDate(now.getDate() - now.getDay());
-                    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+              {/* 1-ROW 2-COL: 11-STAGE ENTERPRISE SALES FUNNEL (LEFT) & MARKETING CAMPAIGN ROI TRACKER (RIGHT) */}
+              <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 1024 ? '1fr' : '1.35fr 1fr', gap: '20px', alignItems: 'stretch' }}>
+                {/* 2. VISUAL 11-STAGE SALES FUNNEL (DYNAMIC MASTER STATE COMPUTATION) */}
+                {(() => {
+                  const allLeads = [...dashLeads, ...dashCustomers.filter(c => !dashLeads.some(l => l.customer_number === c.customer_number))];
+                  const stage1Count = allLeads.length;
+                  const stage1Records = allLeads;
 
-                    const addedTodayList = dashProperties.filter(p => p.added_date === todayStr || p.created_at?.includes(todayStr));
-                    const addedTodayCount = addedTodayList.length;
-                    const addedTodayVal = addedTodayList.reduce((sum, p) => sum + parsePriceToNumeric(p.final_price || p.base_price), 0);
-                    const displayTodayVal = addedTodayVal >= 10000000 ? `₹${(addedTodayVal / 10000000).toFixed(2)} Cr` : `₹${(addedTodayVal / 100000).toFixed(2)} L`;
+                  const stage2Records = allLeads.filter(l => (l.lead_status && l.lead_status !== 'NEW') || l.call_disposition);
+                  const stage2Count = stage2Records.length;
 
-                    const addedThisWeekList = dashProperties.filter(p => p.added_date ? new Date(p.added_date) >= startOfWeek : dashProperties.length > 0);
-                    const addedThisWeekCount = addedThisWeekList.length;
-                    const avgThisWeekPerDay = (addedThisWeekCount / 7).toFixed(1);
+                  const stage3Records = allLeads.filter(l => l.priority === 'HOT' || l.priority === 'HIGH' || l.status === 'QUALIFIED');
+                  const stage3Count = stage3Records.length;
 
-                    const addedThisMonthList = dashProperties.filter(p => p.added_date ? new Date(p.added_date) >= startOfMonth : dashProperties.length > 0);
-                    const addedThisMonthCount = addedThisMonthList.length;
-                    const addedThisMonthVal = addedThisMonthList.reduce((sum, p) => sum + parsePriceToNumeric(p.final_price || p.base_price), 0);
-                    const displayMonthVal = addedThisMonthVal >= 10000000 ? `₹${(addedThisMonthVal / 10000000).toFixed(2)} Cr` : `₹${(addedThisMonthVal / 100000).toFixed(2)} L`;
+                  const stage4Records = allLeads.filter(l => l.preferred_location || l.preferredArea || l.bhk || l.configuration);
+                  const stage4Count = stage4Records.length;
 
-                    const velocity = (addedThisMonthCount / 30).toFixed(1);
+                  const stage5Records = dashMatchingRequests;
+                  const stage5Count = stage5Records.length;
 
-                  return (
-                      <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #38bdf8', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                          <div>
-                            <span style={{ fontSize: '0.75rem', color: '#38bdf8', fontWeight: '900', background: 'rgba(56, 189, 248, 0.15)', padding: '2px 8px', borderRadius: '4px' }}>
-                              📅 DAILY PROPERTY INTAKE TRACKER
-                            </span>
-                            <h3 style={{ fontSize: '1.2rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                              📈 Daily Property Addition Rate & Live Ingestion Audit Log
-                            </h3>
-                          </div>
-                          <div style={{ display: 'flex', gap: '10px' }}>
-                            <span style={{ background: '#22c55e', color: '#ffffff', padding: '6px 14px', borderRadius: '20px', fontWeight: '900', fontSize: '0.82rem' }}>
-                              🔥 +{addedTodayCount} PROPERTIES ADDED TODAY
-                            </span>
-                          </div>
-                        </div>
+                  const stage6Records = dashCostSheetShares;
+                  const stage6Count = stage6Records.length;
 
-                        <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: '12px' }}>
-                          <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #22c55e', borderRadius: '10px', padding: '12px' }}>
-                            <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>ADDED TODAY ({todayStr})</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#22c55e', marginTop: '2px' }}>+{addedTodayCount} Properties</h4>
-                            <p style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>Est Value: {displayTodayVal}</p>
-                          </div>
+                  const stage7Records = allLeads.filter(l => l.lead_status === 'INTERESTED' || l.priority === 'HOT');
+                  const stage7Count = stage7Records.length;
 
-                          <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '12px' }}>
-                            <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>ADDED THIS WEEK</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#38bdf8', marginTop: '2px' }}>+{addedThisWeekCount} Properties</h4>
-                            <p style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>Avg {avgThisWeekPerDay} Props / Day</p>
-                          </div>
+                  const stage8Records = dashScheduledVisits;
+                  const stage8Count = stage8Records.length;
 
-                          <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '12px' }}>
-                            <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>ADDED THIS MONTH</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#fbbf24', marginTop: '2px' }}>+{addedThisMonthCount} Properties</h4>
-                            <p style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>Total {displayMonthVal} Added</p>
-                          </div>
+                  const stage9Records = allLeads.filter(l => l.lead_status === 'NEGOTIATION' || l.status === 'UNDER_NEGOTIATION');
+                  const stage9Count = stage9Records.length;
 
-                          <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '12px' }}>
-                            <span style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8', fontWeight: '800' }}>DAILY INGESTION VELOCITY</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#a855f7', marginTop: '2px' }}>{velocity} / Day</h4>
-                            <p style={{ fontSize: '0.72rem', color: '#4ade80', fontWeight: '800' }}>🟢 Live Dynamic Rate</p>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
+                  const stage10Records = dashBookings;
+                  const stage10Count = stage10Records.length;
 
-              {/* 2. VISUAL 11-STAGE SALES FUNNEL (DYNAMIC MASTER STATE COMPUTATION) */}
-              {(() => {
-                // Master records from live CRM state
-                const allLeads = [...dashLeads, ...dashCustomers.filter(c => !dashLeads.some(l => l.customer_number === c.customer_number))];
-                const stage1Count = allLeads.length;
-                const stage1Records = allLeads;
+                  const stage11Records = dashInvoices.filter(
+                    (i: any) =>
+                      i &&
+                      (i.invoice_category === 'CUSTOMER' || !i.invoice_category) &&
+                      String(i.status || '').toUpperCase() !== 'CANCELLED'
+                  );
+                  const stage11Count = stage11Records.length;
 
-                // Stage 2: Contacted
-                const stage2Records = allLeads.filter(l => (l.lead_status && l.lead_status !== 'NEW') || l.call_disposition);
-                const stage2Count = stage2Records.length;
+                  const funnelData = [
+                    { stage: '1. NEW LEAD', count: stage1Count, records: stage1Records, color: '#38bdf8' },
+                    { stage: '2. CONTACTED', count: stage2Count, records: stage2Records, color: '#0284c7' },
+                    { stage: '3. QUALIFIED', count: stage3Count, records: stage3Records, color: '#0369a1' },
+                    { stage: '4. REQUIREMENT CAPTURED', count: stage4Count, records: stage4Records, color: '#6366f1' },
+                    { stage: '5. PROPERTY MATCHED', count: stage5Count, records: stage5Records, color: '#8b5cf6' },
+                    { stage: '6. PROPERTY SENT', count: stage6Count, records: stage6Records, color: '#a855f7' },
+                    { stage: '7. INTERESTED', count: stage7Count, records: stage7Records, color: '#d946ef' },
+                    { stage: '8. SITE VISIT', count: stage8Count, records: stage8Records, color: '#ec4899' },
+                    { stage: '9. NEGOTIATION', count: stage9Count, records: stage9Records, color: '#f43f5e' },
+                    { stage: '10. BOOKING', count: stage10Count, records: stage10Records, color: '#22c55e' },
+                    { stage: '11. BROKERAGE GENERATED', count: stage11Count, records: stage11Records, color: '#16a34a' }
+                  ];
 
-                // Stage 3: Qualified
-                const stage3Records = allLeads.filter(l => l.priority === 'HOT' || l.priority === 'HIGH' || l.status === 'QUALIFIED');
-                const stage3Count = stage3Records.length;
+                  const overallConversionPct = stage1Count > 0 ? ((stage10Count / stage1Count) * 100).toFixed(1) : '0.0';
+                  const maxFunnelCount = Math.max(1, stage1Count, stage2Count, stage3Count, stage4Count, stage5Count, stage6Count, stage7Count, stage8Count, stage9Count, stage10Count, stage11Count);
 
-                // Stage 4: Requirement Captured
-                const stage4Records = allLeads.filter(l => l.preferred_location || l.preferredArea || l.bhk || l.configuration);
-                const stage4Count = stage4Records.length;
-
-                // Stage 5: Property Matched
-                const stage5Records = dashMatchingRequests;
-                const stage5Count = stage5Records.length;
-
-                // Stage 6: Property Sent
-                const stage6Records = dashCostSheetShares;
-                const stage6Count = stage6Records.length;
-
-                // Stage 7: Interested
-                const stage7Records = allLeads.filter(l => l.lead_status === 'INTERESTED' || l.priority === 'HOT');
-                const stage7Count = stage7Records.length;
-
-                // Stage 8: Site Visit
-                const stage8Records = dashScheduledVisits;
-                const stage8Count = stage8Records.length;
-
-                // Stage 9: Negotiation
-                const stage9Records = allLeads.filter(l => l.lead_status === 'NEGOTIATION' || l.status === 'UNDER_NEGOTIATION');
-                const stage9Count = stage9Records.length;
-
-                // Stage 10: Booking
-                const stage10Records = dashBookings;
-                const stage10Count = stage10Records.length;
-
-                // Stage 11: Brokerage Generated (Customer brokerage invoices only)
-                const stage11Records = dashInvoices.filter(
-                  (i: any) =>
-                    i &&
-                    (i.invoice_category === 'CUSTOMER' || !i.invoice_category) &&
-                    String(i.status || '').toUpperCase() !== 'CANCELLED'
-                );
-                const stage11Count = stage11Records.length;
-
-                const funnelData = [
-                  { stage: '1. NEW LEAD', count: stage1Count, records: stage1Records, color: '#38bdf8' },
-                  { stage: '2. CONTACTED', count: stage2Count, records: stage2Records, color: '#0284c7' },
-                  { stage: '3. QUALIFIED', count: stage3Count, records: stage3Records, color: '#0369a1' },
-                  { stage: '4. REQUIREMENT CAPTURED', count: stage4Count, records: stage4Records, color: '#6366f1' },
-                  { stage: '5. PROPERTY MATCHED', count: stage5Count, records: stage5Records, color: '#8b5cf6' },
-                  { stage: '6. PROPERTY SENT', count: stage6Count, records: stage6Records, color: '#a855f7' },
-                  { stage: '7. INTERESTED', count: stage7Count, records: stage7Records, color: '#d946ef' },
-                  { stage: '8. SITE VISIT', count: stage8Count, records: stage8Records, color: '#ec4899' },
-                  { stage: '9. NEGOTIATION', count: stage9Count, records: stage9Records, color: '#f43f5e' },
-                  { stage: '10. BOOKING', count: stage10Count, records: stage10Records, color: '#22c55e' },
-                  { stage: '11. BROKERAGE GENERATED', count: stage11Count, records: stage11Records, color: '#16a34a' }
-                ];
-
-                const overallConversionPct = stage1Count > 0 ? ((stage10Count / stage1Count) * 100).toFixed(1) : '0.0';
-                const maxFunnelCount = Math.max(1, stage1Count, stage2Count, stage3Count, stage4Count, stage5Count, stage6Count, stage7Count, stage8Count, stage9Count, stage10Count, stage11Count);
-
-              return (
-                  <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                      <div>
-                        <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <TrendingUp size={18} color="#38bdf8" /> 11-STAGE ENTERPRISE SALES FUNNEL
-                        </h3>
-                        <p style={{ fontSize: '0.8rem', color: isLight ? '#64748b' : '#94a3b8' }}>Click any stage bar to drill down into stage CRM records & conversion analysis.</p>
-                      </div>
-                      <span style={{ background: 'rgba(74, 222, 128, 0.15)', color: '#4ade80', padding: '6px 14px', borderRadius: '20px', fontSize: '0.8rem', fontWeight: '800', border: '1px solid rgba(74, 222, 128, 0.3)' }}>
-                        Overall Lead Conversion: {overallConversionPct}% ({stage10Count} Bookings / {stage1Count.toLocaleString()} Leads)
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {funnelData.map((s, idx) => {
-                        const pct = stage1Count > 0 ? ((s.count / stage1Count) * 100).toFixed(1) : '0.0';
-                        const barPct = Math.max(s.count > 0 ? 4 : 0, Math.round((s.count / maxFunnelCount) * 100));
-                        const prevCount = idx === 0 ? s.count : funnelData[idx - 1].count;
-                        const convRate = idx === 0 ? '100%' : (prevCount > 0 ? `${((s.count / prevCount) * 100).toFixed(1)}%` : '0.0%');
-
-                      return (
-                          <div 
-                            key={idx} 
-                            onClick={() => openDrillDown(`FUNNEL STAGE: ${s.stage} (${s.count} RECORDS)`, s.records)} 
-                            style={{ 
-                              display: 'grid', 
-                              gridTemplateColumns: windowWidth <= 768 ? '1fr' : '220px 1fr 140px 100px', 
-                              alignItems: 'center', 
-                              gap: '12px', 
-                              padding: '8px 14px', 
-                              background: isLight ? '#f8fafc' : '#0f172a', 
-                              borderRadius: '8px', 
-                              cursor: 'pointer',
-                              border: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b',
-                              transition: 'transform 0.15s ease, background 0.15s ease'
-                            }}
-                            onMouseEnter={(e) => (e.currentTarget.style.background = isLight ? '#f1f5f9' : '#1e293b')}
-                            onMouseLeave={(e) => (e.currentTarget.style.background = isLight ? '#f8fafc' : '#0f172a')}
-                          >
-                            <span style={{ fontSize: '0.8rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>{s.stage}</span>
-                            <div style={{ background: isLight ? '#e2e8f0' : '#1e293b', height: '14px', borderRadius: '7px', overflow: 'hidden', width: '100%' }}>
-                              <div style={{ width: `${barPct}%`, background: s.color, height: '100%', borderRadius: '7px', transition: 'width 0.4s ease' }} />
-                            </div>
-                            <span style={{ fontSize: '0.8rem', fontWeight: '800', color: s.color }}>{s.count.toLocaleString()} Leads ({pct}%)</span>
-                            <span style={{ fontSize: '0.75rem', fontWeight: '700', color: isLight ? '#64748b' : '#94a3b8' }}>Conv: {convRate}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* 3. CUSTOMER REQUIREMENT & SMART PROPERTY MATCHING ENGINE */}
-              {(() => {
-                // Dynamic property matching calculator
-                const evaluateMatchScore = (c: any) => {
-                  if (!dashProperties || dashProperties.length === 0) return 0;
-                  let maxScore = 0;
-                  const cPrice = parsePriceToNumeric(c.budget);
-                  const cReq = `${c.configuration || ''} ${c.bhk || ''} ${c.preferredArea || ''} ${c.locality || ''}`.toLowerCase();
-
-                  dashProperties.forEach((p: any) => {
-                    let score = 40;
-                    const pPrice = parsePriceToNumeric(p.final_price || p.base_price);
-                    if (cPrice > 0 && pPrice > 0) {
-                      const diff = Math.abs(cPrice - pPrice) / cPrice;
-                      if (diff <= 0.15) score += 30;
-                      else if (diff <= 0.3) score += 15;
-                    }
-                    const pReq = `${p.property_title || ''} ${p.title || ''} ${p.bhk || ''} ${p.location || ''} ${p.locality || ''}`.toLowerCase();
-                    if (cReq && pReq) {
-                      if ((cReq.includes('3bhk') && pReq.includes('3bhk')) || (cReq.includes('2bhk') && pReq.includes('2bhk')) || (cReq.includes('4bhk') && pReq.includes('4bhk'))) {
-                        score += 20;
-                      }
-                      if (c.preferredArea && pReq.includes(c.preferredArea.toLowerCase())) {
-                        score += 10;
-                      }
-                    }
-                    if (score > maxScore) maxScore = score;
-                  });
-                  return maxScore;
-                };
-
-                const activeReqsCount = dashCustomers.length;
-                const match90 = dashCustomers.filter(c => evaluateMatchScore(c) >= 90).length;
-                const match75_89 = dashCustomers.filter(c => { const s = evaluateMatchScore(c); return s >= 75 && s < 90; }).length;
-                const match60_74 = dashCustomers.filter(c => { const s = evaluateMatchScore(c); return s >= 60 && s < 75; }).length;
-                const matchNoMatch = dashCustomers.filter(c => evaluateMatchScore(c) < 60).length;
-
-                const waitingCustomers = dashCustomers.filter(c => c.status !== 'CLOSED' && c.status !== 'DEAL_CLOSED');
-
-                // Dynamic property stock aging calculation
-                const totalStockCount = dashProperties.length;
-                const getStockAgeDays = (p: any) => {
-                  if (typeof p.days_on_market === 'number') return p.days_on_market;
-                  const dateStr = p.created_at || p.added_date || p.createdAt;
-                  if (!dateStr) return 0;
-                  const d = new Date(dateStr);
-                  if (isNaN(d.getTime())) return 0;
-                  return Math.floor(Math.abs(Date.now() - d.getTime()) / (1000 * 60 * 60 * 24));
-                };
-
-                const freshStock = dashProperties.filter(p => getStockAgeDays(p) <= 30).length;
-                const activeStock = dashProperties.filter(p => { const d = getStockAgeDays(p); return d > 30 && d <= 60; }).length;
-                const agingStock = dashProperties.filter(p => { const d = getStockAgeDays(p); return d > 60 && d <= 90; }).length;
-                const slowStock = dashProperties.filter(p => { const d = getStockAgeDays(p); return d > 90 && d <= 180; }).length;
-                const deadStock = dashProperties.filter(p => getStockAgeDays(p) > 180).length;
-
-                // Compute follow-ups dynamically from live customer records
-                const todayStr = getLocalTodayDateStr();
-                const tomorrowDate = new Date();
-                tomorrowDate.setDate(tomorrowDate.getDate() + 1);
-                const tomorrowStr = tomorrowDate.toISOString().split('T')[0];
-
-                const activeCustomersList = dashCustomers.filter(c => c.status !== 'CLOSED' && c.status !== 'DEAL_CLOSED' && c.status !== 'REJECTED');
-
-                const overdueList = activeCustomersList.filter(c => c.next_followup && c.next_followup < todayStr);
-                const todayList = activeCustomersList.filter(c => c.next_followup === todayStr || (!c.next_followup && (c.priority === 'HOT' || c.priority === 'HIGH')));
-                const tomorrowList = activeCustomersList.filter(c => c.next_followup === tomorrowStr);
-                const upcomingList = activeCustomersList.filter(c => c.next_followup && c.next_followup > tomorrowStr);
-
-                const activeFollowupRows = 
-                  followupSubTab === 'overdue' ? overdueList :
-                  followupSubTab === 'today' ? todayList :
-                  followupSubTab === 'tomorrow' ? tomorrowList : upcomingList;
-
-              return (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                    
-                    <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 1024 ? '1fr' : '1fr 1fr', gap: '20px' }}>
-                      
-                      {/* SMART PROPERTY MATCHING ENGINE */}
-                      <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                return (
+                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                        <div>
                           <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <Sparkles size={18} color="#c084fc" /> SMART PROPERTY MATCHING ENGINE
+                            <TrendingUp size={18} color="#38bdf8" /> 11-STAGE ENTERPRISE SALES FUNNEL
                           </h3>
-                          <span style={{ fontSize: '0.75rem', color: '#c084fc', fontWeight: '800' }}>{activeReqsCount} Active Requirements</span>
+                          <p style={{ fontSize: '0.76rem', color: isLight ? '#64748b' : '#94a3b8' }}>Click any stage bar to drill down into stage CRM records &amp; conversion analysis.</p>
                         </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 640 ? 'repeat(1, 1fr)' : windowWidth <= 1024 ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: '10px' }}>
-                          <div onClick={() => openDrillDown('EXCELLENT 90%+ MATCHES', dashCustomers.filter(c => evaluateMatchScore(c) >= 90))} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #22c55e', padding: '12px', borderRadius: '8px', textAlign: 'center', cursor: 'pointer' }}>
-                            <span style={{ fontSize: '0.68rem', color: '#4ade80', fontWeight: '800' }}>90%+ MATCH</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#4ade80' }}>{match90}</h4>
-                          </div>
-                          <div onClick={() => openDrillDown('GOOD 75-89% MATCHES', dashCustomers.filter(c => { const s = evaluateMatchScore(c); return s >= 75 && s < 90; }))} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #38bdf8', padding: '12px', borderRadius: '8px', textAlign: 'center', cursor: 'pointer' }}>
-                            <span style={{ fontSize: '0.68rem', color: '#38bdf8', fontWeight: '800' }}>75–89% MATCH</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#38bdf8' }}>{match75_89}</h4>
-                          </div>
-                          <div onClick={() => openDrillDown('ALTERNATIVE 60-74% MATCHES', dashCustomers.filter(c => { const s = evaluateMatchScore(c); return s >= 60 && s < 75; }))} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #fbbf24', padding: '12px', borderRadius: '8px', textAlign: 'center', cursor: 'pointer' }}>
-                            <span style={{ fontSize: '0.68rem', color: '#fbbf24', fontWeight: '800' }}>60–74% MATCH</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#fbbf24' }}>{match60_74}</h4>
-                          </div>
-                          <div onClick={() => openDrillDown('NO MATCH REQUIREMENTS', dashCustomers.filter(c => evaluateMatchScore(c) < 60))} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: '1px solid #ef4444', padding: '12px', borderRadius: '8px', textAlign: 'center', cursor: 'pointer' }}>
-                            <span style={{ fontSize: '0.68rem', color: '#f87171', fontWeight: '800' }}>NO MATCH</span>
-                            <h4 style={{ fontSize: '1.3rem', fontWeight: '900', color: '#ef4444' }}>{matchNoMatch}</h4>
-                          </div>
-                        </div>
-
-                        <div style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '10px', padding: '14px' }}>
-                          <span style={{ fontSize: '0.8rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'block', marginBottom: '8px' }}>
-                            🚨 CUSTOMERS WAITING FOR PROPERTY RECOMMENDATION ({waitingCustomers.length})
-                          </span>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                            {waitingCustomers.length === 0 ? (
-                              <div style={{ fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8', fontStyle: 'italic' }}>
-                                No pending customer requirements waiting for recommendations.
-                              </div>
-                            ) : (
-                              waitingCustomers.slice(0, 3).map((c, i) => (
-                                <div key={c.id || i} style={{ display: 'flex', flexDirection: windowWidth <= 640 ? 'column' : 'row', justifyContent: 'space-between', alignItems: windowWidth <= 640 ? 'flex-start' : 'center', gap: '8px', background: isLight ? '#ffffff' : '#1e293b', padding: '10px 12px', borderRadius: '6px', fontSize: '0.78rem' }}>
-                                  <div>
-                                    <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{c.name}</strong> <span style={{ color: isLight ? '#64748b' : '#94a3b8' }}>({c.requirements || `${c.configuration || '3 BHK'} • ${c.locality || 'Location'}`})</span>
-                                    <br /><span style={{ color: '#4ade80', fontWeight: '700' }}>{dashProperties.length} Matched Properties Available</span>
-                                  </div>
-                                  <button onClick={() => alert(`Sending property matches to ${c.name} (${c.mobile || c.phone || 'Customer'})...`)} style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: '800', fontSize: '0.72rem', width: windowWidth <= 640 ? '100%' : 'auto', textAlign: 'center' }}>
-                                    Send Recommendations
-                                  </button>
-                                </div>
-                              ))
-                            )}
-                          </div>
-                        </div>
+                        <span style={{ background: 'rgba(74, 222, 128, 0.15)', color: '#4ade80', padding: '5px 12px', borderRadius: '20px', fontSize: '0.75rem', fontWeight: '800', border: '1px solid rgba(74, 222, 128, 0.3)' }}>
+                          Overall Lead Conversion: {overallConversionPct}% ({stage10Count} Bookings / {stage1Count.toLocaleString()} Leads)
+                        </span>
                       </div>
 
-                      {/* 4. PROPERTY INVENTORY AGING & AUTOMATED MATCH ALERTS */}
-                      <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                        <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', justifyContent: 'space-between', alignItems: isMobile ? 'flex-start' : 'center', gap: isMobile ? '6px' : '0' }}>
-                          <h3 style={{ fontSize: isMobile ? '0.95rem' : '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <Clock size={18} color="#fbbf24" /> PROPERTY STOCK AGING & DEAD INVENTORY
-                          </h3>
-                          <span style={{ fontSize: '0.75rem', color: '#fbbf24', fontWeight: '800' }}>Total Stock: {totalStockCount} Units</span>
-                        </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {funnelData.map((s, idx) => {
+                          const pct = stage1Count > 0 ? ((s.count / stage1Count) * 100).toFixed(1) : '0.0';
+                          const barPct = Math.max(s.count > 0 ? 4 : 0, Math.round((s.count / maxFunnelCount) * 100));
+                          const prevCount = idx === 0 ? s.count : funnelData[idx - 1].count;
+                          const convRate = idx === 0 ? '100%' : (prevCount > 0 ? `${((s.count / prevCount) * 100).toFixed(1)}%` : '0.0%');
 
-                        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(3, 1fr)' : 'repeat(5, 1fr)', gap: '8px' }}>
-                          {[
-                            { range: '0–30 Days', count: freshStock, label: 'Fresh Stock', color: '#4ade80' },
-                            { range: '31–60 Days', count: activeStock, label: 'Active', color: '#38bdf8' },
-                            { range: '61–90 Days', count: agingStock, label: 'Aging', color: '#fbbf24' },
-                            { range: '91–180 Days', count: slowStock, label: 'Slow', color: '#f97316' },
-                            { range: '180+ Days', count: deadStock, label: 'Stale / Dead', color: '#ef4444' }
-                          ].map((a, idx) => (
-                            <div key={idx} onClick={() => openDrillDown(`STOCK AGING: ${a.range}`, dashProperties)} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: `1px solid ${a.color}`, padding: isMobile ? '8px 6px' : '10px', borderRadius: '8px', textAlign: 'center', cursor: 'pointer' }}>
-                              <span style={{ fontSize: isMobile ? '0.72rem' : '0.65rem', color: a.color, fontWeight: '800', display: 'block', whiteSpace: 'nowrap' }}>{a.range}</span>
-                              <h4 style={{ fontSize: isMobile ? '1.3rem' : '1.2rem', fontWeight: '900', color: a.color, margin: isMobile ? '2px 0' : '0' }}>{a.count}</h4>
-                              <span style={{ fontSize: isMobile ? '0.68rem' : '0.6rem', color: isLight ? '#64748b' : '#94a3b8', display: 'block' }}>{a.label}</span>
+                        return (
+                            <div 
+                              key={idx} 
+                              onClick={() => openDrillDown(`FUNNEL STAGE: ${s.stage} (${s.count} RECORDS)`, s.records)} 
+                              style={{ 
+                                display: 'grid', 
+                                gridTemplateColumns: windowWidth <= 768 ? '1fr' : '170px 1fr 115px 80px', 
+                                alignItems: 'center', 
+                                gap: '10px', 
+                                padding: '7px 12px', 
+                                background: isLight ? '#f8fafc' : '#0f172a', 
+                                borderRadius: '8px', 
+                                cursor: 'pointer',
+                                border: isLight ? '1px solid #e2e8f0' : '1px solid #1e293b',
+                                transition: 'transform 0.15s ease, background 0.15s ease'
+                              }}
+                              onMouseEnter={(e) => (e.currentTarget.style.background = isLight ? '#f1f5f9' : '#1e293b')}
+                              onMouseLeave={(e) => (e.currentTarget.style.background = isLight ? '#f8fafc' : '#0f172a')}
+                            >
+                              <span style={{ fontSize: '0.75rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>{s.stage}</span>
+                              <div style={{ background: isLight ? '#e2e8f0' : '#1e293b', height: '12px', borderRadius: '6px', overflow: 'hidden', width: '100%' }}>
+                                <div style={{ width: `${barPct}%`, background: s.color, height: '100%', borderRadius: '6px', transition: 'width 0.4s ease' }} />
+                              </div>
+                              <span style={{ fontSize: '0.74rem', fontWeight: '800', color: s.color }}>{s.count.toLocaleString()} Leads ({pct}%)</span>
+                              <span style={{ fontSize: '0.72rem', fontWeight: '700', color: isLight ? '#64748b' : '#94a3b8' }}>Conv: {convRate}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* MARKETING CAMPAIGN ROI TRACKER (RIGHT COLUMN) */}
+                {(() => {
+                  type RoiChannel =
+                    | 'Meta / Facebook'
+                    | 'Google Ads'
+                    | 'WhatsApp'
+                    | 'Website'
+                    | '99acres'
+                    | 'MagicBricks'
+                    | 'Housing.com'
+                    | 'Direct Intake / Inbound Call'
+                    | 'Referral'
+                    | 'Walk-in Visitor'
+                    | 'Others';
+                  const CHANNELS: RoiChannel[] = [
+                    'Meta / Facebook',
+                    'Google Ads',
+                    'WhatsApp',
+                    'Website',
+                    '99acres',
+                    'MagicBricks',
+                    'Housing.com',
+                    'Direct Intake / Inbound Call',
+                    'Referral',
+                    'Walk-in Visitor',
+                    'Others'
+                  ];
+
+                  const normalizeSourceChannel = (rawSource?: string): RoiChannel => {
+                    const s = String(rawSource || '').trim().toLowerCase();
+                    if (!s) return 'Others';
+                    if (s.includes('facebook') || s.includes('meta') || s.includes('instagram') || s === 'fb') return 'Meta / Facebook';
+                    if (s.includes('google') || s.includes('adwords') || s.includes('gads')) return 'Google Ads';
+                    if (s.includes('whatsapp') || s.includes('wa ')) return 'WhatsApp';
+                    if (s.includes('website') || s === 'web' || s.includes('web portal') || s.includes('swaramayi')) return 'Website';
+                    if (s.includes('99acres') || s.includes('99acrs') || s.includes('99 acres') || s.includes('portal')) return '99acres';
+                    if (s.includes('magicbricks') || s.includes('magic bricks')) return 'MagicBricks';
+                    if (s.includes('housing')) return 'Housing.com';
+                    if (s.includes('direct intake') || s.includes('inbound call') || s.includes('inbound') || s === 'direct') return 'Direct Intake / Inbound Call';
+                    if (s.includes('referral') || s.includes('partner') || s.includes('developer')) return 'Referral';
+                    if (s.includes('walk-in') || s.includes('walk in') || s.includes('walkin') || s.includes('visitor')) return 'Walk-in Visitor';
+                    return 'Others';
+                  };
+
+                  const normalizeId = (val: any) => String(val || '').trim().toLowerCase();
+                  const normalizePhone10 = (val: any) => {
+                    const d = String(val || '').replace(/\D/g, '');
+                    return d.length >= 10 ? d.slice(-10) : d;
+                  };
+
+                  const sourceByCustNum = new Map<string, RoiChannel>();
+                  const sourceByPhone = new Map<string, RoiChannel>();
+                  const sourceByName = new Map<string, RoiChannel>();
+                  const custMapByNum = new Map<string, any>();
+                  const custMapByPhone = new Map<string, any>();
+
+                  (dashCustomers || []).forEach((c: any) => {
+                    const cNum = normalizeId(c.customer_number || c.customer_id || c.customerNumber);
+                    const cMob = normalizePhone10(c.mobile || c.phone);
+                    if (cNum) custMapByNum.set(cNum, c);
+                    if (cMob && cMob.length >= 7) custMapByPhone.set(cMob, c);
+                  });
+
+                  const leadCounts = CHANNELS.reduce((acc, ch) => {
+                    acc[ch] = 0;
+                    return acc;
+                  }, {} as Record<RoiChannel, number>);
+                  const spendByChannel = CHANNELS.reduce((acc, ch) => {
+                    acc[ch] = 0;
+                    return acc;
+                  }, {} as Record<RoiChannel, number>);
+                  const seenKeys = new Set<string>();
+
+                  const registerLeadSource = (item: any, fallbackSrc?: string) => {
+                    const cNum = normalizeId(item.customer_number || item.customer_id || item.customerNumber);
+                    const cMob = normalizePhone10(item.mobile || item.phone || item.customer_mobile);
+                    const cName = normalizeId(item.customer_name || item.full_name || item.name);
+                    const dedupeKey = cNum ? `num:${cNum}` : cMob ? `mob:${cMob}` : cName ? `name:${cName}` : '';
+                    if (dedupeKey && seenKeys.has(dedupeKey)) return;
+                    if (dedupeKey) seenKeys.add(dedupeKey);
+
+                    const ch = normalizeSourceChannel(item.source || item.lead_source || fallbackSrc || '');
+                    leadCounts[ch] += 1;
+                    const itemSpend = parsePriceToNumeric(item.ad_spend || item.campaign_spend || item.cost_per_lead || item.cpl || item.marketing_cost || 0);
+                    if (itemSpend > 0) spendByChannel[ch] += itemSpend;
+                    if (cNum) sourceByCustNum.set(cNum, ch);
+                    if (cMob && cMob.length >= 7) sourceByPhone.set(cMob, ch);
+                    if (cName && cName.length > 2) sourceByName.set(cName, ch);
+                  };
+
+                  (dashLeads || []).forEach((l: any) => {
+                    const cNum = normalizeId(l.customer_number || l.customer_id);
+                    const cMob = normalizePhone10(l.mobile || l.phone || l.customer_mobile);
+                    const linked = (cNum && custMapByNum.get(cNum)) || (cMob && custMapByPhone.get(cMob));
+                    registerLeadSource(l, linked?.lead_source || linked?.source);
+                  });
+                  (dashCustomers || []).forEach((c: any) => registerLeadSource(c));
+
+                  const resolveChannelForRecord = (rec: any): RoiChannel => {
+                    const cNum = normalizeId(rec?.customer_number || rec?.customerNumber || rec?.customerId || rec?.customer_id);
+                    const cMob = normalizePhone10(rec?.customer_mobile || rec?.customerMobile || rec?.mobile || rec?.phone);
+                    const cName = normalizeId(rec?.customer_name || rec?.customerName || rec?.full_name || rec?.name);
+                    if (cNum && sourceByCustNum.has(cNum)) return sourceByCustNum.get(cNum)!;
+                    if (cMob && cMob.length >= 7 && sourceByPhone.has(cMob)) return sourceByPhone.get(cMob)!;
+                    if (cName && sourceByName.has(cName)) return sourceByName.get(cName)!;
+                    if (rec?.source || rec?.lead_source || rec?.leadSource) {
+                      return normalizeSourceChannel(rec.source || rec.lead_source || rec.leadSource);
+                    }
+                    return 'Others';
+                  };
+
+                  const campaignData = CHANNELS.map(ch => {
+                    const leadsCount = leadCounts[ch];
+                    const chBkgs = (dashBookings || []).filter((b: any) => {
+                      const st = normalizeId(b?.status);
+                      if (st === 'cancelled' || st === 'rejected') return false;
+                      return resolveChannelForRecord(b) === ch;
+                    });
+                    const bkgCount = chBkgs.length;
+                    let brkVal = chBkgs.reduce((sum: number, b: any) => sum + parsePriceToNumeric(b.brokerage_amount || b.commission_amount || 0), 0);
+                    if (brkVal === 0 && bkgCount > 0) {
+                      const bkgCustNums = new Set(chBkgs.map((b: any) => normalizeId(b.customer_number || b.customerNumber)).filter(Boolean));
+                      const bkgPropCodes = new Set(chBkgs.map((b: any) => normalizeId(b.property_code || b.propertyCode)).filter(Boolean));
+                      brkVal = (dashInvoices || [])
+                        .filter((inv: any) => {
+                          if (normalizeId(inv?.status) === 'cancelled') return false;
+                          const cN = normalizeId(inv.customer_number || inv.customerNumber);
+                          const pC = normalizeId(inv.property_code || inv.propertyCode);
+                          return (cN && bkgCustNums.has(cN)) || (pC && bkgPropCodes.has(pC));
+                        })
+                        .reduce((sum: number, inv: any) => sum + parsePriceToNumeric(inv.total_invoice_amount || inv.taxable_value || 0), 0);
+                    }
+                    const brk = `₹${(brkVal / 100000).toFixed(2)}L`;
+                    const spendVal = spendByChannel[ch] || 0;
+                    const spend = spendVal > 0 ? `₹${spendVal.toLocaleString('en-IN')}` : '₹0';
+                    const roi = spendVal > 0 && brkVal > 0
+                      ? `${Math.round(((brkVal - spendVal) / spendVal) * 100)}%`
+                      : brkVal > 0 ? 'Organic' : '0%';
+
+                    return { ch, spend, leads: leadsCount, bkg: bkgCount, brk, roi };
+                  });
+
+                return (
+                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                      <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <DollarSign size={18} color="#4ade80" /> MARKETING CAMPAIGN ROI TRACKER
+                      </h3>
+                      {windowWidth <= 768 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                          {campaignData.map((m, i) => (
+                            <div key={i} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '12px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <strong style={{ fontSize: '0.88rem', color: isLight ? '#0f172a' : '#ffffff' }}>📢 {m.ch}</strong>
+                              </div>
+                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', fontSize: '0.75rem', textAlign: 'center' }}>
+                                <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
+                                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Leads</span>
+                                  <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{m.leads}</strong>
+                                </div>
+                                <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
+                                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Bookings</span>
+                                  <strong style={{ color: '#4ade80' }}>{m.bkg}</strong>
+                                </div>
+                                <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
+                                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Brokerage</span>
+                                  <strong style={{ color: '#4ade80' }}>{m.brk}</strong>
+                                </div>
+                              </div>
                             </div>
                           ))}
                         </div>
-
-                        {/* PRICE DROP & NEW PROPERTY AUTOMATED ALERTS */}
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                          {dashProperties.length === 0 ? (
-                            <div style={{ background: 'rgba(56, 189, 248, 0.08)', border: '1px solid rgba(56, 189, 248, 0.25)', padding: '12px 14px', borderRadius: '8px', fontSize: '0.78rem', color: isLight ? '#64748b' : '#94a3b8' }}>
-                              ℹ️ No active property stock in database. Ingest dashProperties to trigger real-time price drop & automated customer match alerts.
-                            </div>
-                          ) : (
-                            <>
-                              <div style={{ background: 'rgba(234, 179, 8, 0.1)', border: '1px solid rgba(234, 179, 8, 0.4)', padding: '10px 14px', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <div>
-                                  <span style={{ fontSize: '0.72rem', color: '#fbbf24', fontWeight: '800' }}>🚨 PRICE DROP ALERT → NEW CUSTOMER MATCHES</span>
-                                  <p style={{ fontSize: '0.78rem', color: isLight ? '#0f172a' : '#ffffff' }}>{dashProperties[0]?.title || dashProperties[0]?.property_title || 'Active Inventory Unit'} • Budget matches active!</p>
-                                </div>
-                                <button onClick={() => alert('Notifying matched budget dashCustomers of price drop!')} style={{ background: '#f59e0b', color: '#ffffff', border: 'none', padding: '5px 10px', borderRadius: '4px', fontWeight: '800', fontSize: '0.72rem', cursor: 'pointer' }}>
-                                  Notify Customers
-                                </button>
-                              </div>
-
-                              <div style={{ background: 'rgba(56, 189, 248, 0.1)', border: '1px solid rgba(56, 189, 248, 0.4)', padding: '10px 14px', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <div>
-                                  <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontWeight: '800' }}>✨ NEW PROPERTY ADDED → MATCH FOUND</span>
-                                  <p style={{ fontSize: '0.78rem', color: isLight ? '#0f172a' : '#ffffff' }}>{dashProperties[0]?.title || 'Property Master'} • Matched with active buyers</p>
-                                </div>
-                                <button onClick={() => alert('Opening matched buyer profiles...')} style={{ background: '#0284c7', color: '#ffffff', border: 'none', padding: '5px 10px', borderRadius: '4px', fontWeight: '800', fontSize: '0.72rem', cursor: 'pointer' }}>
-                                  View Buyers
-                                </button>
-                              </div>
-                            </>
-                          )}
+                      ) : (
+                        <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
+                            <thead>
+                              <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
+                                <th style={{ padding: '8px' }}>Channel</th>
+                                <th style={{ padding: '8px' }}>Leads</th>
+                                <th style={{ padding: '8px' }}>Bookings</th>
+                                <th style={{ padding: '8px' }}>Brokerage</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {campaignData.map((m, i) => (
+                                <tr key={i} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
+                                  <td style={{ padding: '8px', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>{m.ch}</td>
+                                  <td style={{ padding: '8px' }}>{m.leads}</td>
+                                  <td style={{ padding: '8px', color: '#4ade80' }}>{m.bkg}</td>
+                                  <td style={{ padding: '8px', color: '#4ade80', fontWeight: '800' }}>{m.brk}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
                         </div>
-                      </div>
-
+                      )}
                     </div>
-
-                  </div>
-                );
-              })()}
+                  );
+                })()}
+              </div>
 
               {/* 6. SALESPERSON PERFORMANCE & TEAM COMPARISON */}
               <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 1024 ? '1fr' : '2fr 1fr', gap: '20px' }}>
@@ -1510,345 +1709,6 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = (props) => {
                   );
                 })()}
               </div>
-
-              {/* 7. MARKETING CAMPAIGN ROI */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '20px' }}>
-                {(() => {
-                  type RoiChannel =
-                    | 'Meta / Facebook'
-                    | 'Google Ads'
-                    | 'WhatsApp'
-                    | 'Website'
-                    | '99acres'
-                    | 'MagicBricks'
-                    | 'Housing.com'
-                    | 'Direct Intake / Inbound Call'
-                    | 'Referral'
-                    | 'Walk-in Visitor'
-                    | 'Others';
-                  const CHANNELS: RoiChannel[] = [
-                    'Meta / Facebook',
-                    'Google Ads',
-                    'WhatsApp',
-                    'Website',
-                    '99acres',
-                    'MagicBricks',
-                    'Housing.com',
-                    'Direct Intake / Inbound Call',
-                    'Referral',
-                    'Walk-in Visitor',
-                    'Others'
-                  ];
-
-                  const normalizeSourceChannel = (rawSource?: string): RoiChannel => {
-                    const s = String(rawSource || '').trim().toLowerCase();
-                    if (!s) return 'Others';
-                    if (s.includes('facebook') || s.includes('meta') || s.includes('instagram') || s === 'fb') return 'Meta / Facebook';
-                    if (s.includes('google') || s.includes('adwords') || s.includes('gads')) return 'Google Ads';
-                    if (s.includes('whatsapp') || s.includes('wa ')) return 'WhatsApp';
-                    if (s.includes('website') || s === 'web' || s.includes('web portal') || s.includes('swaramayi')) return 'Website';
-                    if (s.includes('99acres') || s.includes('99acrs') || s.includes('99 acres') || s.includes('portal')) return '99acres';
-                    if (s.includes('magicbricks') || s.includes('magic bricks')) return 'MagicBricks';
-                    if (s.includes('housing')) return 'Housing.com';
-                    if (s.includes('direct intake') || s.includes('inbound call') || s.includes('inbound') || s === 'direct') return 'Direct Intake / Inbound Call';
-                    if (s.includes('referral') || s.includes('partner') || s.includes('developer')) return 'Referral';
-                    if (s.includes('walk-in') || s.includes('walk in') || s.includes('walkin') || s.includes('visitor')) return 'Walk-in Visitor';
-                    return 'Others';
-                  };
-
-                  const normalizeId = (val: any) => String(val || '').trim().toLowerCase();
-                  const normalizePhone10 = (val: any) => {
-                    const d = String(val || '').replace(/\D/g, '');
-                    return d.length >= 10 ? d.slice(-10) : d;
-                  };
-
-                  const sourceByCustNum = new Map<string, RoiChannel>();
-                  const sourceByPhone = new Map<string, RoiChannel>();
-                  const sourceByName = new Map<string, RoiChannel>();
-                  const custMapByNum = new Map<string, any>();
-                  const custMapByPhone = new Map<string, any>();
-
-                  (dashCustomers || []).forEach((c: any) => {
-                    const cNum = normalizeId(c.customer_number || c.customer_id || c.customerNumber);
-                    const cMob = normalizePhone10(c.mobile || c.phone);
-                    if (cNum) custMapByNum.set(cNum, c);
-                    if (cMob && cMob.length >= 7) custMapByPhone.set(cMob, c);
-                  });
-
-                  const leadCounts = CHANNELS.reduce((acc, ch) => {
-                    acc[ch] = 0;
-                    return acc;
-                  }, {} as Record<RoiChannel, number>);
-                  const spendByChannel = CHANNELS.reduce((acc, ch) => {
-                    acc[ch] = 0;
-                    return acc;
-                  }, {} as Record<RoiChannel, number>);
-                  const seenKeys = new Set<string>();
-
-                  const registerLeadSource = (item: any, fallbackSrc?: string) => {
-                    const cNum = normalizeId(item.customer_number || item.customer_id || item.customerNumber);
-                    const cMob = normalizePhone10(item.mobile || item.phone || item.customer_mobile);
-                    const cName = normalizeId(item.customer_name || item.full_name || item.name);
-                    const dedupeKey = cNum ? `num:${cNum}` : cMob ? `mob:${cMob}` : cName ? `name:${cName}` : '';
-                    if (dedupeKey && seenKeys.has(dedupeKey)) return;
-                    if (dedupeKey) seenKeys.add(dedupeKey);
-
-                    const ch = normalizeSourceChannel(item.source || item.lead_source || fallbackSrc || '');
-                    leadCounts[ch] += 1;
-                    const itemSpend = parsePriceToNumeric(item.ad_spend || item.campaign_spend || item.cost_per_lead || item.cpl || item.marketing_cost || 0);
-                    if (itemSpend > 0) spendByChannel[ch] += itemSpend;
-                    if (cNum) sourceByCustNum.set(cNum, ch);
-                    if (cMob && cMob.length >= 7) sourceByPhone.set(cMob, ch);
-                    if (cName && cName.length > 2) sourceByName.set(cName, ch);
-                  };
-
-                  (dashLeads || []).forEach((l: any) => {
-                    const cNum = normalizeId(l.customer_number || l.customer_id);
-                    const cMob = normalizePhone10(l.mobile || l.phone || l.customer_mobile);
-                    const linked = (cNum && custMapByNum.get(cNum)) || (cMob && custMapByPhone.get(cMob));
-                    registerLeadSource(l, linked?.lead_source || linked?.source);
-                  });
-                  (dashCustomers || []).forEach((c: any) => registerLeadSource(c));
-
-                  const resolveChannelForRecord = (rec: any): RoiChannel => {
-                    const cNum = normalizeId(rec?.customer_number || rec?.customerNumber || rec?.customerId || rec?.customer_id);
-                    const cMob = normalizePhone10(rec?.customer_mobile || rec?.customerMobile || rec?.mobile || rec?.phone);
-                    const cName = normalizeId(rec?.customer_name || rec?.customerName || rec?.full_name || rec?.name);
-                    if (cNum && sourceByCustNum.has(cNum)) return sourceByCustNum.get(cNum)!;
-                    if (cMob && cMob.length >= 7 && sourceByPhone.has(cMob)) return sourceByPhone.get(cMob)!;
-                    if (cName && sourceByName.has(cName)) return sourceByName.get(cName)!;
-                    if (rec?.source || rec?.lead_source || rec?.leadSource) {
-                      return normalizeSourceChannel(rec.source || rec.lead_source || rec.leadSource);
-                    }
-                    return 'Others';
-                  };
-
-                  const campaignData = CHANNELS.map(ch => {
-                    const leadsCount = leadCounts[ch];
-                    const chBkgs = (dashBookings || []).filter((b: any) => {
-                      const st = normalizeId(b?.status);
-                      if (st === 'cancelled' || st === 'rejected') return false;
-                      return resolveChannelForRecord(b) === ch;
-                    });
-                    const bkgCount = chBkgs.length;
-                    let brkVal = chBkgs.reduce((sum: number, b: any) => sum + parsePriceToNumeric(b.brokerage_amount || b.commission_amount || 0), 0);
-                    if (brkVal === 0 && bkgCount > 0) {
-                      const bkgCustNums = new Set(chBkgs.map((b: any) => normalizeId(b.customer_number || b.customerNumber)).filter(Boolean));
-                      const bkgPropCodes = new Set(chBkgs.map((b: any) => normalizeId(b.property_code || b.propertyCode)).filter(Boolean));
-                      brkVal = (dashInvoices || [])
-                        .filter((inv: any) => {
-                          if (normalizeId(inv?.status) === 'cancelled') return false;
-                          const cN = normalizeId(inv.customer_number || inv.customerNumber);
-                          const pC = normalizeId(inv.property_code || inv.propertyCode);
-                        return (cN && bkgCustNums.has(cN)) || (pC && bkgPropCodes.has(pC));
-                        })
-                        .reduce((sum: number, inv: any) => sum + parsePriceToNumeric(inv.total_invoice_amount || inv.taxable_value || 0), 0);
-                    }
-                    const brk = `₹${(brkVal / 100000).toFixed(2)}L`;
-                    const spendVal = spendByChannel[ch] || 0;
-                    const spend = spendVal > 0 ? `₹${spendVal.toLocaleString('en-IN')}` : '₹0';
-                    const roi = spendVal > 0 && brkVal > 0
-                      ? `${Math.round(((brkVal - spendVal) / spendVal) * 100)}%`
-                      : brkVal > 0 ? 'Organic' : '0%';
-
-                    return { ch, spend, leads: leadsCount, bkg: bkgCount, brk, roi };
-                  });
-
-                return (
-                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', borderRadius: '16px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                      <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <DollarSign size={18} color="#4ade80" /> MARKETING CAMPAIGN ROI TRACKER
-                      </h3>
-                      {windowWidth <= 768 ? (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                          {campaignData.map((m, i) => (
-                            <div key={i} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #e2e8f0' : '1px solid #334155', borderRadius: '12px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <strong style={{ fontSize: '0.88rem', color: isLight ? '#0f172a' : '#ffffff' }}>📢 {m.ch}</strong>
-                                <span style={{ background: 'rgba(251, 191, 36, 0.2)', color: '#fbbf24', padding: '2px 8px', borderRadius: '6px', fontWeight: '800', fontSize: '0.72rem' }}>
-                                  ROI: {m.roi}
-                                </span>
-                              </div>
-                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', fontSize: '0.75rem', textAlign: 'center' }}>
-                                <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Spend</span>
-                                  <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{m.spend}</strong>
-                                </div>
-                                <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Leads</span>
-                                  <strong style={{ color: isLight ? '#0f172a' : '#ffffff' }}>{m.leads}</strong>
-                                </div>
-                                <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Bookings</span>
-                                  <strong style={{ color: '#4ade80' }}>{m.bkg}</strong>
-                                </div>
-                                <div style={{ background: isLight ? '#ffffff' : '#1e293b', padding: '6px', borderRadius: '6px', border: isLight ? '1px solid #f1f5f9' : '1px solid #334155' }}>
-                                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.68rem' }}>Brokerage</span>
-                                  <strong style={{ color: '#4ade80' }}>{m.brk}</strong>
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="table-responsive-wrapper" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
-                            <thead>
-                              <tr style={{ background: isLight ? '#f8fafc' : '#0f172a', color: isLight ? '#64748b' : '#94a3b8', textAlign: 'left', borderBottom: isLight ? '2px solid #cbd5e1' : '2px solid #334155' }}>
-                                <th style={{ padding: '8px' }}>Channel</th>
-                                <th style={{ padding: '8px' }}>Spend</th>
-                                <th style={{ padding: '8px' }}>Leads</th>
-                                <th style={{ padding: '8px' }}>Bookings</th>
-                                <th style={{ padding: '8px' }}>Brokerage</th>
-                                <th style={{ padding: '8px' }}>ROI</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {campaignData.map((m, i) => (
-                                <tr key={i} style={{ borderBottom: isLight ? '1px solid #cbd5e1' : '1px solid #334155' }}>
-                                  <td style={{ padding: '8px', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff' }}>{m.ch}</td>
-                                  <td style={{ padding: '8px' }}>{m.spend}</td>
-                                  <td style={{ padding: '8px' }}>{m.leads}</td>
-                                  <td style={{ padding: '8px', color: '#4ade80' }}>{m.bkg}</td>
-                                  <td style={{ padding: '8px', color: '#4ade80', fontWeight: '800' }}>{m.brk}</td>
-                                  <td style={{ padding: '8px', color: '#fbbf24', fontWeight: '800' }}>{m.roi}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-
-              {/* 8. "NEEDS YOUR ATTENTION" PRIORITY ACTION CENTER */}
-              {(() => {
-                const hotLeadsNoFollowup = dashCustomers.filter(c => (c.priority === 'HOT' || (c.lead_score && c.lead_score >= 80)) && !c.next_followup);
-                const overdueInvoices = dashInvoices.filter(i => i.payment_status !== 'PAID_SETTLED');
-                const overdueBrkVal = overdueInvoices.reduce((sum, i) => sum + (i.total_invoice_amount || i.taxable_value || 0), 0);
-                const displayOverdueBrk = overdueBrkVal >= 10000000 ? `₹${(overdueBrkVal / 10000000).toFixed(2)} Cr` : `₹${(overdueBrkVal / 100000).toFixed(2)} Lakhs`;
-
-                const waitingCusts = dashCustomers.filter(c => c.status !== 'CLOSED' && c.status !== 'DEAL_CLOSED' && c.status !== 'REJECTED');
-                const pendingBookings = dashBookings.filter(b => b.status === 'PENDING' || b.status === 'UNDER_APPROVAL' || !b.status);
-                const agingInventory = dashProperties.filter(p => (p.days_on_market && p.days_on_market >= 90) || p.status === 'STALE');
-                const pendingMatchReqs = dashMatchingRequests.filter(r => r.status === 'PENDING' || !r.status);
-
-                const priorityActions = [
-                  { 
-                    priority: 'CRITICAL', 
-                    title: `${hotLeadsNoFollowup.length} Hot Leads have no follow-up scheduled`, 
-                    desc: 'Customers with high lead score currently have zero upcoming activities.', 
-                    action: 'Assign Follow-up',
-                    onClick: () => { setActiveTab('customer_management'); setActiveCustomerSubTab('customer_master_vault'); }
-                  },
-                  { 
-                    priority: 'CRITICAL', 
-                    title: `${displayOverdueBrk} Brokerage Payment Pending / Overdue`, 
-                    desc: `${overdueInvoices.length} dashInvoices pending payment settlement past due date.`, 
-                    action: 'Collect Payment',
-                    onClick: () => { setActiveTab('billing_management'); }
-                  },
-                  { 
-                    priority: 'HIGH', 
-                    title: `${waitingCusts.length} Customers waiting for Property Recommendations`, 
-                    desc: 'Active customer requirements queued for property match sharing.', 
-                    action: 'Send Recommendations',
-                    onClick: () => { setActiveTab('matching_management'); setActiveMatchingSubTab('ai_matching_engine'); }
-                  },
-                  { 
-                    priority: 'HIGH', 
-                    title: `${pendingBookings.length} Bookings awaiting Management Approval`, 
-                    desc: 'Pending booking applications awaiting approval & payment verification.', 
-                    action: 'Review Approvals',
-                    onClick: () => { setActiveTab('booking_management'); }
-                  },
-                  { 
-                    priority: 'MEDIUM', 
-                    title: `${agingInventory.length} Properties aging past 90+ days requiring verification`, 
-                    desc: 'Inventory stock aging on market needing developer price re-negotiation.', 
-                    action: 'Re-verify Stock',
-                    onClick: () => { setActiveTab('project_management'); setActiveProjectSubTab('property_master'); }
-                  },
-                  { 
-                    priority: 'LOW', 
-                    title: `${pendingMatchReqs.length} Inbound Property Matching Requests queued`, 
-                    desc: 'Requirement submissions pending AI property matching & cost sheet creation.', 
-                    action: 'Process Queue',
-                    onClick: () => { setActiveTab('matching_management'); setActiveMatchingSubTab('ai_matching_engine'); }
-                  }
-                ];
-
-                const activeCount = priorityActions.filter(act => !act.title.startsWith('0 ')).length;
-
-                // 30-Day Dynamic Forecast Calculations
-                const hotLeadsCount = dashCustomers.filter(c => c.priority === 'HOT' || c.status === 'QUALIFIED').length;
-                const expectedBookingsCount = Math.max(dashBookings.length, Math.round(hotLeadsCount * 0.4));
-                const expectedBrokerageVal = expectedBookingsCount * 125000;
-                const displayExpBrokerage = expectedBrokerageVal >= 10000000 ? `₹${(expectedBrokerageVal / 10000000).toFixed(2)} Cr` : `₹${(expectedBrokerageVal / 100000).toFixed(2)} Lakhs`;
-                
-                const expectedReceivablesVal = overdueBrkVal > 0 ? overdueBrkVal : Math.round(expectedBrokerageVal * 0.5);
-                const displayExpReceivables = expectedReceivablesVal >= 10000000 ? `₹${(expectedReceivablesVal / 10000000).toFixed(2)} Cr` : `₹${(expectedReceivablesVal / 100000).toFixed(2)} Lakhs`;
-
-              return (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                    <div style={{ background: isLight ? '#ffffff' : '#1e293b', border: '1px solid #ef4444', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                        <h3 style={{ fontSize: '1.1rem', fontWeight: '900', color: isLight ? '#0f172a' : '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <AlertTriangle size={20} color="#ef4444" /> "NEEDS YOUR ATTENTION" PRIORITY ACTION CENTER
-                        </h3>
-                        <span style={{ background: '#ef4444', color: '#ffffff', padding: '4px 10px', borderRadius: '20px', fontSize: '0.75rem', fontWeight: '900' }}>
-                          {activeCount} Priority Management Items
-                        </span>
-                      </div>
-
-                      <div style={{ display: 'grid', gridTemplateColumns: windowWidth <= 1024 ? '1fr' : 'repeat(2, 1fr)', gap: '12px' }}>
-                        {priorityActions.map((act, i) => (
-                          <div key={i} style={{ background: isLight ? '#f8fafc' : '#0f172a', border: isLight ? '1px solid #cbd5e1' : '1px solid #334155', padding: '14px', borderRadius: '10px', display: 'flex', flexDirection: windowWidth <= 640 ? 'column' : 'row', justifyContent: 'space-between', alignItems: windowWidth <= 640 ? 'stretch' : 'center', gap: '12px' }}>
-                            <div>
-                              <span style={{ background: act.priority === 'CRITICAL' ? 'rgba(239,68,68,0.2)' : act.priority === 'HIGH' ? 'rgba(245,158,11,0.2)' : 'rgba(56,189,248,0.2)', color: act.priority === 'CRITICAL' ? '#ef4444' : act.priority === 'HIGH' ? '#fbbf24' : '#38bdf8', padding: '2px 6px', borderRadius: '4px', fontWeight: '900', fontSize: '0.65rem' }}>{act.priority}</span>
-                              <h4 style={{ fontSize: '0.85rem', fontWeight: '800', color: isLight ? '#0f172a' : '#ffffff', marginTop: '4px' }}>{act.title}</h4>
-                              <p style={{ fontSize: '0.72rem', color: isLight ? '#64748b' : '#94a3b8' }}>{act.desc}</p>
-                            </div>
-                            <button onClick={act.onClick} style={{ background: act.priority === 'CRITICAL' ? '#ef4444' : '#0284c7', color: '#ffffff', border: 'none', padding: '8px 12px', borderRadius: '6px', fontWeight: '800', fontSize: '0.75rem', cursor: 'pointer', flexShrink: 0, width: windowWidth <= 640 ? '100%' : 'auto', textAlign: 'center' }}>
-                              {act.action}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* 9. PREDICTIVE FORECASTING WIDGET */}
-                    <div style={{ background: 'linear-gradient(135deg, #1e1b4b 0%, #311b92 100%)', border: '1px solid #6366f1', borderRadius: '16px', padding: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <Sparkles size={20} color="#a5b4fc" />
-                          <h3 style={{ fontSize: '1.1rem', fontWeight: '900', color: '#ffffff' }}>30-DAY BUSINESS FORECAST (DYNAMIC PROJECTION)</h3>
-                        </div>
-                        <p style={{ fontSize: '0.8rem', color: '#c7d2fe', marginTop: '2px' }}>
-                          Calculated in real-time from active negotiations, hot lead scores, and site visit conversion velocity.
-                        </p>
-                      </div>
-
-                      <div style={{ display: 'flex', gap: '24px', flexWrap: 'wrap' }}>
-                        <div>
-                          <span style={{ fontSize: '0.7rem', color: '#a5b4fc', textTransform: 'uppercase', fontWeight: '800' }}>EXPECTED BOOKINGS</span>
-                          <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#ffffff' }}>{expectedBookingsCount} Deals</h4>
-                        </div>
-                        <div>
-                          <span style={{ fontSize: '0.7rem', color: '#a5b4fc', textTransform: 'uppercase', fontWeight: '800' }}>EXPECTED BROKERAGE</span>
-                          <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#4ade80' }}>{displayExpBrokerage}</h4>
-                        </div>
-                        <div>
-                          <span style={{ fontSize: '0.7rem', color: '#a5b4fc', textTransform: 'uppercase', fontWeight: '800' }}>EXPECTED RECEIVABLES</span>
-                          <h4 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#38bdf8' }}>{displayExpReceivables}</h4>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
 
             </div>
   );
